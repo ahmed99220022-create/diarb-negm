@@ -2053,11 +2053,13 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyCreateDto,
   ) {
+    // Semantic-stage4 P2-S4-9a: authz FIRST — a non-owner must get
+    // 403, not learn the field shape from the wrong-field trap.
+    await this.assertOwner(admin, 'couriers.manage');
     if (dto.subscriptionAmount !== undefined)
       throw new BadRequestException(
         'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش شركة اتعملت',
       );
-    await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الشركة إجباري');
     if (!isRevenueModel(dto.revenueModel))
@@ -2164,11 +2166,12 @@ export class PeopleService {
     admin: AuthedUser,
     dto: DeliveryCompanyUpdateDto,
   ) {
+    // Semantic-stage4 P2-S4-9a: authz FIRST (see create).
+    await this.assertOwner(admin, 'couriers.manage');
     if (dto.subscriptionAmount !== undefined)
       throw new BadRequestException(
         'الحقل الصحيح لمبلغ الاشتراك هو subscriptionAmountMonthly مش subscriptionAmount — الطلب اترفض ومفيش حاجة اتعدلت',
       );
-    await this.assertOwner(admin, 'couriers.manage');
     if (!UUID_RE.test(id))
       throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
@@ -8544,7 +8547,8 @@ export class PeopleService {
     // (was one subscriptionSummary call = ~5 queries PER vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, from, to);
     // R35 (B-D6/D-15): non-subscribers are not subscribers.
-    let rows = this.subscriberRows(allRows);
+    const subscriberRowsAll = this.subscriberRows(allRows);
+    let rows = subscriberRowsAll;
     // R35 (B-D5, D-08): from/to filter the ROWS by subscription start
     // (startsAt in [from,to]) — they used to scope only the payment
     // sums, so the date filter changed nothing in the list itself.
@@ -11044,6 +11048,18 @@ export class PeopleService {
       commissionPercent > 100
     ) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    }
+    // Semantic-stage4 P2-S4-9b: same 2-decimal ceiling as the
+    // delivery-company DTO/service — 12.345 was accepted for a
+    // vendor activity and rejected for a company. Only a SENT
+    // value is checked; a legacy stored rate is not re-judged on
+    // an unrelated fee change.
+    if (
+      dto.commissionPercent !== undefined &&
+      Math.abs(commissionPercent * 100 - Math.round(commissionPercent * 100)) >
+        1e-9
+    ) {
+      throw new BadRequestException('نسبة العمولة بحد أقصى رقمين عشريين');
     }
     // R4-D501: لا مكوّن مرسل أو القيم مطابقة للمعلقة/الفعالة =
     // رفض عربي بلا أي أثر — لا pendingTerms جديدة (ولا تصفير

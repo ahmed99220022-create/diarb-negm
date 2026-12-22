@@ -26,7 +26,8 @@
 #  3. DUP DB: two LIVE rows normalising to the same (method, norm)
 #     make the S4 index build FAIL loudly (exit != 0); after the pair
 #     is resolved by hand (one row rejected) the file succeeds.
-#  4. STATIC: no duplicate index name across the chain files; the
+#  4. STATIC: no duplicate IDX_/UQ_ index name across the chain
+#     files (4 allowlisted UQ re-declarations must be identical); the
 #     Coupon entity index name matches the SQL file; the gated
 #     irreversible drop is absent from run-all.sh's chain.
 #  5. ESTATE GATE: a DB carrying estate-fee columns+data and both

@@ -75,7 +75,7 @@
        every formerly-empty catch in this file. Guard/render catches
        are benign by design, so they must not toast the user; but they
        must not vanish either. dnCatchLog records each distinct error
-       once (message-deduped, capped ring on window.__dnCatchLog for
+       once (message+site deduped, capped ring on window.__dnCatchLog for
        support/diagnostics) and console.debugs its first occurrence.
        User-facing failures keep their own toast/banner at the call
        site, and uncaught errors keep the global handler below. This
@@ -83,14 +83,20 @@
        so every later catch can call it. */
     function dnCatchLog(e){
       try{
-        var msg = (e && e.message) ? String(e.message) : String(e == null ? 'unknown' : e);
+        var msg = ((e && e.message) ? String(e.message) : String(e == null ? 'unknown' : e)).slice(0, 300);
+        /* Semantic-stage4 P2-S4-8: dedupe by message AND first
+           stack frame — different errors sharing a message (e.g.
+           many 'Failed to fetch' sites) no longer merge into one
+           entry and hide each other. */
+        var where = '';
+        try{ where = String((e && e.stack) || '').split('\n')[1] || ''; where = where.trim().slice(0, 200); }catch(_w){ void _w; }
         var log = window.__dnCatchLog || (window.__dnCatchLog = []);
         for(var i = 0; i < log.length; i++){
-          if(log[i].message === msg){ log[i].count++; log[i].at = Date.now(); return; }
+          if(log[i].message === msg && (log[i].where || '') === where){ log[i].count++; log[i].at = Date.now(); return; }
         }
         if(log.length >= 50) log.shift();
-        log.push({message: msg.slice(0, 300), count: 1, at: Date.now()});
-        if(window.console && console.debug) console.debug('[dn-catch]', msg);
+        log.push({message: msg, where: where, count: 1, at: Date.now()});
+        if(window.console && console.debug) console.debug('[dn-catch]', msg, where);
       }catch(_e){ void _e; }
     }
     /* ADV6-UI P2-2 clickjacking: the primary (GitHub Pages)
@@ -1380,7 +1386,7 @@ function cairoToday(offsetDays){
     var y='', m='', d='';
     parts.forEach(function(p){ if(p.type==='year') y=p.value; if(p.type==='month') m=p.value; if(p.type==='day') d=p.value; });
     return y+'-'+m+'-'+d;
-  }catch(e){ return dateISO(offsetDays); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return dateISO(offsetDays); }
 }
 /* تصحيح بند 6 (Part-B) 2026-12-09: العرض بتوقيت القاهرة الحقيقي
    Africa/Cairo (IANA، DST تلقائي) — مش +03 ثابتة. فحص اللايف رأى
@@ -1407,7 +1413,7 @@ function w3FmtCairo(iso){
     p.forEach(function(x){ if(x.type==='year') y=x.value; if(x.type==='month') m=x.value; if(x.type==='day') dd=x.value; if(x.type==='hour') hh=x.value; if(x.type==='minute') mm=x.value; });
     if(hh==='24') hh='00';
     return y+'-'+m+'-'+dd+' '+hh+':'+mm;
-  }catch(e){ return String(iso).slice(0,16).replace('T',' '); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return String(iso).slice(0,16).replace('T',' '); }
 }
 /* R16 (R-17): تاريخ وحده بتوقيت القاهرة («YYYY-MM-DD»). سلاسل التاريخ
    الجاهزة (طولها 10) تمر كما هي؛ طوابع ISO الكاملة تُحوَّل إلى تاريخ القاهرة. */
@@ -1422,7 +1428,7 @@ function w3FmtCairoDate(iso){
     var y='', m='', dd='';
     p.forEach(function(x){ if(x.type==='year') y=x.value; if(x.type==='month') m=x.value; if(x.type==='day') dd=x.value; });
     return y+'-'+m+'-'+dd;
-  }catch(e){ return s.slice(0,10); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return s.slice(0,10); }
 }
 /* وقت وحده بتوقيت القاهرة («HH:mm» 24 ساعة) — لشريط «آخر تحديث»
    وتشخيص البريد وأي عرض وقت بلا تاريخ. نفس قاعدة IANA. */
@@ -1436,7 +1442,7 @@ function w3FmtCairoTime(iso){
     p.forEach(function(x){ if(x.type==='hour') hh=x.value; if(x.type==='minute') mm=x.value; });
     if(hh==='24') hh='00';
     return hh+':'+mm;
-  }catch(e){ return ''; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 /* الحالة الافتراضية: كل البيانات التجريبية عند أول فتح — الأقسام والأنشطة والمنتجات والطلبات والحجوزات والاشتراكات والإعدادات. تُحفظ بعدها في localStorage. */
 /* بيانات الدفع الافتراضية لكل نشاط (تعريف مبكر: يُستدعى من defaultState عند أول تحميل قبل تعريف باقي الدوال). */
@@ -1683,7 +1689,7 @@ function defaultState(){
   return st;
 }
 function nowStr(){
-  try{ return new Date().toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
+  try{ return new Date().toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return new Date().toLocaleString(); }
 }
 var LS_KEY = 'diarbNegmPhase2_v1';
 var S = null;
@@ -1765,7 +1771,7 @@ function dnAppBasePath(){
     if(p === '/diarb-negm') return '/diarb-negm/';
     if(/\.html?$/.test(p)) return p.slice(0, p.lastIndexOf('/') + 1) || '/';
     return '/';
-  }catch{ return '/'; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return '/'; }
 }
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1803,7 +1809,7 @@ function dnTokenClaims(t){
     var b64 = part.replace(/-/g, '+').replace(/_/g, '/');
     while(b64.length % 4) b64 += '=';
     return JSON.parse(atob(b64));
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function dnPendingLogout(){
   try{
@@ -1812,7 +1818,7 @@ function dnPendingLogout(){
     if(!raw) return null;
     var p = JSON.parse(raw);
     return (p && typeof p === 'object' && (p.sid || p.lo)) ? p : null;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function dnSetPendingLogout(sid){
   try{ localStorage.setItem(DN_PENDING_LOGOUT_KEY, JSON.stringify({sid: sid || null, at: Date.now()})); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
@@ -1833,7 +1839,7 @@ function dnBeginPendingLogout(tok){
       at: Date.now()
     }));
     localStorage.removeItem(DN_PENDING_LOGOUT_KEY_LEGACY);
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   return true;
 }
 function dnClearPendingLogout(){
@@ -2494,7 +2500,7 @@ function dnIdemLoad(){
       if(typeof toast === 'function') toast('مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة يدويًا، اتأكد الأول إنها ماتنفذتش قبل كده.', true);
     }
     return obj;
-  }catch(e){ return {}; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return {}; }
 }
 var __dnIdemPersistFailed = false;
 function dnIdemPersistFailed(){ return __dnIdemPersistFailed; }
@@ -2517,7 +2523,7 @@ function dnIdemSave(obj){
     Object.keys(cur).forEach(function(k){ __dnIdemSnapshot[k] = JSON.stringify(cur[k]); });
     __dnIdemPersistFailed = false; return true;
   }
-  catch(e){ __dnIdemPersistFailed = true; return false; }
+  catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); __dnIdemPersistFailed = true; return false; }
 }
 function dnNewIdemKey(){
   try{
@@ -2655,7 +2661,7 @@ function dnQueueCryptoAvailable(){
     return !!(window.crypto && crypto.subtle && crypto.getRandomValues &&
       typeof indexedDB !== 'undefined' && indexedDB &&
       typeof TextEncoder !== 'undefined' && typeof TextDecoder !== 'undefined');
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function dnQueueB64(buf){
   var bytes = new Uint8Array(buf), s = '';
@@ -2802,7 +2808,7 @@ function dnOfflineQueueRecords(){
     if(changed) dnOfflineQueueSaveRecords(live);
     if(sawLegacy) dnOfflineQueueInit();
     return live;
-  }catch(e){ return []; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return []; }
 }
 function dnOfflineQueueSaveRecords(records){
   var ok = true, finalRecords = records;
@@ -2886,7 +2892,7 @@ function dnQueueRefuse(reason, msg){
 }
 function dnUtf8Bytes(str){
   try{ if(typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
-  try{ return unescape(encodeURIComponent(str)).length; }catch(e){ return str.length; }
+  try{ return unescape(encodeURIComponent(str)).length; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return str.length; }
 }
 function dnQueueMigrateLegacy(){
   var ids = Object.keys(__dnQueueLegacyStash);
@@ -3000,7 +3006,7 @@ function dnQueueIntentHash(sub, path, body){
     }
     if(!id) return null;
     return dnIdemHash('dn-queue-intent:' + sub + '|' + id);
-  }catch{ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function dnOfflineQueueEnqueue(path, body){
   __dnQueueRefusal = null;
@@ -3695,7 +3701,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
      W4.ads تنجو من الاستبدال، فأعد تحويلها إلى الحالة الجديدة. */
   try{
     if(typeof W4 !== 'undefined' && W4 && W4.adsSynced && Array.isArray(W4.ads) && typeof w4MapAd === 'function'){
-      S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ return null; } }).filter(Boolean);
+      S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; } }).filter(Boolean);
     }
   }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 }
@@ -4175,7 +4181,7 @@ function w9RestoreSignedCart(){
     S.cart = kept;
     if(d.coupon) S.cartCoupon = d.coupon;
     return kept.length;
-  }catch(e){ return 0; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 0; }
 }
 function addLog(text){
   /* اسم الفاعل يُضاف دائمًا: وضع «تصرّف كموظف» يذكر الموظف، وإلا اسم صاحب الجلسة الحالي */
@@ -4541,7 +4547,7 @@ function dnCardKey(ev){
 function escU(s){ return '<bdi data-no-i18n data-user-content>'+esc(s)+'</bdi>'; }
 /* محتوى مترجم (أحمد 2026-12-15): الاسم/الوصف بلغة الشاشة، والتبديل
    في نفس المكان عبر data-dn-ar/en — الأصل محفوظ والترجمة من الخادم. */
-function dnLang(){ try{ return (document.documentElement.getAttribute('lang')==='en' || localStorage.getItem('dn-lang')==='en') ? 'en' : 'ar'; }catch(e){ return 'ar'; } }
+function dnLang(){ try{ return (document.documentElement.getAttribute('lang')==='en' || localStorage.getItem('dn-lang')==='en') ? 'en' : 'ar'; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 'ar'; } }
 /* R6 (cus-043 EN-web REVISE): dnPick pairs must also translate on
    IN-PLACE language switch. setLang never re-renders (drafts/scroll
    preserved by design); it dictionary-translates the live DOM, and
@@ -4687,7 +4693,7 @@ function dnIsOwnBiz(bizOrId){
     var b = (typeof bizOrId === 'object') ? bizOrId : ((typeof bizOf === 'function') ? bizOf(id) : null);
     var uid = (typeof S !== 'undefined' && S && ((S.account && S.account.customerId) || S.currentCustomerId)) || '';
     return !!(b && uid && b.ownerId === uid);
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function dnSelfOrderMsgAr(bizName){
   return 'ده نشاطك «' + (bizName || '') + '» — ماينفعش تطلب أو تحجز من نشاطك بنفس حسابك. اطلب من أي نشاط تاني، أو افتح إدارة نشاطك.';
@@ -4899,7 +4905,7 @@ function qtyOut(p){ return !p || p.active === false || (!isOpenQty(p) && (p.stoc
 function bizCount(catId){ return S.businesses.filter(function(b){return b.cat===catId && b.active;}).length; }
 function nextDueStr(){
   var d = new Date(); var due = new Date(d.getFullYear(), d.getMonth()+1, 1);
-  try{ return due.toLocaleDateString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
+  try{ return due.toLocaleDateString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',day:'numeric',month:'long',year:'numeric'}); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return due.toDateString(); }
 }
 function subPill(st){
   if(st==='paid') return '<span class="pill pill-paid">مدفوع</span>';
@@ -5047,7 +5053,7 @@ function cairoOffsetMsAt(utcMs){
     if(o.hour==='24') o.hour='00';
     var asUTC = Date.UTC(+o.year, +o.month-1, +o.day, +o.hour, +o.minute, +o.second);
     return asUTC - utcMs;
-  }catch(e){ return 0; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 0; }
 }
   var p = date.split('-');
   var guess = Date.UTC(+p[0], +p[1]-1, +p[2], hour, 0, 0);
@@ -5632,7 +5638,7 @@ function dnOnceLoad(key, factory){
     var clear = function(){ try{ if(window.__dnLoadInFlight[key] === pr) delete window.__dnLoadInFlight[key]; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
     pr.then(clear, clear);
     return pr;
-  }catch(e){ return factory(); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return factory(); }
 }
 function dnRetryLoad(key, arg){
   var done = function(){ try{ render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } };
@@ -5771,7 +5777,7 @@ function notifyNewVersion(force){
     }
     z.appendChild(d);
     return true;
-  }catch{ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function checkAppVersion(){
   try{
@@ -5866,7 +5872,7 @@ function dnCaptureRenderFocus(app){
     var key = ae.getAttribute ? ae.getAttribute('data-focus-key') : null;
     if(!key && !typing) return null;
     return {key:key, typing:typing};
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function dnRestoreRenderFocus(app, saved, pageChanged){
   try{
@@ -6667,7 +6673,7 @@ function __ac(){
     if(!__audioCtx) __audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if(__audioCtx.state === 'suspended') __audioCtx.resume();
     return __audioCtx;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function __tone(freq, startAt, dur, type, vol){
   var ctx = __ac(); if(!ctx) return;
@@ -6704,7 +6710,7 @@ function setSounds(on){
 }
 function toggleSounds(){ setSounds(!soundsOn()); if(soundsOn()) playClick(); }
 /* D8: مظهر يدوي — تلقائي (يتبع النظام) / داكن / فاتح؛ يُحفظ في dn-theme. */
-function themeStored(){ try{ var v = localStorage.getItem('dn-theme'); return (v==='dark'||v==='light') ? v : 'auto'; }catch(e){ return 'auto'; } }
+function themeStored(){ try{ var v = localStorage.getItem('dn-theme'); return (v==='dark'||v==='light') ? v : 'auto'; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 'auto'; } }
 function applyTheme(mode){
   var m = mode || themeStored();
   try{ var root = document.documentElement; if(m==='dark') root.setAttribute('data-theme','dark'); else if(m==='light') root.setAttribute('data-theme','light'); else root.removeAttribute('data-theme'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
@@ -6768,7 +6774,7 @@ function topVoiceSearch(btn){
   var SR = (typeof window !== 'undefined') ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
   if(!SR){ toast('البحث الصوتي غير متاح في هذا المتصفح — جرّب متصفح كروم. الكتابة تعمل كالمعتاد.', true); return; }
   if('speechSynthesis' in window){ try{ window.speechSynthesis.cancel(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }
-  var r; try{ r = new SR(); }catch(e){ toast('ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
+  var r; try{ r = new SR(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); toast('ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
   r.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG'; r.interimResults = false; r.maxAlternatives = 1; TOP_VOICE.recog = r;
   r.onresult = function(ev){
     var txt = '';
@@ -6793,7 +6799,7 @@ function topVoiceSearch(btn){
   r.onend = function(){ if(TOP_VOICE.recog === r){ TOP_VOICE.recog = null; } if(TOP_VOICE.listening){ TOP_VOICE.listening = false; if(btn){ btn.classList.remove('listening'); btn.textContent = '🎤 صوت'; } } };
   TOP_VOICE.listening = true;
   if(btn){ btn.classList.add('listening'); btn.textContent = '🎤 إيقاف'; }
-  try{ r.start(); }catch(e){ TOP_VOICE.listening = false; TOP_VOICE.recog = null; if(btn){ btn.classList.remove('listening'); btn.textContent = '🎤 صوت'; } toast('ماقدرناش نبدأ الاستماع — حاول مرة أخرى.', true); return; }
+  try{ r.start(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); TOP_VOICE.listening = false; TOP_VOICE.recog = null; if(btn){ btn.classList.remove('listening'); btn.textContent = '🎤 صوت'; } toast('ماقدرناش نبدأ الاستماع — حاول مرة أخرى.', true); return; }
 }
 function doSearch(){
   try{ closeModal(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
@@ -6858,7 +6864,7 @@ function navHash(){
     if(view.page==='onboarding') return '#onboarding';
     if(view.page==='courier-setup') return '#courier-setup';
     return '#home';
-  }catch(e){ return '#home'; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return '#home'; }
 }
 function dnScreenTabs(kind){
   if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','tables','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
@@ -6931,14 +6937,14 @@ function parseNavHash(h){
     var nm = h.match(/^notif\/(order|booking|delivery|ticket|viewing|refund|service_request|job|ad|report|product|vendor|finance|admin)\/([A-Za-z0-9][A-Za-z0-9-]{0,63})$/);
     if(nm) return {page:'mine', cat:null, biz:null, q:'', tab:'orders', notifKind:nm[1], notifId:nm[2]};
     return null;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 /* حفظ الشاشة الحالية في sessionStorage مربوطة بالحساب الحالي —
    احتياطي لو غاب الهاش، وذاكرة لوضع التصفح كعميل و«تصرّف كموظف»
    اللذين لا يحملهما الرابط المتشارك. لا بيانات تطبيق هنا: وصف
    شاشة بس (هاش + أعلام وضع)، والجلسة نفسها من التوكن والخادم. */
 function dnScreenCid(){
-  try{ return (S && ((S.account && S.account.customerId) || S.currentCustomerId)) || ''; }catch(e){ return ''; }
+  try{ return (S && ((S.account && S.account.customerId) || S.currentCustomerId)) || ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function dnSaveScreen(){
   try{
@@ -6966,7 +6972,7 @@ function dnReadSavedScreen(){
     /* شاشة حساب آخر على نفس الجهاز لا تُستعاد أبدًا */
     if((d.cid || '') !== dnScreenCid()) return null;
     return d;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function dnClearSavedScreen(){
   try{ if(typeof sessionStorage !== 'undefined') sessionStorage.removeItem('dnScreen_v1'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
@@ -7052,7 +7058,7 @@ function applyNavHash(replace, hashOverride){
     dnSaveScreen();
     window.scrollTo(0,0);
     return true;
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 /* استعادة الشاشة عند الدخول (ريفريش/رابط عميق): الهاش أولًا، فإن
    غاب أو لم يُعرف فالشاشة المحفوظة لنفس الحساب، وبعدين أعلام
@@ -7079,7 +7085,7 @@ function dnRestoreScreen(){
       if(changed){ try{ render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }
     }
     return ok;
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 window.addEventListener('hashchange', function(){
   try{
@@ -7140,11 +7146,11 @@ window.addEventListener('popstate', function(ev){
    كل قسم له لونه المميز من بياناته (c.color) فتظهر الأقسام بألوان جميلة ومختلفة. */
 /* حالة تحميل الكتالوج (2026-12-12): قبل وصول الأنشطة/المنتجات لا نعرض
    «0 نشاط» ولا «لا توجد نتيجة» كأنها حقيقة — نعرض تحميلًا واضحًا. */
-function dnCatalogReady(){ try{ return typeof __dnCatalogLoaded !== 'undefined' && !!__dnCatalogLoaded; }catch(e){ return false; } }
+function dnCatalogReady(){ try{ return typeof __dnCatalogLoaded !== 'undefined' && !!__dnCatalogLoaded; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 function dnCatalogLoadingHTML(txt){ return '<div class="empty" role="status" aria-live="polite"><span class="w6-spin"></span>'+esc(txt || 'جاري تحميل الأنشطة والمنتجات من المنصة…')+'</div>'; }
 /* Design216 ease (e): catalog failure is a visible error + retry,
    never infinite loading or a false empty. Guest wording only. */
-function dnCatalogFailed(){ try{ return !!window.__dnCatalogFailed && !dnCatalogReady(); }catch(e){ return false; } }
+function dnCatalogFailed(){ try{ return !!window.__dnCatalogFailed && !dnCatalogReady(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 function dnCatalogErrorHTML(){
   return '<div class="empty" role="alert"><b>ماقدرناش نحمّل الأنشطة والمنتجات دلوقتي.</b><br />اتأكد من اتصالك بالإنترنت وحاول تاني — بياناتك وسلتك محفوظة زي ما هي.<br /><br /><button class="btn btn-green btn-sm" onclick="dnRetryCatalog()">إعادة المحاولة</button></div>';
 }
@@ -7322,7 +7328,7 @@ function w3ExtraCoverageRowsHTML(){
         + '<td style="padding:10px 12px;text-align:center">متاحة</td></tr>';
     });
     return out;
-  }catch(e){ return ''; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function renderMapPage(){
   var origin = mapOriginZone();
@@ -7599,7 +7605,7 @@ function w9GuestCartLines(){
   try{
     var arr = JSON.parse(localStorage.getItem(W9_GUEST_CART_KEY) || '[]') || [];
     return Array.isArray(arr) ? arr : [];
-  }catch(e){ return []; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return []; }
 }
 function w9GuestCartQty(i, d){
   var removed = null;
@@ -7756,7 +7762,7 @@ function openCart(){
    القيمة الحيّة بعد (قبل الإقلاع أو عند ماقدرناش نجيب)، لا سعر مُصلّب. */
 function defaultDeliveryFee(){ if(typeof S !== 'undefined' && S && typeof S.defaultDeliveryFee === 'number' && isFinite(S.defaultDeliveryFee) && S.defaultDeliveryFee >= 0) return S.defaultDeliveryFee; return 15; }
 function zoneFee(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].fee; /* R35 (D-56/D-70): unknown zone -> the LIVE default fee, never 0 — 0 is not a fee and hides the charge. S3: the default is the owner's setting, not a hardcoded 15. */ return defaultDeliveryFee(); }
-function dnIsEn(){ try{ return (window.DN_LANG || localStorage.getItem('dn-lang')) === 'en'; }catch(e){ return false; } }
+function dnIsEn(){ try{ return (window.DN_LANG || localStorage.getItem('dn-lang')) === 'en'; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 function zoneName(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return (dnIsEn() && S.zones[i].nameEn) ? S.zones[i].nameEn : S.zones[i].name; return '—'; }
 /* أحمد 2026-12-15: اسم المنطقة بالإنجليزي يتولّد عند الحفظ على
    الخادم (placeNameEn) ويُعرض في النسخة الإنجليزية؛ القيمة المرسلة
@@ -7900,7 +7906,7 @@ function expansionMapsBase(){
       'maps.apple.com':['','/'],'www.bing.com':['','/','/maps','/maps/']};
     if((DN_MAPS_PATHS[u.hostname] || []).indexOf(u.pathname) === -1) return null;
     return (u.origin + u.pathname).replace(/\/$/,'');
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function locationUrl(b){
   var custom = expansionMapsBase();
@@ -7924,14 +7930,14 @@ function dnDirectionsUrl(u){
     if(url.username || url.password) return '';
     if(DN_MAPS_HOSTS.indexOf(url.hostname) === -1) return '';
     return v;
-  }catch(e){ return ''; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function dnDirectionsLabel(u){
   try{
     var host = new URL(String(u)).hostname;
     return (host === 'www.google.com' || host === 'maps.google.com')
       ? 'اتجاهات الوصول في جوجل مابس' : 'اتجاهات الوصول';
-  }catch(e){ return 'اتجاهات الوصول'; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 'اتجاهات الوصول'; }
 }
 function locationLinkHTML(b){
   /* Zone-to-zone (2026-12-08): رابط اتجاهات جوجل المسجَّل للنشاط الأول (directionsUrl من الخادم) — وإلا رابط بحث جوجل مابس كما قبل. */
@@ -8940,7 +8946,7 @@ function recCartGroups(){
   return groups;
 }
 function recDraftHoursLeft(d){
-  try{ return Math.max(0, Math.floor((new Date(d.expiresAt).getTime() - Date.now()) / 3600000)); }catch(e){ return 0; }
+  try{ return Math.max(0, Math.floor((new Date(d.expiresAt).getTime() - Date.now()) / 3600000)); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 0; }
 }
 function recPayOptionsHTML(selected){
   var codes = ['cash_on_delivery', 'cash_on_site', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer'];
@@ -9347,7 +9353,7 @@ async function dnPushOwnership(sub){
       hash = Array.from(new Uint8Array(buf)).map(function(x){ return x.toString(16).padStart(2,'0'); }).join('');
     }catch(_e){ dnCatchLog(_e); }
     return mine.some(function(r){ return r && ((hash && r.endpointHash === hash) || r.endpoint === sub.endpoint); });
-  }catch{ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 var __dnPushSyncAt = 0;
 var __dnPushSyncBusy = false;
@@ -9409,7 +9415,7 @@ function dnPushOnAccountSwitch(prevTok, nextTok){
        throttle so the new account's sync is never skipped. */
     __dnPushSyncAt = 0;
     return dnPushUnsubscribeOnLogout(prevTok);
-  }catch{ return Promise.resolve(); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return Promise.resolve(); }
 }
 async function refreshPushCard(){
   /* P2-8 mute button label reflects the stored preference. */
@@ -9503,7 +9509,7 @@ function dnDetachPushOnLogout(){
       .catch(function(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); })
       .then(function(){ __dnPushDetachPromise = null; __dnPushDetachTok = ''; });
     return __dnPushDetachPromise;
-  }catch(_e){ void _e; return Promise.resolve(); }
+  }catch(_e){ if(typeof dnCatchLog===typeof String)dnCatchLog(_e); void _e; return Promise.resolve(); }
 }
 /* Notify-extra P2-8: per-account channel mute (push + WhatsApp),
    stored server-side; the bell always stays. */
@@ -9557,7 +9563,7 @@ async function togglePush(){
         var fresh = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushB64ToU8(cfg.publicKey) });
         var plain = fresh.toJSON();
         await apiPost('/push/subscriptions', { endpoint: plain.endpoint, keys: plain.keys, userAgent: navigator.userAgent || '' });
-      }catch(subErr){
+      }catch(subErr){ if(typeof dnCatchLog===typeof String)dnCatchLog(subErr);
         /* R62 (B3) — a failed subscribe used to vanish into the generic
            outer catch; tell the user plainly it did not activate and
            refresh the card so it shows the true permission state. */
@@ -10007,8 +10013,8 @@ function w3FetchVendorViewings(bizId){
    أبدًا على نشاط معتمد (حيًّا: هبطت لوحة 01000000006 على مطعم معلّق
    بلا طلبات بينما ملعب النجوم المعتمد له حجوزات). */
 var W44_ACTIONABLE_ORDER = {new:1, received:1, awaiting_payment_confirmation:1, confirmed:1, preparing:1, with_courier:1, on_way:1};
-function w44VendorLastBizKey(){ try{ return 'dn-vendor-biz:' + (S.currentCustomerId || ''); }catch(e){ return ''; } }
-function w44ReadVendorLastBiz(){ try{ var k = w44VendorLastBizKey(); return k ? (localStorage.getItem(k) || '') : ''; }catch(e){ return ''; } }
+function w44VendorLastBizKey(){ try{ return 'dn-vendor-biz:' + (S.currentCustomerId || ''); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; } }
+function w44ReadVendorLastBiz(){ try{ var k = w44VendorLastBizKey(); return k ? (localStorage.getItem(k) || '') : ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; } }
 function w44SaveVendorLastBiz(id){ try{ var k = w44VendorLastBizKey(); if(k && id) localStorage.setItem(k, id); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }
 function w44PickDefaultVendorBiz(myBiz){
   if(!myBiz || !myBiz.length) return null;
@@ -11108,7 +11114,7 @@ function isVendorTeamSession(){
     if(vendorStaff) return true;
     return !!(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ
       && typeof isVendorStaffOf === 'function' && isVendorStaffOf(VENDOR_BIZ));
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 /* Phase1A.2: موظف تاجر مسند بنطاق من مالك المنصة (custom role +
    scopeVendorId) — جلسة موظف في نشاطه المسند بس، زي عضو الفريق:
@@ -11186,7 +11192,7 @@ function dnIsEmergencyDelegate(bizId){
     if(!mem || !dnEmergencyDelegationOf(mem)) return false;
     var codes = mem.effectivePermissions || mem.permissions || [];
     return codes.indexOf('vendor_team.manage') > -1;
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function isTeamEmployeeOf(bizId){
   if(!bizId || typeof S === 'undefined') return false;
@@ -12487,7 +12493,7 @@ function pfDraftLoad(){
     if(!dd || typeof dd !== 'object') return null;
     if(typeof dnDraftFresh === 'function' && !dnDraftFresh(dd, key)) return null;
     return dd;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function pfDraftSave(){
   if(typeof editingProd !== 'undefined' && editingProd) return;
@@ -15665,7 +15671,7 @@ function markAwaiting(ctx, method){
 }
 function showTransferAwaiting(pay){
   window.__afterPay = null;
-  var _taTitle = (function(){ try{ var _b = bizOf(pay.biz); return w4VendorTitleFor(_b) || 'صاحب النشاط'; }catch(e){ return 'صاحب النشاط'; } })();
+  var _taTitle = (function(){ try{ var _b = bizOf(pay.biz); return w4VendorTitleFor(_b) || 'صاحب النشاط'; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 'صاحب النشاط'; } })();
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تسجيل تحويلك — بانتظار تأكيد '+esc(_taTitle)+'</h3>'
     + '<div class="notice notice-gold">'+icon('clock')+'<span>اتسجّل تحويلك <b>'+ltr(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' إلى «'+escU(bizOf(pay.biz)?bizOf(pay.biz).name:'')+'»'+(pay.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(pay.receiptNumber)+'</b>' : '')+'. طلبك دلوقتي <b>«بانتظار تأكيد استلام الدفع»</b> — هيأكد '+esc(_taTitle)+' الاستلام من لوحته '+(pay.refType==='med' ? 'وموعدك هيتأكد' : (pay.refType==='booking' ? 'وحجزك هيتأكد' : 'وطلبك هيتأكد وهيبدأ التجهيز/التوصيل'))+'، وهيوصلك إشعار أول ما يتأكد.</span></div>'
     + '<p class="small muted" style="margin:10px 0 0">تابع حالة طلبك من «طلباتي وحجوزاتي» في «حسابي» — وهتتغير حالته لـ«مؤكد» أول ما يأكد '+esc(_taTitle)+'. إن أفاد '+esc(_taTitle)+' بأنه لم يصله المبلغ، هترجع حالة الطلب إلى «بانتظار الدفع» لتتحقق من بيانات التحويل وتعيد المحاولة.</p>'
@@ -15819,7 +15825,7 @@ async function submitSubReceipt(){
   if(btn) btn.disabled = true;
   try {
     var photoUrl;
-    try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
+    try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(typeof dnCatchLog===typeof String)dnCatchLog(pe); if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
     var _rcpt = await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl});
     if(method === 'card_gateway'){ await cardCheckoutRedirect('subscription', _rcpt.id); return; }
     closeModal();
@@ -15827,6 +15833,7 @@ async function submitSubReceipt(){
     toast('تم إرسال الإيصال — بانتظار تأكيد مالك المنصة، وسيُفعَّل اشتراكك فور تأكيده.');
     if(typeof render === 'function') render();
   } catch(e){
+    if(typeof dnCatchLog===typeof String)dnCatchLog(e);
     if(btn) btn.disabled = false;
     /* Part-B (بند 7): 409 مش كلها «إيصال بانتظار التأكيد» — صورة إيصال
        مستخدمة قبل كده (DUPLICATE_RECEIPT_PHOTO) أو رقم مستخدم قبل
@@ -16769,7 +16776,7 @@ var VENDOR_TITLE_MAP = {
 };
 function w4GenderOfUser(uid){
   try{ var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[uid] : null;
-    return (u && (u.gender === 'male' || u.gender === 'female')) ? u.gender : null; }catch(e){ return null; }
+    return (u && (u.gender === 'male' || u.gender === 'female')) ? u.gender : null; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function w4VendorSlugOf(biz){
   try{
@@ -16782,7 +16789,7 @@ function w4VendorSlugOf(biz){
     if(typeof LOCAL_TO_SLUG !== 'undefined' && LOCAL_TO_SLUG && LOCAL_TO_SLUG[loc]) return LOCAL_TO_SLUG[loc];
     if(typeof S !== 'undefined' && S && S.slugToLocal){ var k; for(k in S.slugToLocal){ if(S.slugToLocal[k] === loc) return k; } }
     return loc;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function w4VendorTitleFor(biz){
   try{
@@ -16798,7 +16805,7 @@ function w4VendorTitleFor(biz){
     if(g === 'male') return pair[0];
     if(g === 'female') return pair[1];
     return null;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function w4VendorTitleLabel(biz){
   var t = w4VendorTitleFor(biz);
@@ -17185,7 +17192,7 @@ function routeSchematicHTML(t){
    المحفوظة في ORDER_CHAT بدل إعادة الجلب. */
 var ORDER_CHAT = {}; // orderId -> {loading, data, error, footKey}
 function orderChatTime(iso){
-  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})); }catch(e){ return ''; }
+  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function orderChatFootHTML(orderId, d){
   var st = ORDER_CHAT[orderId] || {};
@@ -18759,7 +18766,7 @@ function dnScrollAnchorKey(){
   try{ return [typeof role !== 'undefined' ? role : '',
     (typeof view !== 'undefined' && view) ? (view.page || '') : '',
     typeof adminTab !== 'undefined' ? adminTab : '',
-    typeof vendorTab !== 'undefined' ? vendorTab : ''].join('|'); }catch(e){ return ''; }
+    typeof vendorTab !== 'undefined' ? vendorTab : ''].join('|'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function dnCaptureScrollAnchor(app){
   try{
@@ -18776,7 +18783,7 @@ function dnCaptureScrollAnchor(app){
       }
     }
     return best;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function dnRestoreScrollAnchor(anchor, sy){
   try{
@@ -19115,7 +19122,7 @@ function isValidRegName(n){
   if(p.length < 4) return false;
   return p.every(function(w){ return /^[\u0600-\u06FF]+$/.test(w) || /^[A-Za-z]+$/.test(w); });
 }
-function docWeekday(dateStr){ try{ return new Date(dateStr+'T12:00:00').getDay(); }catch(e){ return null; } }
+function docWeekday(dateStr){ try{ return new Date(dateStr+'T12:00:00').getDay(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; } }
 var DOC_DAY_NAMES = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
 function docDaysLabel(d){
   /* AF1-W2: workingDays null = كل يوم (عقد الخادم) — لا '…' فارغة؛
@@ -19482,7 +19489,7 @@ function openRefundModal(refType, id){
    عندها يرى الجرس إشعارات الإدارة كاملة في أي صفحة وأي وضع عرض. */
 function isOwnerAccount(){
   /* المالك يُعرف الآن من دور الخادم (S.isOwner من GET /auth/me) لا من مقارنة الإيميل */
-  try{ return (typeof accountActive==='function' && accountActive()) && (!!(typeof S!=='undefined' && S && S.isOwner) || (!!currentCustomer() && !!currentCustomer().isOwner)); }catch(e){ return false; }
+  try{ return (typeof accountActive==='function' && accountActive()) && (!!(typeof S!=='undefined' && S && S.isOwner) || (!!currentCustomer() && !!currentCustomer().isOwner)); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function notifForRole(){
   if(role==='admin' || isOwnerAccount()) return S.notifications.slice(0, 30);
@@ -19753,7 +19760,7 @@ function renderSearchPage(){
    edit/delete/cancel. Acting-as-an-employee (actingAs) does NOT get
    the preview — that session deliberately sees the employee's view. */
 function w46OwnerPreview(){
-  try{ return !!(window.__w46CatPreview) && !!(typeof S!=='undefined' && S && S.isOwner) && !actingAs; }catch(e){ return false; }
+  try{ return !!(window.__w46CatPreview) && !!(typeof S!=='undefined' && S && S.isOwner) && !actingAs; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function w46ReadOnlyExtras(h){
   if(!h) return h;
@@ -22916,7 +22923,7 @@ function adImgFp(key){
   try{
     var v = (typeof imgVal === 'function') ? String(imgVal(key, '') || '') : '';
     return v ? (v.length + ':' + v.slice(0, 64) + ':' + v.slice(-64)) : '';
-  }catch(e){ return ''; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function adIdemKey(scope, parts){
   var fp = (parts || []).map(function(x){ return (x === null || x === undefined) ? '' : String(x); }).join('|');
@@ -23156,7 +23163,7 @@ function w6AskDeleteUserReport(reportId){
 function itaskDeleteBtnHTML(t){
   try{
     if(typeof w4IsOwner !== 'function' || !w4IsOwner()) return '';
-  }catch(e){ return ''; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
   return ' <button class="btn btn-danger btn-sm" onclick="w6AskDeleteCompanyTask(\''+escJs(t.id)+'\')">امسح نهائي</button>';
 }
 function w6AskDeleteCompanyTask(taskId){
@@ -24092,7 +24099,7 @@ function asstStartListen(){
   /* إيقاف أي نطق جاري حتى لا يلتقط المايك صوت المساعد نفسه */
   if('speechSynthesis' in window){ try{ window.speechSynthesis.cancel(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }
   var r;
-  try{ r = new SR(); }catch(e){ void e; asstSetNote(asstEn() ? 'Could not start the microphone in this browser.' : 'ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
+  try{ r = new SR(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); void e; asstSetNote(asstEn() ? 'Could not start the microphone in this browser.' : 'ماقدرناش نشغّل المايكروفون في هذا المتصفح.', true); return; }
   r.lang = (typeof dnLang==='function'&&dnLang()==='en') ? 'en-US' : 'ar-EG';
   r.interimResults = false;
   r.maxAlternatives = 1;
@@ -24133,7 +24140,7 @@ function asstStartListen(){
   };
   ASST_VOICE.listening = true;
   ASST_VOICE.note = ''; ASST_VOICE.noteErr = false;
-  try{ r.start(); }catch(e){ void e; ASST_VOICE.listening = false; ASST_VOICE.recog = null; asstSetNote(asstEn() ? 'Could not start listening — try again.' : 'ماقدرناش نبدأ الاستماع — حاول مرة أخرى.', true); return; }
+  try{ r.start(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); void e; ASST_VOICE.listening = false; ASST_VOICE.recog = null; asstSetNote(asstEn() ? 'Could not start listening — try again.' : 'ماقدرناش نبدأ الاستماع — حاول مرة أخرى.', true); return; }
   asstVoiceUi();
 }
 function asstStopListen(){
@@ -24196,7 +24203,7 @@ if('speechSynthesis' in window && window.speechSynthesis.onvoiceschanged !== und
    حسب دورك، وبيشرح أي خطوة في 3 خطوات بس مع زر يودّيك للمكان الصحيح.
    ما بينفّذش فلوس ولا بيغيّر بيانات لوحده، واللي مالكش صلاحية فيه
    بيقولك إنه مخفي وتطلبه من صاحب النشاط — من غير ما يفتح لك حاجة. */
-function asstEn(){ try{ return typeof dnIsEn==='function' && dnIsEn(); }catch(e){ return false; } }
+function asstEn(){ try{ return typeof dnIsEn==='function' && dnIsEn(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 function asstFabVisible(){
   try{
     var sp = document.getElementById('splash');
@@ -24870,7 +24877,7 @@ function adminTabVisible(tab){
       if(typeof actingAs !== 'undefined' && actingAs) return false;
       if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION) return false;
       return !!(typeof S !== 'undefined' && S && S.isOwner);
-    }catch(e){ return false; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   }
   /* R4-D453 (F-02/F-06/F-07): ظهور كل تبويب بأكواد الـAPI الحقيقية
      لمحتواه حرفيًا — لا مجال payments الخامل، ولا manage تعني
@@ -25936,7 +25943,7 @@ function statsAgg(){
       var y='', m='', d='';
       new Intl.DateTimeFormat('en-CA', {timeZone:'Africa/Cairo', year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(new Date(ms)).forEach(function(p){ if(p.type==='year') y=p.value; if(p.type==='month') m=p.value; if(p.type==='day') d=p.value; });
       return y+'-'+m+'-'+d;
-    }catch(e){ var dt = new Date(ms); return dt.getFullYear()+'-'+('0'+(dt.getMonth()+1)).slice(-2)+'-'+('0'+dt.getDate()).slice(-2); }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); var dt = new Date(ms); return dt.getFullYear()+'-'+('0'+(dt.getMonth()+1)).slice(-2)+'-'+('0'+dt.getDate()).slice(-2); }
   }
   var todayStr = cairoDayStr(nowMs);
   var weekStartStr = cairoDayStr(Date.parse(todayStr+'T00:00:00Z') - 6*24*60*60*1000);
@@ -26538,7 +26545,7 @@ function inProgressCardHTML(){
    TZ=Africa/Cairo; toLocaleDateString with that zone is the honest
    equivalent in the browser. */
 function w5CairoToday(){
-  try{ return new Date().toLocaleDateString('en-CA', {timeZone:'Africa/Cairo'}); }catch(e){ return new Date().toISOString().slice(0,10); }
+  try{ return new Date().toLocaleDateString('en-CA', {timeZone:'Africa/Cairo'}); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return new Date().toISOString().slice(0,10); }
 }
 /* «طلباتي الحالية» — in-progress product/pharmacy orders of the signed-in
    customer (same source as the «طلباتي وحجوزاتي» tab). */
@@ -26852,7 +26859,7 @@ function dataUrlToBlob(dataUrl){
     var ext = (mime === 'image/png') ? 'png' : (mime === 'image/webp') ? 'webp' : 'jpg';
     try{ blob.name = 'photo.' + ext; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     return blob;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function uploadPhotoFile(blob, kind, onProgress){
   var fd = new FormData();
@@ -26928,7 +26935,7 @@ var JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:'', area:'', la
    الأول وبعدين تُستعاد مسودة الحساب الحالي بس من التخزين. نفس الخلل في ADV. */
 var JRS_CID = '';
 function jrCurrentCid(){
-  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ return ''; }
+  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function jrResetInMemory(){
   JRS = {biz:'', phone:'', detail:'', cat:'', cats:[], deliver:'', area:'', lat:'', lng:''};
@@ -26988,7 +26995,7 @@ function jrLoadDraft(){
     if(!dd || typeof dd !== 'object') return null;
     if(!dnDraftFresh(dd, key)) return null;
     return dd;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function jrClearDraft(){
   /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة مع بعض، حتى لا يبقى
@@ -27038,7 +27045,7 @@ var ADV = {biz:'', phone:'', msg:'', cats:[], area:'', lat:'', lng:''};
    الصفحة الواحدة؛ ADV_CID يتتبّع مالك قيمه الحالية (انظر تعليق JRS_CID). */
 var ADV_CID = '';
 function advCurrentCid(){
-  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ return ''; }
+  try{ return (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function advResetInMemory(){
   ADV = {biz:'', phone:'', msg:'', cats:[], area:'', lat:'', lng:''};
@@ -27065,7 +27072,7 @@ function advLoadDraft(){
     if(!dd || typeof dd !== 'object') return null;
     if(!dnDraftFresh(dd, key)) return null;
     return dd;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function advClearDraft(){
   /* R30 (T1): المسح يعني المسح — من التخزين ومن الذاكرة معًا (كـ jrClearDraft). */
@@ -27689,7 +27696,7 @@ function myPendingVendor(){
     var found = null;
     (S.businesses || []).forEach(function(b){ if(!found && b && b.ownerId === uid && b.status === 'pending') found = b; });
     return found;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 /* R54: the business THIS wizard edits. The old resolver (onboardedBiz,
    set by syncMyVendorState to the FIRST approved+active business in
@@ -27728,13 +27735,13 @@ function obTargetBiz(cu){
       }
     }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     return null;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function obResolveBiz(cu){
   var t = null;
   try{ t = obTargetBiz(cu); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   if(t) return t;
-  try{ return (cu && cu.onboardedBiz) ? bizOf(cu.onboardedBiz) : myPendingVendor(); }catch(e){ return null; }
+  try{ return (cu && cu.onboardedBiz) ? bizOf(cu.onboardedBiz) : myPendingVendor(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 /* R22 (W1/F1): the current user's own vendor for ONE category (any
    status — pending or approved). The local mirror stores NO categoryId:
@@ -27758,7 +27765,7 @@ function myVendorForCat(catUuid, catLocal){
       if((catUuid && bUuid && bUuid === catUuid) || (catLocal && b.cat && b.cat === catLocal)) found = b;
     });
     return found;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 /* R24 (Y2): the wizard must RE-DISPLAY saved data when reopened. Until
    now startOnboarding() built OB with products: [] and empty payment
@@ -27828,7 +27835,7 @@ function obDraftKey(){
   try{
     var cid = (S.account && S.account.customerId) || (typeof S !== 'undefined' && S.currentCustomerId) || '';
     return cid ? (OB_DRAFT_KEY + cid) : '';
-  }catch(e){ return ''; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
 }
 function obStripImg(v){ return (typeof v === 'string' && v.indexOf('data:') === 0) ? '' : (v || ''); }
 function obSaveDraft(){
@@ -27859,7 +27866,7 @@ function obLoadDraft(){
     if(!dd || typeof dd !== 'object' || !dd.d || typeof dd.d !== 'object') return null;
     if(!dnDraftFresh(dd, key)) return null;
     return dd;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function obClearDraft(){
   var key = obDraftKey(); if(!key) return;
@@ -27914,7 +27921,7 @@ function obMergeSaved(exBiz){
   function mergeFromLocal(){
     if(!OB || (typeof view !== 'undefined' && view && view.page !== 'onboarding')) return;
     var saved = null;
-    try{ saved = obSavedForBiz(bizOf(bizId) || exBiz); }catch(e){ return; }
+    try{ saved = obSavedForBiz(bizOf(bizId) || exBiz); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return; }
     if(!saved) return;
     var have = {};
     OB.products.forEach(function(p){ if(p && p._savedId) have[p._savedId] = 1; });
@@ -29011,7 +29018,7 @@ function revNormModel(m){
   return 'subscription';
 }
 function revIsBookingCat(cat){
-  try{ return (typeof REV_BUY_CATS !== 'undefined' && REV_BUY_CATS.indexOf(cat) === -1); }catch(e){ return true; }
+  try{ return (typeof REV_BUY_CATS !== 'undefined' && REV_BUY_CATS.indexOf(cat) === -1); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return true; }
 }
 function bizRevenueModel(b){
   if(!b) return 'subscription';
@@ -29298,7 +29305,7 @@ async function submitCommReceipt(){
   if(btn) btn.disabled = true;
   try{
     var photoUrl;
-    try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
+    try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(typeof dnCatchLog===typeof String)dnCatchLog(pe); if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
     var _crcpt = await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl, kind: 'commission'});
     if(method === 'card_gateway'){ await cardCheckoutRedirect('commission', _crcpt.id); return; }
     closeModal();
@@ -29307,6 +29314,7 @@ async function submitCommReceipt(){
     toast('تم إرسال إيصال العمولة — بانتظار تأكيد مالك المنصة.');
     if(typeof render === 'function') render();
   }catch(e){
+    if(typeof dnCatchLog===typeof String)dnCatchLog(e);
     if(btn) btn.disabled = false;
     /* Part-B (بند 7): 409 مش كلها «إيصال بانتظار التأكيد» — صورة/رقم
        مستخدم قبل كده ليهم رسالتهم الواضحة (نفس إصلاح submitSubReceipt). */
@@ -31226,7 +31234,7 @@ function wHostHasSrvPerm(code){
     var r = null; try{ r = actingRole(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     if(r && Array.isArray(r.permissions)) return r.permissions.indexOf('*') > -1 || r.permissions.indexOf(code) > -1;
     if(r && r.perms){
-      try{ return can(r, code === 'hosting.pay' ? 'hosting.pay' : 'hosting', 'r'); }catch(e){ return false; }
+      try{ return can(r, code === 'hosting.pay' ? 'hosting.pay' : 'hosting', 'r'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
     }
     /* جلسة موظف دخل بنفسه: actingAs مضبوط لكن لا دور محلّي — لا
        يُرجَع false هنا؛ صلاحيات الجلسة نفسها (S.serverPerms) هي
@@ -31246,7 +31254,7 @@ function wHostCanPay(){
   /* Coverage-card P2-8: execution is platform-owner-only on the
      server (legacy-high interceptor) — a hosting.pay delegate
      must not see buttons that only 403. */
-  try{ return typeof w4IsOwner === 'function' && w4IsOwner() && !(typeof actingAs !== 'undefined' && actingAs); }catch(e){ return false; }
+  try{ return typeof w4IsOwner === 'function' && w4IsOwner() && !(typeof actingAs !== 'undefined' && actingAs); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function wHostLoad(){
   if(!wHostCanView()) return;
@@ -31682,8 +31690,8 @@ function adminExpenses(){
    عرض بس. الفعلي يُحسب من مصروفات الشركة في نفس الشهر، والفئة
    المتجاوزة ميزانيتها تظهر بالأحمر. */
 var BUDGET = {data: null, loading: false, error: null, month: '', editingId: null};
-function budgetCanView(){ try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ void e; return false; } }
-function budgetCanManage(){ try{ return canNow('budget', 'm'); }catch(e){ void e; return false; } }
+function budgetCanView(){ try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); void e; return false; } }
+function budgetCanManage(){ try{ return canNow('budget', 'm'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); void e; return false; } }
 function budgetMonthDefault(){
   var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
   return today.slice(0, 7);
@@ -33979,7 +33987,7 @@ function dnPagedGet(path, onPage){
   return step();
 }
 function dnCatalogIncomplete(){
-  try{ return !!(window.__dnCatalogTruncated || window.__dnProductsFailed || window.__dnProductsPending); }catch(e){ return false; }
+  try{ return !!(window.__dnCatalogTruncated || window.__dnProductsFailed || window.__dnProductsPending); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function refreshServerVendors(){
   /* F32 DISCOVERY — when a near-sort is active, the refresh re-fetches
@@ -34055,7 +34063,7 @@ function refreshMyVendorProducts(){
     return Promise.all(mine.map(function(b){
       return refreshServerProducts(b.id).catch(function(){ return null; });
     }));
-  }catch(e){ return Promise.resolve([]); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return Promise.resolve([]); }
 }
 function refreshCatalogFromServer(){
   return refreshServerVendors().then(function(){ return refreshServerProducts(); });
@@ -36149,7 +36157,7 @@ function w3ApplyCourierGrant(){
 /* W20-M1: إشارة مسؤول التوصيل من الجلسة الحالية بس — S.meCourier يخزّنه
    applyMe من استجابة الخادم عند الدخول/الإقلاع (قبل أي جلب هنا)، وW3.myCourier
    يضبطه جلب GET /couriers/me داخل w3RefreshAll نفسه للتحديثات اللاحقة. */
-function w3IsCourier(){ try{ return !!(S.meCourier || W3.myCourier); }catch(e){ return false; } }
+function w3IsCourier(){ try{ return !!(S.meCourier || W3.myCourier); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 function w3Init(){
   try{ if(window.__API_BOOT) S.cartCoupon = null; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   w3LoadFees();
@@ -36609,7 +36617,7 @@ function w3SentReceiptKV(ent){
   if(safeUrl(ent.receiptPhotoUrl,{image:true})) h += '<div class="kv"><span>صورة الإيصال المُرسل</span><span><a href="'+safeHref(ent.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">عرض الصورة</a></span></div>' + w3ReceiptPhotoThumb(ent.receiptPhotoUrl, ent);
   return h;
 }
-function w3ReceiptHasPhoto(){ try{ return !!imgVal('w3-receipt-photo', ''); }catch(e){ return false; } }
+function w3ReceiptHasPhoto(){ try{ return !!imgVal('w3-receipt-photo', ''); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 function w3RefreshReceiptSubmit(){
   var b = document.getElementById('w3-receipt-submit');
   var inp = document.getElementById('w3-receipt-no');
@@ -38126,7 +38134,7 @@ function w3PriceCacheFor(bizId, type){
     if(!pc || Date.now() - pc.at > 600000) return null;
     if(pc.dayPricePerUnit == null) return null;
     return pc;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 /* مزامنة أسعار الملعب من رد توافر الخادم إلى S.fields وبطاقات المنتجات */
 function w3ApplyFieldPrices(bizId, av){
@@ -38755,7 +38763,7 @@ renderCourier = function(){
         var __inc = !me.vehicleType || !(me.coverageAreas||[]).length;
         if(!__inc) return '';
         return '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>أكمل بيانات التوصيل الأول:</b> سجّل وسيلة النقل ومناطق التغطية من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل في المجمّع. <button class="btn btn-gold btn-sm" onclick="view={page:\'courier-setup\',cat:null,biz:null,q:\'\'};render();window.scrollTo(0,0)">إكمال بيانات التوصيل</button></span></div>';
-      }catch(e){ return ''; } })()
+      }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; } })()
     + '<div class="grid stat-grid" style="margin-bottom:18px">'
     + statCard('bike','مهام نشطة', _mineErr ? null : active.length, 'بانتظار القبول أو قيد التنفيذ')
     + statCard('wallet','مستحقات اليوم', _mineErr ? null : dnDashEgp(earnedToday), 'من '+doneToday.length+' توصيلة مكتملة')
@@ -39723,8 +39731,8 @@ var W4 = {
 };
 window.W4 = W4;
 
-function w4IsAuthed(){ try{ return !!getToken(); }catch(e){ return false; } }
-function w4IsOwner(){ try{ return !!(S && S.isOwner); }catch(e){ return false; } }
+function w4IsAuthed(){ try{ return !!getToken(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
+function w4IsOwner(){ try{ return !!(S && S.isOwner); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 /* R35 (D-57): raw server-permission check — S.serverPerms carries the
    backend's literal permission strings ('deliveries.view',
    'couriers.manage', …). NOTE: do NOT route these through serverCan():
@@ -39736,7 +39744,7 @@ function w4HasSrvPerm(p){
     if(typeof w4IsOwner === 'function' && w4IsOwner()) return true;
     var perms = (S && S.serverPerms) || [];
     return perms.indexOf('*') > -1 || perms.indexOf(p) > -1;
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 /* R35 (D-57): staff employees holding deliveries.view see the same
    server-backed delivery tab as the owner (the backend admits them to
@@ -39775,7 +39783,7 @@ function w4Err(e){
   }catch(_){ if(typeof dnCatchLog===typeof String)dnCatchLog(_); }
 }
 function w4LogErr(tag, e){ try{ if(window.console) console.warn('[W4] ' + tag, e); }catch(_){ if(typeof dnCatchLog===typeof String)dnCatchLog(_); } }
-function w4Today(){ /* «اليوم» بتوقيت القاهرة (IANA) — كان dateISO(0) بتوقيت الجهاز، فيسبق/يتأخر يوم حول منتصف الليل. */ try{ return w3FmtCairoDate(new Date()); }catch(e){ try{ return dateISO(0); }catch(e2){ var d = new Date(); return d.toISOString().slice(0, 10); } } }
+function w4Today(){ /* «اليوم» بتوقيت القاهرة (IANA) — كان dateISO(0) بتوقيت الجهاز، فيسبق/يتأخر يوم حول منتصف الليل. */ try{ return w3FmtCairoDate(new Date()); }catch(e){ try{ return dateISO(0); }catch(e2){ if(typeof dnCatchLog===typeof String)dnCatchLog(e2); var d = new Date(); return d.toISOString().slice(0, 10); } } }
 function w4AddDays(iso, n){ var d = new Date((iso || w4Today()) + 'T12:00:00'); d.setDate(d.getDate() + (n || 0)); return d.toISOString().slice(0, 10); }
 function w4ShortDate(s){ if(!s) return '—'; s = String(s); if(s.length <= 10) return s; return w3FmtCairoDate(s); }
 /* R46 (grace-date): the owner's browser IANA zone, sent with a
@@ -39784,11 +39792,11 @@ function w4ShortDate(s){ if(!s) return '—'; s = String(s); if(s.length <= 10) 
    Dec 4 is 23:41 Cairo on Dec 3, and a Cairo «today» stored Dec 10
    for a Dec-4 grant the owner reads as ending Dec 11. Falls back to
    the app zone when the browser cannot report one. */
-function w46Tz(){ try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo'; } catch(e){ return 'Africa/Cairo'; } }
+function w46Tz(){ try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo'; } catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return 'Africa/Cairo'; } }
 function w4CatName(localId){ try{ var c = catOf(localId); if(c && c.name) return arHasArabic(c.name) ? c.name : 'قسم غير مصنّف'; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } return (localId && arHasArabic(localId)) ? String(localId) : 'قسم غير مصنّف'; }
 function w4LocalCat(slug){ try{ if(typeof slugToLocal === 'function') return slugToLocal(slug); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } return slug; }
-function w4UuidToLocal(uuid){ try{ return ((S && S.catByUuid) || {})[uuid] || ''; }catch(e){ return ''; } }
-function w4LocalToUuid(localId){ try{ return ((S && S.catUuid) || {})[localId] || ''; }catch(e){ return ''; } }
+function w4UuidToLocal(uuid){ try{ return ((S && S.catByUuid) || {})[uuid] || ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; } }
+function w4LocalToUuid(localId){ try{ return ((S && S.catUuid) || {})[localId] || ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; } }
 function w4EmpName(userId){
   if(!userId) return 'غير مُسندة';
   var e = null;
@@ -40508,7 +40516,7 @@ function w4SyncAds(forceStatic){
        الآخرين المعتمدة عن الجمهور. التحويل صفًا صفًا: صف تالف واحد لا
        يُسقط القائمة كلها، وعلم المزامنة يُرفع بعد نجاح التحويل بس —
        رفعه قبله كان يترك العدّاد على قائمة فارغة إن سقط التحويل. */
-    S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ return null; } }).filter(Boolean);
+    S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; } }).filter(Boolean);
     W4.adsSynced = true;
     return W4.ads;
   }).catch(function(e){ w4LogErr('ads', e); return []; }).then(function(){
@@ -40655,7 +40663,7 @@ function w4SyncTickets(){
      الجلسة السابقة فوق بيانات الجلسة الحالية وختمت lastTicketSync بطابع
      جديد. التوكن هو هوية الجلسة: تغيّره يعني جلسة أخرى. */
   var __sessTok = ''; try{ __sessTok = getToken() || ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
-  function __sameSession(){ try{ return (getToken() || '') === __sessTok; }catch(e){ return false; } }
+  function __sameSession(){ try{ return (getToken() || '') === __sessTok; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
   /* عدّادات الدعم تُجلب بالتوازي مع قائمة التذاكر — لا بعد طلبات التفاصيل —
      وعند وصولها تُحدَّث W4.ticketKpis ويُعاد الرسم */
   var kpiJob = w4IsOwner() ? apiGet('/tickets/kpis').then(function(k){ if(!__sameSession()) return null; W4.ticketKpis = k || null; return k; }).catch(function(){ return null; }) : Promise.resolve(null);
@@ -40862,14 +40870,14 @@ function w4SyncBadge(bizId){
       var t = (typeof trustOf === 'function') ? trustOf(bizId) : null;
       if(!t || !t.badge || !(typeof TRUST_BADGES !== 'undefined' && TRUST_BADGES[t.badge])) return '';
       return __origTrustBadgeHTML(bizId);
-    }catch(e){ return ''; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
   };
   trustBadgeRowHTML = function(bizId){
     try{
       var t2 = (typeof trustOf === 'function') ? trustOf(bizId) : null;
       if(!t2 || !t2.badge || !(typeof TRUST_BADGES !== 'undefined' && TRUST_BADGES[t2.badge])) return '<div class="small muted" style="margin-top:10px">هذا النشاط بلا شارة توثيق بعد — الشارات تُمنح من الإدارة بعد استيفاء معايير التحقق بس، وليس مقابل دفع اشتراك أو إعلان.</div>';
       return __origTrustBadgeRowHTML(bizId);
-    }catch(e){ return ''; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
   };
 })();
 /* فكرة 1: أكواد خادم حقيقية من جانب التاجر (القابلة للمنح) —
@@ -41644,7 +41652,7 @@ function openNotifDestination(kind, id, notifId){
   function staffCanAdminTab(tab){
     if(isOwner) return true;
     if(!isStaff) return false;
-    try{ return (typeof adminTabVisible === 'function') && adminTabVisible(tab); }catch(e){ return false; }
+    try{ return (typeof adminTabVisible === 'function') && adminTabVisible(tab); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   }
   if(kind === 'order' || kind === 'refund'){
     if(isOwner && kind === 'order'){ routed(); w4BellOpenOrder(id, null); return; }
@@ -42543,7 +42551,7 @@ function ooLoad(){
 }
 function ooFmtTime(iso){
   try{ return new Date(iso).toLocaleString((typeof dnLang==='function'&&dnLang()==='en')?'en-EG':'ar-EG-u-nu-latn', {dateStyle:'medium', timeZone:'Africa/Cairo', timeStyle:'short'}); }
-  catch(e){ return iso || ''; }
+  catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return iso || ''; }
 }
 function ooSectionHTML(){
   if(!hasCode('admin.config')) return '';
@@ -42715,7 +42723,7 @@ adminSettings = function(){
   var mc0 = (city.mapCenter && typeof city.mapCenter === 'object') ? city.mapCenter : {};
   var cLat = (typeof mc0.lat === 'number') ? mc0.lat : '';
   var cLng = (typeof mc0.lng === 'number') ? mc0.lng : '';
-  var kwJoin = function(z){ try{ return (zoneKeywords()[z] || []).join('، '); }catch(e){ return ''; } };
+  var kwJoin = function(z){ try{ return (zoneKeywords()[z] || []).join('، '); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; } };
   /* R35 (S12/T-D3): load the canonical policy text once so the
      refund-policy section below can prefill it; the re-render after
      load fills the textareas. */
@@ -46161,7 +46169,7 @@ function i1FetchMyInvitations(){
   }
 }
 function i1MyTeamHTML(){
-  try{ if(!(typeof accountActive === 'function' && accountActive())) return ''; }catch(e){ return ''; }
+  try{ if(!(typeof accountActive === 'function' && accountActive())) return ''; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return ''; }
   i1FetchMyInvitations();
   var h = '';
   (I1.invitations || []).forEach(function(inv){
@@ -46713,7 +46721,7 @@ function w4CancelBtnHTML(e){
     if(['order','rx','field','table','med','svc','viewing'].indexOf(e.kind) === -1) return '';
     var label = (e.kind === 'order' || e.kind === 'rx') ? 'إلغاء الطلب' : (e.kind === 'viewing' ? 'إلغاء طلب المعاينة' : 'إلغاء الحجز');
     return ' <button class="btn btn-danger btn-sm" onclick="w4CancelUnified(\''+escJs(e.kind)+'\',\''+escJs(e.id||'')+'\')">'+label+'</button>';
-  }catch(err){ return ''; }
+  }catch(err){ if(typeof dnCatchLog===typeof String)dnCatchLog(err); return ''; }
 }
 /* R20 (Y1): w4CancelBtnHTML passes the LOCAL mirror id from mineUnifiedList
    (e.g. 'srv-<uuid>' for orders, 'srvrx-…' for pharmacy, 'srvb-'/'srvt-'/
@@ -47108,7 +47116,7 @@ function mineUnifiedHTML(){
       var out = [];
       for(var i = 0; i < localStorage.length; i++) out.push(localStorage.key(i));
       return out;
-    }catch(e){ return []; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return []; }
   };
 
   /* ---------- 1ب) تعطيل مسارات البذرة/الترحيل المحلية ---------- */
@@ -47194,10 +47202,10 @@ function mineUnifiedHTML(){
       window.__w5FeeSig = feeSig;
       try{ render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       return true;
-    }catch(e){ return false; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   }
   window.__w5Zones = function(){
-    try{ return (typeof S !== 'undefined' && S && S.zones) ? S.zones.map(function(z){ return {id: z.id, fee: z.fee}; }) : []; }catch(e){ return []; }
+    try{ return (typeof S !== 'undefined' && S && S.zones) ? S.zones.map(function(z){ return {id: z.id, fee: z.fee}; }) : []; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return []; }
   };
   /* S3: تصدير المزامنة — w3LoadFees (خارج هذه الحاوية) يستدعيها بعد
      كل جلب لجدول الرسوم، فتنعكس تعديلات المالك في S.zones على طول. */
@@ -47288,7 +47296,7 @@ function mineUnifiedHTML(){
 
   /* ---------- 4) حارس انقطاع الخادم أثناء الجلسة ---------- */
   function w5SplashVisible(){
-    try{ var sp = document.getElementById('splash'); return !!(sp && !sp.classList.contains('hide')); }catch(e){ return false; }
+    try{ var sp = document.getElementById('splash'); return !!(sp && !sp.classList.contains('hide')); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   }
   function w5ShowApiBanner(){
     if(window.__w5BannerShown) return;
@@ -47327,7 +47335,7 @@ function mineUnifiedHTML(){
      فيُكتم الشريط عند أول انقطاع حقيقي أثناء الجلسة. */
   function w5HasHadContact(){
     if(__w5ApiWasUpFlag) return true;
-    try{ return !!(typeof S !== 'undefined' && S && S.cats && S.cats.length > 0); }catch(e){ return false; }
+    try{ return !!(typeof S !== 'undefined' && S && S.cats && S.cats.length > 0); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   }
   window.__w5ApiWasUp = function(){ return w5HasHadContact(); };
   window.__w5RetryApi = w5RetryApi;
@@ -47613,7 +47621,7 @@ function mineUnifiedHTML(){
          لحد ما أبطأ مهمة مزامنة تخلص (كانت 30-50 ثانية). */
       if(window.__sessionRestoreDone === false) return true;
       return false;
-    }catch(e){ return false; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   }
   function w6LoadingSync(){
     try{
@@ -48220,7 +48228,7 @@ function w6ClosedEntry(resId, date){
   try{
     if(!W3.availCache || typeof w6AvailKey !== 'function') return null;
     return W3.availCache[w6AvailKey(resId, date)] || null;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function w6HHMMToMin(s){
   var p = String(s || '').split(':');
@@ -48639,7 +48647,7 @@ function w6ResolveDelRecord(kind, id){
    جلب متأخرة/قديمة من الخادم، ولا يُفتح له حوار مسح تاني. */
 var __w9deleted = {};
 function w9Tombstone(kind, id){ try{ if(kind && id != null) __w9deleted[kind + ':' + String(id)] = Date.now(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }
-function w9IsDeleted(kind, id){ try{ return !!__w9deleted[kind + ':' + String(id)]; }catch(e){ return false; } }
+function w9IsDeleted(kind, id){ try{ return !!__w9deleted[kind + ':' + String(id)]; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } }
 /* R27 (F2): clear one tombstone — a REFUSED delete must leave no trace.
    The confirm-time guard (w6ResolveDelRecord) returns null for a tombstoned
    record, so an uncleared tombstone makes every later delete retry in the
@@ -49901,7 +49909,7 @@ function w6SearchAll(q, from, to){
      act-as session (actingAs / EMP_SESSION) is not the owner, but an
      owner session is never demoted by a stray employees row (S.meEmployee
      alone must not hide owner-only search results). */
-  var ownerSession = (function(){ try{ if(typeof actingAs !== 'undefined' && actingAs) return false; if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION) return false; return !!(typeof S !== 'undefined' && S && S.isOwner); }catch(e){ return false; } })();
+  var ownerSession = (function(){ try{ if(typeof actingAs !== 'undefined' && actingAs) return false; if(typeof EMP_SESSION !== 'undefined' && EMP_SESSION) return false; return !!(typeof S !== 'undefined' && S && S.isOwner); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; } })();
   function tabOk(tab){ return ownerSession || (typeof adminTabVisible === 'function' ? adminTabVisible(tab) : true); }
   /* D-05: section names (+ aliases) are searchable — a match jumps
      straight to the section. */
@@ -50059,7 +50067,7 @@ function w1RefreshGrantsBody(){
   var box = null;
   try{ box = document.getElementById('w1-grants-body'); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   if(!box || typeof adminGrants !== 'function') return false;
-  try{ box.innerHTML = adminGrants(); }catch(e){ return false; }
+  try{ box.innerHTML = adminGrants(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
   return true;
 }
 /* تاريخ حجز الملعب: حدّث BK على طول (رخيص، بلا DOM)، وأجّل إعادة بناء
@@ -50164,7 +50172,7 @@ if(typeof W6 !== 'undefined' && W6 && W6.subsView === undefined) W6.subsView = '
 
 /* ---------- هوية فعّالة واحدة تُحسب وقت العرض ---------- */
 function w7IsGuest(){
-  try{ return !(typeof getToken === 'function' && getToken()); }catch(e){ return true; }
+  try{ return !(typeof getToken === 'function' && getToken()); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return true; }
 }
 function w7Impersonating(){
   try{
@@ -50184,7 +50192,7 @@ function w7Impersonating(){
 }
 function w7EffectiveOwner(){
   if(w7Impersonating()) return false;
-  try{ return !!(typeof S !== 'undefined' && S && S.isOwner); }catch(e){ return false; }
+  try{ return !!(typeof S !== 'undefined' && S && S.isOwner); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function w7EffectiveUserId(){
   try{
@@ -51376,7 +51384,7 @@ function w8TotalOwed(){
     var sum = 0;
     items.forEach(function(it){ sum += Number(w6SubField(it, ['totalOwed', 'arrearsAmount', 'dueAmount', 'owedAmount'], 0)) || 0; });
     return sum;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 var __w8orig_adminDash = (typeof adminDash === 'function') ? adminDash : null;
 if(__w8orig_adminDash){
@@ -52964,7 +52972,7 @@ function w10AvailEntry(resId, date){
   try{
     if(typeof W3 === 'undefined' || !W3 || !W3.availCache || typeof w6AvailKey !== 'function') return null;
     return W3.availCache[w6AvailKey(resId, date)] || null;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 /* N4: سعر المورد من مخزن الأسعار الدائم (10 دقائق) — وجوده يعني أن السعر
    حُلّ من الخادم من قبل، فلا يُطمس أبدًا مهما انتهى إدخال الخانات قصير العمر */
@@ -52975,7 +52983,7 @@ function w10PriceEntry(resId){
     if(!pc || Date.now() - pc.at > 600000) return null;
     if(pc.dayPricePerUnit == null && pc.nightPricePerUnit == null) return null;
     return pc;
-  }catch(e){ return null; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; }
 }
 function w10KickAvail(kind, resId, date, onLand){
   w10KickAvailGo(kind, resId, date, onLand, false);
@@ -53301,7 +53309,7 @@ function w11SyncVendorSubs(force){
         }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       });
     }).catch(function(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); });
-  }catch(e){ return Promise.resolve(); }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return Promise.resolve(); }
 }
 /* سطر الاشتراك الخادمي داخل صفوف إدارة الاشتراكات */
 var __w11orig_w4SubRow = (typeof w4SubRow === 'function') ? w4SubRow : null;
@@ -54405,7 +54413,7 @@ function w15FillSubsByVendor(){
         var entry = {
           id: row.subscriptionId || ('sub-' + row.vendorId),
           vendorId: row.vendorId,
-          planId: (function(){ try{ return w16PlanIdForSubRow(row); }catch(e){ return null; } })(),
+          planId: (function(){ try{ return w16PlanIdForSubRow(row); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return null; } })(),
           planName: row.planName || '',
           revenueModel: row.revenueModel || null,
           status: row.subscriptionRowStatus || row.status || 'none',
@@ -54432,7 +54440,7 @@ function w15FillSubsByVendor(){
         try{ if(typeof S !== 'undefined' && S && S.subs && S.subs[row.vendorId]) S.subs[row.vendorId].serverSub = entry; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       });
       return W4.subsByVendor || {};
-    }catch(e){ return {}; }
+    }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return {}; }
   };
   try{
     try{ if(typeof W6 !== 'undefined' && W6 && typeof w6SubsItems === 'function'){ var w16Reuse = w6SubsItems(); if(w16Reuse && w16Reuse.length){ apply(w16Reuse, false); return Promise.resolve((typeof W4 !== 'undefined' && W4 && W4.subsByVendor) || {}); } } }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
@@ -56064,7 +56072,7 @@ var __w45orig_w6SearchAll = (typeof w6SearchAll === 'function') ? w6SearchAll : 
 if(__w45orig_w6SearchAll){
   w6SearchAll = function(q, from, to){
     var groups = __w45orig_w6SearchAll(q, from, to);
-    var tabOk = function(t){ try{ return typeof adminTabVisible === 'function' ? adminTabVisible(t) : true; }catch(e){ return true; } };
+    var tabOk = function(t){ try{ return typeof adminTabVisible === 'function' ? adminTabVisible(t) : true; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return true; } };
     var hits = function(hay, needle){ return (hay || '').toLowerCase().indexOf(String(needle || '').toLowerCase()) !== -1; };
     /* services bookings (svcBookings was missing from the bookings loop)
        R64-followup-4 — المرآة لا تضع `service`/`bizName` أبدًا (الحقل
@@ -56135,13 +56143,13 @@ function budgetReceivablesCanView(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
     return (typeof serverCan === 'function') && serverCan('budget', 'r');
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function budgetReceivablesCanManage(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
     return (typeof serverCan === 'function') && serverCan('budget', 'm');
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 var WRC = {data:null, loading:false, err:'', from:'', to:'', kind:'', side:'', status:'', q:'', vendorName:'', activity:'', customerName:'', courierName:'', companyName:''};
 /* فلاتر المستحقات: نفس query string للشاشة وتصدير CSV/XLSX —
@@ -56426,7 +56434,7 @@ function budgetCashflowCanView(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
     return (typeof serverCan === 'function') && serverCan('budget', 'r');
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 /* مجاميع عرض بس من الصفوف المعروضة — للمطابقة مع إجماليات الخادم. */
 function budgetCashflowCompute(daily){
@@ -57865,7 +57873,7 @@ function dnCatalogNeeded(){
     if(scr.page === 'mine' && (scr.mineTab === 'favorites' || scr.mineTab === 'baskets')) return true;
     if(scr.role === 'admin' && scr.adminTab === 'prodreview') return true;
     return false;
-  }catch(e){ return false; }
+  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function dnLoadCatalog(){
   if(__dnCatalogLoaded) return Promise.resolve(true);
@@ -57996,7 +58004,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){ if(typeof dnCatchLog==
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false, retryUntil:0, retryToken:'', lastEventAt:0, lastEventId:'', lastEventToken:'' };
+var __dnRt = { gen:0, ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false, retryUntil:0, retryToken:'', lastEventAt:0, lastEventId:'', lastEventToken:'' };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -58019,6 +58027,11 @@ function dnRtRefresh(){
   }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 }
 function dnRtStop(clearReplay){
+  /* Semantic-stage4 P2-S4-7: bump the generation so every async
+     continuation/timer of the stopped connection becomes stale
+     and must not touch shared __dnRt state (deadToken, shed,
+     retry, replay cursor) belonging to a newer connection. */
+  __dnRt.gen++;
   try{ if(__dnRt.ctrl) __dnRt.ctrl.abort(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
   __dnRt.ctrl = null; __dnRt.token = '';
   __dnRt.retryUntil = 0; __dnRt.retryToken = '';
@@ -58047,14 +58060,18 @@ function dnRtConnect(){
     var localFlags = { revoked:false, revokedRetry:false, evicted:false, draining:false };
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     __dnRt.ctrl = ctrl;
+    var myGen = ++__dnRt.gen;
+    var shedWaitLocal = 0;
+    function dnRtCurrent(){ return __dnRt.gen === myGen && __dnRt.ctrl === ctrl; }
     fetch(API_BASE + '/push/events', {
       headers: dnApiHeaders(tok, Object.assign({ 'Accept': 'text/event-stream' }, __dnRt.lastEventId ? { 'Last-Event-ID': __dnRt.lastEventId } : {})),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(res){
+      if(!dnRtCurrent()) throw new Error('sse stale connection');
       if(res.status === 401 || res.status === 403){ __dnRt.deadToken = tok; throw new Error('sse auth ' + res.status); }
       if(res.status === 503){ /* SSE ceiling shed: honour Retry-After (jittered server-side), never retry in 2s */
         var ra = parseInt(res.headers && res.headers.get ? res.headers.get('Retry-After') : '', 10);
-        __dnRt.shedWait = (isFinite(ra) && ra > 0 ? Math.min(ra, 300) : 30) * 1000;
+        shedWaitLocal = (isFinite(ra) && ra > 0 ? Math.min(ra, 300) : 30) * 1000;
         throw new Error('sse shed 503');
       }
       if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
@@ -58066,6 +58083,7 @@ function dnRtConnect(){
       var buf = '';
       function pump(){
         return reader.read().then(function(r){
+          if(!dnRtCurrent()) throw new Error('sse stale connection');
           if(r.done) throw new Error('sse closed');
           __dnRt.lastEventAt = Date.now();
           buf += dec.decode(r.value, { stream:true });
@@ -58093,20 +58111,26 @@ function dnRtConnect(){
       }
       return pump();
     }).catch(function(){
+      /* Semantic-stage4 P2-S4-7: a stale (aborted/replaced)
+         connection's catch touches NOTHING shared — no deadToken/
+         evicted/shed/retry/cursor writes for the old token, and
+         its timers never clear a newer connection's retryUntil. */
+      if(!dnRtCurrent()) return;
       __dnRt.connectedOnce = true; /* a failed attempt counts: the next success IS a reconnect and must resync */
-      if(__dnRt.ctrl === ctrl) __dnRt.ctrl = null;
+      __dnRt.ctrl = null;
       if(__dnRt.deadToken === tok) return; /* auth rejected: no reconnect loop */
       if(localFlags.revoked){ __dnRt.deadToken = tok; __dnRt.lastEventId = ''; __dnRt.lastEventToken = ''; return; } /* revoked: no reconnect with this token, replay cursor cleared */
       if(localFlags.evicted){ __dnRt.evictedToken = tok; __dnRt.evictedUntil = Date.now() + 300000; return; }
-      if(localFlags.draining){ setTimeout(function(){ try{ dnRtConnect(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, Math.floor(Math.random() * 5000)); return; } /* deploy drain: reconnect jittered to the new instance */
-      if(__dnRt.shedWait){ var sw = __dnRt.shedWait; __dnRt.shedWait = 0; __dnRt.shedUntil = Date.now() + sw; setTimeout(function(){ try{ dnRtConnect(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, sw + Math.floor(Math.random() * 2000)); return; }
+      if(localFlags.draining){ var drainGen = myGen; setTimeout(function(){ if(__dnRt.gen !== drainGen) return; try{ dnRtConnect(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, Math.floor(Math.random() * 5000)); return; } /* deploy drain: reconnect jittered to the new instance */
+      if(shedWaitLocal){ var sw = shedWaitLocal; shedWaitLocal = 0; __dnRt.shedUntil = Date.now() + sw; var shedGen = myGen; setTimeout(function(){ if(__dnRt.gen !== shedGen) return; try{ dnRtConnect(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, sw + Math.floor(Math.random() * 2000)); return; }
       /* إعادة اتصال بتراجع كامل العشوائية (full jitter): الانتظار
          عشوائي بين 0 وسقف التراجع 2ث→30ث، عشان انقطاع جماعي
          ما يرجعش كله في نفس اللحظة؛ polling البطيء بيغطي الفجوة */
       var wait = Math.floor(Math.random() * __dnRt.backoff);
       __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);
       __dnRt.retryToken = tok; __dnRt.retryUntil = Date.now() + wait;
-      setTimeout(function(){ __dnRt.retryUntil = 0; try{ dnRtConnect(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, wait);
+      var retryGen = myGen;
+      setTimeout(function(){ if(__dnRt.gen !== retryGen) return; if(__dnRt.retryToken === tok) __dnRt.retryUntil = 0; try{ dnRtConnect(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, wait);
     });
   }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 }
@@ -70159,9 +70183,9 @@ window.addEventListener('online', updateOfflineBanner);
    languages (ar-EG-u-nu-latn) — prices/phones/codes read the same
    on Arabic and English screens; user content itself is never
    digit-rewritten (escU/data-user-content, engine guard above). */
-function fmtNumber(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn').format(v); }catch(e){ return String(v); } }
-function fmtCurrency(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{style:'currency',currency:'EGP'}).format(v); }catch(e){ return fmtNumber(v)+' '+(lang==='en'?'EGP':'ج.م'); } }
-function fmtDate(v){ try{ return new Intl.DateTimeFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{dateStyle:'medium',timeZone:'Africa/Cairo'}).format(new Date(v)); }catch(e){ return String(v); } }
+function fmtNumber(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn').format(v); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return String(v); } }
+function fmtCurrency(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{style:'currency',currency:'EGP'}).format(v); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return fmtNumber(v)+' '+(lang==='en'?'EGP':'ج.م'); } }
+function fmtDate(v){ try{ return new Intl.DateTimeFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{dateStyle:'medium',timeZone:'Africa/Cairo'}).format(new Date(v)); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return String(v); } }
 window.dnI18n = { get lang(){return lang;}, setLang:setLang,
   toggle:function(){ return setLang(lang==='en'?'ar':'en'); },
   t:function(s){ return lang==='en' ? translateString(String(s)) : String(s); },

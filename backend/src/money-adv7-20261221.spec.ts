@@ -258,7 +258,10 @@ describe('money-adv7 P2-6 wallet reversal per-spend link', () => {
         { refundRequestId: 'r1', reversesEntryId: 's1' },
       ]).map((x) => x.id),
     ).toEqual(['s2']);
-    // legacy unlinked reversal retires earliest same-request spend
+    // Semantic-stage4 P2-S4-1: legacy unlinked reversal retires
+    // NOTHING (all-or-nothing in the planner itself, stricter
+    // semantic2 rule) — the money7 earliest-same-request
+    // assumption must not double-credit.
     expect(
       planWalletSpendReversals(spends, [
         { refundRequestId: 'r1', amount: 50 },
