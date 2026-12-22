@@ -25,6 +25,7 @@ const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
 
 function makeService(opts: { teamPerms?: string[] | null } = {}) {
   const saved: Array<Record<string, unknown>> = [];
+  const auditRows: Array<Record<string, unknown>> = [];
   const vendor = {
     id: VENDOR_ID,
     ownerId: 'owner-1',
@@ -191,7 +192,15 @@ function makeService(opts: { teamPerms?: string[] | null } = {}) {
         Promise.resolve(usersById[o?.where?.id ?? ''] ?? null),
     } as never,
     {} as never,
-    {} as never,
+    // writeAudit (coverage-api audit) runs on every create/copy:
+    // the bare {} harness made all 4 success paths throw TypeError.
+    {
+      create: (x: Record<string, unknown>) => x,
+      save: (x: Record<string, unknown>) => {
+        auditRows.push(x);
+        return Promise.resolve(x);
+      },
+    } as never,
     {} as never,
     {} as never,
     {} as never,
@@ -201,7 +210,7 @@ function makeService(opts: { teamPerms?: string[] | null } = {}) {
     {} as never,
     { noteStockChange: () => Promise.resolve(undefined) } as never,
   );
-  return { svc, saved };
+  return { svc, saved, auditRows };
 }
 
 describe('إضافة سريعة — اسم+سعر بس إجباريان', () => {
@@ -215,7 +224,7 @@ describe('إضافة سريعة — اسم+سعر بس إجباريان', () => 
     );
   });
   it('إنشاء بلا وصف ولا صورة ولا مقاسات ينجح ويأخذ صورة افتراضية', async () => {
-    const { svc } = makeService();
+    const { svc, auditRows } = makeService();
     const out = await svc.createProduct(VENDOR_ID, 'owner-1', {
       nameAr: 'شاي ساخن',
       price: 20,
@@ -223,6 +232,15 @@ describe('إضافة سريعة — اسم+سعر بس إجباريان', () => 
     });
     expect(out.description).toBe('');
     expect(isDefaultProductImage(out.imageUrl)).toBe(true);
+    expect(auditRows).toMatchObject([
+      {
+        actorId: 'owner-1',
+        action: 'product.created',
+        resourceType: 'product',
+        resourceId: 'new-1',
+        resourceName: 'شاي ساخن',
+      },
+    ]);
   });
   it('موظف products.create في نشاطه يضيف سريعًا؛ عميل عادي 403', async () => {
     const emp = makeService({ teamPerms: ['products.create'] });
@@ -232,6 +250,9 @@ describe('إضافة سريعة — اسم+سعر بس إجباريان', () => 
       categoryId: 'cat-1',
     });
     expect(out.nameAr).toBe('عصير');
+    expect(emp.auditRows).toMatchObject([
+      { actorId: 'emp-1', action: 'product.created' },
+    ]);
     const cust = makeService();
     await expect(
       cust.svc.createProduct(VENDOR_ID, 'cust-1', {
@@ -240,27 +261,39 @@ describe('إضافة سريعة — اسم+سعر بس إجباريان', () => 
         categoryId: 'cat-1',
       }),
     ).rejects.toMatchObject({ status: 403 });
+    expect(cust.auditRows).toEqual([]);
   });
 });
 
 describe('نسخ منتج — نفس النشاط بس وبنفس بوابات الإنشاء', () => {
   it('صاحب النشاط ينسخ: اسم + (نسخة) ونفس السعر والصورة', async () => {
-    const { svc, saved } = makeService();
+    const { svc, saved, auditRows } = makeService();
     const out = await svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'owner-1');
     expect(out.nameAr).toBe('كفتة مشوية (نسخة)');
     expect(Number(out.price)).toBe(320);
     expect(out.imageUrl).toBe('https://example.com/k.jpg');
     expect(saved).toHaveLength(1);
+    expect(auditRows).toMatchObject([
+      {
+        actorId: 'owner-1',
+        action: 'product.created',
+        resourceName: 'كفتة مشوية (نسخة)',
+      },
+    ]);
   });
   it('موظف products.create ينسخ في نشاطه؛ بلا الصلاحية 403', async () => {
     const yes = makeService({ teamPerms: ['products.create'] });
     await expect(
       yes.svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'emp-1'),
     ).resolves.toMatchObject({ nameAr: 'كفتة مشوية (نسخة)' });
+    expect(yes.auditRows).toMatchObject([
+      { actorId: 'emp-1', action: 'product.created' },
+    ]);
     const no = makeService({ teamPerms: ['orders.view'] });
     await expect(
       no.svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'emp-1'),
     ).rejects.toMatchObject({ status: 403 });
+    expect(no.auditRows).toEqual([]);
   });
   it('عميل عادي لا ينسخ (403) ونسخ منتج نشاط تاني 404 بلا تسريب', async () => {
     const { svc, saved } = makeService();

@@ -172,8 +172,35 @@ describe('ADV5 catalog source contracts', () => {
     expect(src).toContain('parsePagination(page, 50, 100)');
   });
   it('P2-9 import preview fingerprint + invalid-only selection', () => {
-    expect(src).toContain('previewFlow');
-    expect(src).toContain('الصفوف المختارة كلها فيها أخطاء');
+    // previewFlow literal never existed in product (stale pin);
+    // the real contract is the notify7/8 preview-record binding:
+    // preview computes + stores + returns one fingerprint, confirm
+    // recomputes it and requires that server record for this actor.
+    const previewStart = src.indexOf('async previewImportProducts(');
+    const confirmStart = src.indexOf('async importProducts(');
+    const confirmEnd = src.indexOf(
+      'private async storeImportPreviewRecord(',
+    );
+    expect(previewStart).toBeGreaterThan(-1);
+    expect(confirmStart).toBeGreaterThan(previewStart);
+    expect(confirmEnd).toBeGreaterThan(confirmStart);
+    const preview = src.slice(previewStart, confirmStart);
+    const confirm = src.slice(confirmStart, confirmEnd);
+    expect(preview).toContain(
+      'const previewFingerprint = this.importFingerprint(',
+    );
+    expect(preview).toContain('await this.storeImportPreviewRecord(');
+    expect(preview).toContain('previewFingerprint,');
+    expect(preview).toContain('fingerprint: previewFingerprint,');
+    expect(confirm).toContain(
+      'options.fingerprint !== this.importFingerprint(file, effective)',
+    );
+    expect(confirm).toContain('await this.importPreviewRecord(');
+    expect(confirm).toContain('previewRecord.actorId !== ownerId');
+    expect(confirm).toContain(
+      'options.onlyRows !== undefined && options.onlyRows.length === 0',
+    );
+    expect(confirm).toContain('الصفوف المختارة كلها فيها أخطاء');
   });
   it('P2-10 undo cleanup + audit', () => {
     expect(src).toContain("action: 'product.import_undo'");
