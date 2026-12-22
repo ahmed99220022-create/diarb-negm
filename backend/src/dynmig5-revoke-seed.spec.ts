@@ -39,7 +39,7 @@ describe('dynmig5 revoke/seed fixes', () => {
   it('admin single-session revoke unwraps RETURNING results', () => {
     const src = read('admin/admin.module.ts');
     expect(src).toContain('returningRows<{ id: string }>(');
-    expect(src).not.toContain('rows.length === 1;\n      try {\n        this.realtime?.closeSession');
+    expect(src).not.toContain('Array.isArray(rows) && rows.length === 1');
   });
 
   it('demo vendor creation passes a service-area pin', () => {
