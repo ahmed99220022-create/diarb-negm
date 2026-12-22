@@ -189,7 +189,9 @@ describe('guard wiring (no bypass path)', () => {
     expect(guardAt).toBeGreaterThan(-1);
     expect(guardAt).toBeLessThan(main.indexOf('acquireBootLeaderLock()'));
     expect(guardAt).toBeLessThan(main.indexOf('await dedupeDuplicateEmails()'));
-    expect(guardAt).toBeLessThan(main.indexOf('NestFactory.create<NestExpressApplication>'));
+    expect(guardAt).toBeLessThan(
+      main.indexOf('NestFactory.create<NestExpressApplication>'),
+    );
   });
 
   it('app.module resolves TypeORM options through the guard (direct boot covered)', () => {
