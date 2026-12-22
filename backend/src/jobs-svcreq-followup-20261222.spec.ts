@@ -146,8 +146,7 @@ describe('SR follow-up: offersFor starvation', () => {
         let rows = [...vendors];
         const where = (opts.where ?? {}) as Row;
         const idVal = opValue(where.id);
-        if (Array.isArray(idVal))
-          rows = rows.filter((v) => idVal.includes(v.id));
+        if (Array.isArray(idVal)) rows = rows.filter((v) => idVal.includes(v.id));
         else if (typeof where.id === 'string')
           rows = rows.filter((v) => v.id === where.id);
         if (typeof opts.take === 'number') rows = rows.slice(0, opts.take);
@@ -174,8 +173,7 @@ describe('SR follow-up: offersFor starvation', () => {
             )
               return false;
             const descVal = opValue(w.description);
-            const desc =
-              typeof p.description === 'string' ? p.description : '';
+            const desc = typeof p.description === 'string' ? p.description : '';
             if (
               typeof descVal === 'string' &&
               !desc.includes(descVal.replace(/%/g, ''))
@@ -425,9 +423,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
                 update: txUpdate,
               };
             if (e.name === 'Vendor')
-              return {
-                createQueryBuilder: qb(vendorRow({ activityFrozen: true })),
-              };
+              return { createQueryBuilder: qb(vendorRow({ activityFrozen: true })) };
             return { count: () => Promise.resolve(0) };
           },
         };
@@ -469,9 +465,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
         const tx: Row = {
           getRepository: (e: { name: string }) => {
             if (e.name === 'Vendor')
-              return {
-                createQueryBuilder: qb(vendorRow({ activityFrozen: true })),
-              };
+              return { createQueryBuilder: qb(vendorRow({ activityFrozen: true })) };
             if (e.name === 'Job')
               return { createQueryBuilder: qb({ ...job }) };
             return {
