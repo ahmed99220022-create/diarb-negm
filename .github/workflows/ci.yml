@@ -239,7 +239,26 @@ jobs:
       # library CVEs (unfixed upstream issues are reported in the log
       # but cannot block — nothing actionable until a base bump).
       - name: Build backend image for scan
-        run: docker build -t diarb-negm-backend:ci backend
+        # Exceptions group Ha #27: record the exact image digest
+        # that Trivy scans, in the same artifact as the SBOM, so
+        # "scanned" is bound to a digest, not a floating tag. The
+        # published Railway image is built separately — proving it
+        # equals this digest needs attestation permissions
+        # (id-token/attestations write), still NOT RUN (SECURITY.md).
+        run: |
+          docker build --iidfile /tmp/diarb-negm-image.iid -t diarb-negm-backend:ci backend
+          digest="$(cat /tmp/diarb-negm-image.iid)"
+          inspected="$(docker image inspect --format '{{.Id}}' diarb-negm-backend:ci)"
+          test "$digest" = "$inspected"
+          printf 'image=%s\ncommit=%s\n' "$digest" "$GITHUB_SHA" > /tmp/diarb-negm-image-digest.txt
+          cat /tmp/diarb-negm-image-digest.txt
+      - name: Upload scanned-image digest with SBOM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scanned-image-digest
+          path: /tmp/diarb-negm-image-digest.txt
+          retention-days: 90
+          if-no-files-found: error
       - name: Trivy image scan (HIGH/CRITICAL, fixable only)
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         with:

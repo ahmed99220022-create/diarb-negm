@@ -80,6 +80,13 @@ export const CATEGORIES_19: [string, string, string][] = [
   ['news', 'الأخبار والفعاليات المحلية', 'Local News & Events'],
   ['outings', 'الخروجات والألعاب', 'Outings & Games'],
 ];
+/** Exceptions group Ha #34 — sections count contract (spec-stable):
+ *  19 sections in scope, 18 visible to guests, `news` owner-hidden
+ *  (seeded isActive=false). Tests/docs assert THIS contract; a
+ *  bare "18 sections" without the guest qualifier is a defect. */
+export const SECTIONS_TOTAL = 19;
+export const SECTIONS_GUEST_VISIBLE = 18;
+export const SECTIONS_OWNER_HIDDEN_SLUGS = ['news'] as const;
 
 /** Fix round 15, R-18 (parent ruling: ONE merged ads activity — Ahmed
  *  «قسم واحد بس»): the classifieds section has exactly ONE activity

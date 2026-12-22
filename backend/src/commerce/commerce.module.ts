@@ -642,6 +642,18 @@ export function packageSessionIdempotencyKey(
   const digest = createHash('sha256').update(key).digest('hex');
   return `pkg:${digest}:s${sessionIndex}`;
 }
+/** Exceptions group Ha #35: pre-sections8 packages stored the
+ *  SLICED key `${key.slice(0,120)}:s${i}`. A replay with the same
+ *  >120-char key must find those sessions (content/slot guards in
+ *  priorBookingByIdempotencyKey still apply) instead of colliding
+ *  as a fresh booking; after a successful replay the record is
+ *  migrated to the hashed key. */
+export function legacyPackageSessionIdempotencyKey(
+  key: string,
+  sessionIndex: number,
+): string {
+  return `${key.slice(0, 120)}:s${sessionIndex}`;
+}
 
 /** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي) — R4-D464
  *  (train 19): same 2000–2100 window as input-limits.isRealDateStr,
@@ -28214,6 +28226,32 @@ export class CommerceService {
       const createdSessions: Array<Record<string, unknown>> = [];
       try {
         for (let i = 0; i < sessions; i++) {
+          // #35 compat: long key + no hashed record + a legacy
+          // sliced record for THIS user => replay via the legacy
+          // key (content guard inside still 409s on mismatch),
+          // then migrate the record to the hashed key.
+          let sessionKey = dto.idempotencyKey
+            ? packageSessionIdempotencyKey(dto.idempotencyKey, i)
+            : undefined;
+          let legacyKey: string | null = null;
+          if (dto.idempotencyKey && dto.idempotencyKey.length > 120) {
+            const hashed = await this.idem.findOne({
+              where: { kind: 'booking_create', idempotencyKey: sessionKey },
+            });
+            if (!hashed) {
+              const candidate = legacyPackageSessionIdempotencyKey(
+                dto.idempotencyKey,
+                i,
+              );
+              const legacy = await this.idem.findOne({
+                where: { kind: 'booking_create', idempotencyKey: candidate },
+              });
+              if (legacy && (!legacy.actorId || legacy.actorId === user.id)) {
+                legacyKey = candidate;
+                sessionKey = candidate;
+              }
+            }
+          }
           const one = await this.createServiceBooking(
             user,
             {
@@ -28221,12 +28259,27 @@ export class CommerceService {
               sessionsCount: 1,
               date: shiftDateStr(dto.date, i * interval),
               quoteId: i === 0 ? dto.quoteId : undefined,
-              idempotencyKey: dto.idempotencyKey
-                ? packageSessionIdempotencyKey(dto.idempotencyKey, i)
-                : undefined,
+              idempotencyKey: sessionKey,
             },
             { sessionIndex: i, packageSessions: sessions },
           );
+          if (legacyKey && one.idempotentReplay === true && dto.idempotencyKey) {
+            await this.idem
+              .update(
+                {
+                  kind: 'booking_create',
+                  idempotencyKey: legacyKey,
+                  actorId: user.id,
+                },
+                {
+                  idempotencyKey: packageSessionIdempotencyKey(
+                    dto.idempotencyKey,
+                    i,
+                  ),
+                },
+              )
+              .catch(() => undefined);
+          }
           createdSessions.push(one);
         }
       } catch (e) {

@@ -90,7 +90,11 @@ or renewed here with a reason — never silently permanent.
   (GitHub: 90-day retention); there is no SLSA/cosign/attestation
   and the frontend publish provenance is unsigned. Adding
   attestations needs workflow permission changes
-  (id-token/attestations write) — owner decision.
+  (id-token/attestations write) — owner decision. Exceptions
+  group Ha #27 (2026-12-22) binds the Trivy-scanned image digest
+  + commit into a `scanned-image-digest` artifact beside the
+  SBOM; the published Railway image is still NOT proven equal
+  to that digest (attestation/published-digest scan NOT RUN).
 - CircleCI runs only on `main` + `ci-verify-*` pushes (metered
   credits): PRs including Dependabot get GitHub CI only before
   merge, and CircleCI Python FULL is a separate workflow, so a
@@ -100,9 +104,12 @@ or renewed here with a reason — never silently permanent.
   apt install in workflows, CircleCI, Dockerfiles and tracked
   shell scripts. The one documented exception is CircleCI
   ensure-tools' `python3`/`curl`/`tzdata` on the digest-pinned
-  executor image — exact apt pins rot as the archive rotates, so
-  those three stay unpinned by decision; any new unpinned package
-  anywhere fails the check.
+  executor image — exact apt pins rot as the archive rotates.
+  Exceptions group Ha #32 (2026-12-22): those three now carry
+  recorded major-version pins in `.github/ci/apt-tool-pins.txt`,
+  verified installed-side in ensure-tools and candidate-side by
+  the weekly `apt-pin-rot` workflow, both failing loudly on
+  drift; any new unpinned package anywhere fails the check.
 - GitHub Pages does not serve `frontend/_headers`; the CSP there
   only applies on the Cloudflare mirror. Google Fonts CSS is
   dynamic (no SRI possible) unless self-hosted.

@@ -1,0 +1,22 @@
+name: apt-pin-rot
+# Exceptions group Ha #32: weekly check that the apt archive
+# candidates for ensure-tools still match the recorded major
+# pins. Fails loudly on rot instead of a gate breaking silently.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apt-pin-rot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check apt candidates against pins
+        run: |
+          sudo apt-get update -qq
+          bash .github/ci/check-apt-pins.sh candidate

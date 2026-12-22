@@ -1,4 +1,4 @@
-// Catalog module: categories (18 sections), vendors (+ payment details),
+// Catalog module: categories (19 sections in scope, 18 guest-visible; news owner-hidden — seed.ts contract #34), vendors (+ payment details),
 // products.
 // R35 (security): vendor payment VALUES and subscription FINANCES are
 // no longer returned in public vendor reads. The round-10 (W20-B3)

@@ -151,6 +151,10 @@ commands:
               fi
             fi
             for b in << parameters.check >>; do command -v "$b"; done
+            # Exceptions group Ha #32: installed versions must match
+            # the recorded major pins — drift fails loudly here and
+            # in the weekly apt-pin-rot scheduled check.
+            bash .github/ci/check-apt-pins.sh installed
             python3 -c "from zoneinfo import ZoneInfo; print(ZoneInfo('Africa/Cairo'))"
 
   require-shared-harness:

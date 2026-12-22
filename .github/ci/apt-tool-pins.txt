@@ -1,0 +1,11 @@
+# Exceptions group Ha #32 — ensure-tools apt pins (major-version).
+# Format: package <TAB> extended-regex the INSTALLED version must
+# match. ensure-tools fails loudly on drift; the weekly
+# apt-pin-rot workflow checks the archive candidate the same way,
+# so a pin rots in the scheduled job, not silently in a gate.
+# Exact point pins were rejected: the Debian archive rotates them
+# (bookworm curl 7.88.1-10+deb12u15 today, gone tomorrow) and a
+# rotted exact pin would break every gate at once.
+python3	^3\.(11|12|13)\.
+curl	^(7|8)\.
+tzdata	^202[0-9][a-z]-
