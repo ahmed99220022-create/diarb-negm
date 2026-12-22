@@ -49,7 +49,7 @@ jobs:
         env:
           ENSURE_SWEEP_LIVE_PG_URL: postgres://sweep:sweep-fake-ci-only@127.0.0.1:55499/sweep
         run: >-
-          NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
+          NODE_OPTIONS='--max-old-space-size=4096'
           ./node_modules/.bin/jest src/ensure-concurrency-sweep-20261222.spec.ts
           --runInBand --testTimeout=180000 2>&1 | tee /tmp/sweep.log;
           test ${PIPESTATUS[0]} -eq 0
