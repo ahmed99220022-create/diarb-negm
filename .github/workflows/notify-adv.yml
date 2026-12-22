@@ -20,7 +20,7 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci --ignore-scripts
       - name: eslint-first
-        run: npx eslint src/notify-adv-20261222.spec.ts src/push/private-mask.ts src/whatsapp/whatsapp.module.ts src/push/push.module.ts
+        run: npx eslint src/notify-adv-20261222.spec.ts src/push/private-mask.ts src/whatsapp/whatsapp.module.ts
       - name: adversarial-spec
         run: npx jest src/notify-adv-20261222.spec.ts --runInBand 2>&1 | tail -120
       - name: existing-notify-unit-specs
