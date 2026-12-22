@@ -54,6 +54,8 @@ type Row = {
   totalFee: number;
   type: string;
   vendor: Row;
+  vendorId: string;
+  owner: Row;
   zones: Row[];
 };
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? (v as Row[]) : []);
@@ -82,8 +84,7 @@ async function req(
   return { status: res.status, body };
 }
 let seq = 0;
-const freshPhone = () =>
-  `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
+const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
 async function ownerToken() {
   const r = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
@@ -200,9 +201,7 @@ describe('DZ-A zones/pricing adversarial', () => {
         rows(pub.body).find((r) => r.placeName === place),
         'public fee row',
       );
-      expect(String(pubRow.placeNameEn)).toBe(
-        String(created.body.placeNameEn),
-      );
+      expect(String(pubRow.placeNameEn)).toBe(String(created.body.placeNameEn));
       // price-only edit must not stomp an owner-written EN
       const en = await req('PATCH', `/admin/delivery-fees/${id}`, admin, {
         placeNameEn: 'Kafr Adversarial Test',
@@ -247,7 +246,10 @@ describe('DZ-A zones/pricing adversarial', () => {
         ).status,
       ).toBe(400);
       const after = await req('GET', '/admin/delivery-fees', admin);
-      const row = must(rows(after.body).find((r) => r.id === id), 'fee row');
+      const row = must(
+        rows(after.body).find((r) => r.id === id),
+        'fee row',
+      );
       expect(Number(row.fee)).toBe(22);
     } finally {
       await req('DELETE', `/admin/delivery-fees/${id}`, admin);
@@ -348,6 +350,14 @@ describe('DZ-A zones/pricing adversarial', () => {
       place: 'ديرب نجم',
     });
     expect(q.status).toBe(404);
+    // >2dp config fees rejected too (same-zone + default)
+    for (const key of ['same_zone_delivery_fee', 'default_delivery_fee']) {
+      const badCfg = await req('POST', '/admin/config', admin, {
+        key,
+        value: { fee: 12.345 },
+      });
+      expect(badCfg.status).toBe(400);
+    }
     // matrix unchanged after the IDOR attempts
     const after = await req('GET', '/delivery-fees/matrix');
     expect(after.body.cells).toHaveLength(pub.body.cells.length);
@@ -356,7 +366,7 @@ describe('DZ-A zones/pricing adversarial', () => {
 
 describe('DZ-B/C affiliation + delivery job adversarial', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
+  const cats: Record<string, string> = {};
   let compA: Row;
   let compB: Row;
   let courierUser: Row;
@@ -394,7 +404,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
       { revenueModel: 'commission', commissionPercent: 10 },
     );
     ok(terms.status);
-    return { owner, vendorId: join.body.id, company } as Row;
+    return { owner, vendorId: join.body.id, company } as unknown as Row;
   }
   async function inviteAcceptApprove(
     comp: Row,
@@ -404,7 +414,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
     const invite = await req(
       'POST',
       `/vendors/${comp.vendorId}/delivery-company/couriers`,
-      (comp.owner as Row).token,
+      comp.owner.token,
       { name: lettersOnlyName(name), phone: user.phone, permissions: [] },
     );
     ok(invite.status);
@@ -450,7 +460,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
 
   it('affiliation visible; self-detach/switch refused; rival steal/remove/perm/view refused', async () => {
     const me = await req('GET', '/couriers/me', courierUser.token);
-    expect(me.body.companyId).toBe((compA.company as Row).id);
+    expect(me.body.companyId).toBe(compA.company.id);
     expect(me.body.affiliationSource).toBe('company');
     const free = await req('GET', '/couriers/me', freeUser.token);
     expect(free.body.companyId ?? null).toBeNull();
@@ -466,7 +476,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
     expect(
       (
         await req('PATCH', '/couriers/me', courierUser.token, {
-          companyId: (compB.company as Row).id,
+          companyId: compB.company.id,
         })
       ).status,
     ).toBe(400);
@@ -474,7 +484,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
     const steal = await req(
       'POST',
       `/vendors/${compB.vendorId}/delivery-company/couriers`,
-      (compB.owner as Row).token,
+      compB.owner.token,
       {
         name: 'مندوب شركة ألفا اختبار',
         phone: courierUser.phone,
@@ -485,24 +495,24 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
     const remove = await req(
       'DELETE',
       `/vendors/${compB.vendorId}/delivery-company/couriers/${courierId}`,
-      (compB.owner as Row).token,
+      compB.owner.token,
     );
     expect([400, 403, 404, 409]).toContain(remove.status);
     const perm = await req(
       'PATCH',
       `/vendors/${compB.vendorId}/delivery-company/couriers/${courierId}/permissions`,
-      (compB.owner as Row).token,
+      compB.owner.token,
       { permissions: ['orders.view'] },
     );
     expect([400, 403, 404, 409]).toContain(perm.status);
     const view = await req(
       'GET',
       `/vendors/${compA.vendorId}/delivery-company`,
-      (compB.owner as Row).token,
+      compB.owner.token,
     );
     expect([400, 403, 404]).toContain(view.status);
     const after = await req('GET', '/couriers/me', courierUser.token);
-    expect(after.body.companyId).toBe((compA.company as Row).id);
+    expect(after.body.companyId).toBe(compA.company.id);
     expect(after.body.affiliationSource).toBe('company');
   });
 
@@ -512,10 +522,10 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
       vehicleType: 'motorcycle',
       coverageAreas: ['ديرب نجم'],
       gpsAcknowledged: true,
-      companyId: (compA.company as Row).id,
+      companyId: compA.company.id,
     });
     ok(re.status);
-    expect(re.body.companyId).toBe((compA.company as Row).id);
+    expect(re.body.companyId).toBe(compA.company.id);
     expect(re.body.affiliationSource).toBe('company');
     ok((await req('PATCH', `/couriers/${courierId}/approve`, admin)).status);
     // still cannot self-detach after re-approval
@@ -527,7 +537,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
       ).status,
     ).toBe(400);
     const me = await req('GET', '/couriers/me', courierUser.token);
-    expect(me.body.companyId).toBe((compA.company as Row).id);
+    expect(me.body.companyId).toBe(compA.company.id);
   });
 
   it('job: accept race, stage order, cancel-after-pickup, OTP lock/unlock, billing once, notifs', async () => {
@@ -545,7 +555,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
     const vTok = await seedLogin('01000000001');
     const billingBefore = await req(
       'GET',
-      `/admin/delivery-companies/${(compA.company as Row).id}/billing`,
+      `/admin/delivery-companies/${compA.company.id}/billing`,
       admin,
     );
     ok(billingBefore.status);
@@ -710,7 +720,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
     // company courier won; never double-counted
     const billingAfter = await req(
       'GET',
-      `/admin/delivery-companies/${(compA.company as Row).id}/billing`,
+      `/admin/delivery-companies/${compA.company.id}/billing`,
       admin,
     );
     ok(billingAfter.status);
@@ -735,7 +745,7 @@ describe('DZ-B/C affiliation + delivery job adversarial', () => {
       vendBell.some((n) => String(n.data?.orderId ?? '') === order.body.id),
     ).toBe(true);
     if (winnerIsCompany) {
-      const compBell = await bell((compA.owner as Row).token);
+      const compBell = await bell(compA.owner.token);
       expect(compBell.length).toBeGreaterThan(0);
     }
   });

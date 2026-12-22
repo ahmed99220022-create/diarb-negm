@@ -57,6 +57,7 @@ import {
   IsBoolean,
   IsIn,
   IsNotEmpty,
+  IsInt,
   Min,
   ArrayMaxSize,
   Max,
@@ -320,7 +321,7 @@ export class DeliveryFeeDto {
   // R4-D461+D462: a delivery fee is money — never negative (0 = free),
   // never above the decimal(10,2) ceiling.
   @IsNumber(
-    {},
+    { maxDecimalPlaces: 2 },
     {
       message:
         'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر',
@@ -337,7 +338,7 @@ export class DeliveryFeeDto {
   @IsOptional() @IsString() @MaxLength(128) zoneId?: string | null;
   /** R35 (F-D7): expected delivery time in minutes for this place. */
   @IsOptional()
-  @IsNumber()
+  @IsInt({ message: 'وقت التوصيل المتوقع لازم يكون دقائق صحيحة' })
   @Min(0, { message: 'وقت التوصيل المتوقع لا يمكن أن يكون سالبًا' })
   @Max(10080)
   etaMin?: number | null;
@@ -360,7 +361,7 @@ export class UpdateDeliveryFeeDto {
   @IsOptional() @IsString() @MaxLength(255) placeType?: string;
   @IsOptional()
   @IsNumber(
-    {},
+    { maxDecimalPlaces: 2 },
     {
       message:
         'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر',
@@ -375,7 +376,7 @@ export class UpdateDeliveryFeeDto {
   @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsString() @MaxLength(128) zoneId?: string | null;
   @IsOptional()
-  @IsNumber()
+  @IsInt({ message: 'وقت التوصيل المتوقع لازم يكون دقائق صحيحة' })
   @Min(0, { message: 'وقت التوصيل المتوقع لا يمكن أن يكون سالبًا' })
   @Max(10080)
   etaMin?: number | null;
@@ -3996,13 +3997,42 @@ export class AdminService {
    *  — creating a row for a village that already has one UPDATES its fee
    *  instead of exploding on the unique index (the owner edits one
    *  village's price by posting the same name again). */
+  /** DZ-adv: money is decimal(10,2) — >2dp must 400, never round
+   *  silently in Postgres (19.999 stored as 20). Direct service
+   *  calls bypass the DTO pipe, so guard here too. */
+  private assertFeePrecision(fee: unknown): void {
+    if (
+      typeof fee === 'number' &&
+      Number.isFinite(fee) &&
+      Math.round(fee * 100) !== fee * 100 &&
+      Math.abs(Math.round(fee * 100) - fee * 100) > 1e-9
+    ) {
+      throw new BadRequestException(
+        'رسم التوصيل لازم يكون بقرشين كحد أقصى بعد العلامة',
+      );
+    }
+  }
   async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
+    // DZ-adv: concurrent creates of the same new place raced the
+    // unique placeName index into a 500. Serialise per normalised
+    // place name (advisory xact lock held for the whole write);
+    // the loser then takes the same-name update path.
+    const key = `delivery-fee:${this.normalizePlaceName(dto.placeName ?? '')}`;
+    return this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+      return this.createFeeLocked(dto, admin);
+    });
+  }
+  private async createFeeLocked(dto: DeliveryFeeDto, admin: AuthedUser) {
     // ADV5-GEO P2-9: direct service calls bypass the DTO pipe.
     dto.placeName = (dto.placeName ?? '').trim();
     if (!dto.placeName) throw new BadRequestException('اسم المكان مطلوب');
     if (!['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType))
       throw new BadRequestException('نوع المكان غير معروف');
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 decimal(10,2) ceiling
+    this.assertFeePrecision(dto.fee);
+    if (dto.etaMin != null && !Number.isInteger(dto.etaMin))
+      throw new BadRequestException('وقت التوصيل المتوقع لازم يكون دقائق صحيحة');
     if (dto.etaMin != null)
       assertNumericCap(dto.etaMin, 10080, 'وقت التوصيل المتوقع');
     // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
@@ -4107,6 +4137,9 @@ export class AdminService {
     ]);
     if (dto.fee !== undefined) assertMoneyNotNegative(dto.fee, 'رسم التوصيل');
     if (dto.fee !== undefined) assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 ceiling on update too
+    if (dto.fee !== undefined) this.assertFeePrecision(dto.fee);
+    if (dto.etaMin != null && !Number.isInteger(dto.etaMin))
+      throw new BadRequestException('وقت التوصيل المتوقع لازم يكون دقائق صحيحة');
     if (dto.etaMin !== undefined && dto.etaMin !== null)
       assertMoneyNotNegative(dto.etaMin, 'وقت التوصيل المتوقع');
     if (dto.etaMin !== undefined && dto.etaMin !== null)
@@ -4169,7 +4202,18 @@ export class AdminService {
     // (ADV5-GEO P2-9: explicit wins, derivation is the fallback).
     if (dto.placeType !== undefined && dto.zoneId === undefined)
       f.zoneId = zoneIdFromPlaceType(dto.placeType);
-    const savedFee = await this.fees.save(f);
+    let savedFee: DeliveryFee;
+    try {
+      savedFee = await this.fees.save(f);
+    } catch (e) {
+      // DZ-adv: rename race onto an existing place — 409, never 500.
+      const err = e as { code?: string; driverError?: { code?: string } };
+      if (err?.code === '23505' || err?.driverError?.code === '23505')
+        throw new ConflictException(
+          'فيه مكان بنفس الاسم أصلًا — عدّل سعره من صفه بدل إعادة التسمية',
+        );
+      throw e;
+    }
     // Fix round 32 (D5): a tier fee write moves the whole tier — the
     // owner's zone edit must reach every same-zone row, or quotes for
     // the plain city name keep the stale fee.
@@ -4277,6 +4321,18 @@ export class AdminService {
    *  tier row for that zone (see syncCityCellToTier) — one number. */
   // حفظ خلية مصفوفة (إنشاء أو تحديث) — للمالك فقط.
   async setMatrixCell(dto: DeliveryFeeMatrixDto, admin: AuthedUser) {
+    // DZ-adv: concurrent upserts of a new pair raced the unique
+    // (origin,destination) index into a 500. Serialise per pair.
+    const key = `delivery-matrix:${dto.originZoneId}>${dto.destinationZoneId}`;
+    return this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+      return this.setMatrixCellLocked(dto, admin);
+    });
+  }
+  private async setMatrixCellLocked(
+    dto: DeliveryFeeMatrixDto,
+    admin: AuthedUser,
+  ) {
     await this.assertOwner(admin, 'admin.delivery_fees');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     if (
@@ -4295,6 +4351,7 @@ export class AdminService {
       throw new BadRequestException('الرسوم لازم تكون رقم صفر أو أكتر');
     }
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462
+    this.assertFeePrecision(dto.fee);
     const repo = this.matrixRepo();
     const existing = await repo.findOne({
       where: {
@@ -4883,6 +4940,8 @@ export class AdminService {
       // delivery for unmatched places); the ceiling is a sanity cap.
       const o = asObj(value, 'الرسوم لازم تكون رقمًا صفر أو أكتر');
       if (!numIn(o.fee, 0, 1e6)) bad('الرسوم لازم تكون رقمًا صفر أو أكتر');
+      if (Math.abs(Math.round((o.fee as number) * 100) - (o.fee as number) * 100) > 1e-9)
+        bad('الرسوم لازم تكون بقرشين كحد أقصى بعد العلامة');
     } else if (key === 'same_zone_delivery_fee') {
       // Zone-to-zone (2026-12-08) — the owner-set same-zone fee
       // ({fee}): what a vendor charges delivering inside his own zone
@@ -4891,6 +4950,8 @@ export class AdminService {
       // delivery); the ceiling is a sanity cap.
       const o = asObj(value, 'الرسوم لازم تكون رقمًا صفر أو أكتر');
       if (!numIn(o.fee, 0, 1e6)) bad('الرسوم لازم تكون رقمًا صفر أو أكتر');
+      if (Math.abs(Math.round((o.fee as number) * 100) - (o.fee as number) * 100) > 1e-9)
+        bad('الرسوم لازم تكون بقرشين كحد أقصى بعد العلامة');
     } else if (key === 'subscription_grace_days') {
       // Owner-configurable subscription grace period (2026-12-08):
       // days after the 1st before a vendor owing only the current

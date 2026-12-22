@@ -1776,8 +1776,13 @@ export class PeopleService {
             }
             existing.company = aff.company;
             existing.companyId = aff.companyId;
-            existing.affiliationSource =
-              aff.companyId || aff.company ? 'self' : null;
+            // DZ-adv: re-registering with the SAME company must not
+            // downgrade a company-decided affiliation to 'self' —
+            // that let the courier self-detach after re-approval.
+            if (existing.affiliationSource !== 'company') {
+              existing.affiliationSource =
+                aff.companyId || aff.company ? 'self' : null;
+            }
           }
           existing.note = dto.note ?? existing.note ?? null;
           existing.status = 'pending_approval';
