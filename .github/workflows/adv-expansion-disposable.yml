@@ -1,6 +1,7 @@
 name: adv-expansion-disposable
 on:
-  workflow_dispatch:
+  push:
+    branches: [adv-expansion-disposable-20261222]
 permissions:
   contents: read
 jobs:
@@ -16,4 +17,4 @@ jobs:
           echo "=== top level ==="; ls -la
           echo "=== package.json locations ==="; find . -maxdepth 3 -name package.json -not -path '*/node_modules/*'
           echo "=== expansion files ==="; grep -rilE 'expansion' --include='*.ts' --include='*.js' --include='*.html' . 2>/dev/null | grep -v node_modules | head -100
-          echo "=== control centre / services registry ==="; grep -rinE 'control.?cent|service.?registr|expansion' --include='*.ts' . 2>/dev/null | grep -v node_modules | head -200
+          echo "=== control centre refs ==="; grep -rinE 'control.?cent|expansion' --include='*.ts' . 2>/dev/null | grep -v node_modules | head -250
