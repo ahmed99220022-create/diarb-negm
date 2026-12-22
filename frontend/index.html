@@ -313,6 +313,10 @@
          من غير sheet يفضلوا في تدفق الصفحة زي ما هم. */
       body.page-open .toast-zone{position:fixed;z-index:420;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}
       body.page-open #dnInlineBannerZone{position:fixed;z-index:410;inset-inline:16px;top:calc(64px + env(safe-area-inset-top,0px));max-width:620px;margin-inline:auto;padding:0}
+      /* A11Y-LIVE-1: dnAsk (z-500) قد يُفتح من الرئيسية بلا page-open،
+         فكان toast في تدفق الصفحة مخفيًا تمامًا خلف الحوار. ما دام
+         dnAsk مفتوحًا يطفو toast فوقه (520) في أي سياق. */
+      body.dn-ask-open .toast-zone{position:fixed;z-index:520;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}
       .sheet-bar .sheet-lang{margin-inline-start:auto;min-height:44px}
       /* U-05: حوار تأكيد/إدخال داخل التطبيق بدل confirm/prompt الأصلية */
       .dn-ask-overlay{position:fixed;inset:0;z-index:500;background:rgba(20,16,45,.55);display:flex;align-items:center;justify-content:center;padding:16px}
@@ -5730,7 +5734,8 @@ function dnRefreshBackgroundInert(){
   try{
     var sp = document.getElementById('splash');
     var mz = document.getElementById('modalZone');
-    dnSetBackgroundInert(!!((sp && !sp.classList.contains('hide')) || (mz && mz.innerHTML)));
+    var ask = document.querySelector('[data-dn-ask="1"]');
+    dnSetBackgroundInert(!!((sp && !sp.classList.contains('hide')) || (mz && mz.innerHTML) || ask));
   }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 }
 function dnFocusableIn(container){
@@ -5977,11 +5982,16 @@ function dnAskNow(opts){
       + '<button type="button" class="btn btn-ghost" data-dn-ask-cancel>' + esc(en ? 'Cancel' : 'إلغاء') + '</button>'
       + '</div></div>';
     document.body.appendChild(overlay);
+    /* A11Y-LIVE-2/3: خلفية inert أثناء dnAsk (toastZone خارج قائمة
+       الخلفية عمدًا ليبقى مرئيًا وقابلًا للوصول)، وtoast فوق الحوار. */
+    try{ document.body.classList.add('dn-ask-open'); dnSetBackgroundInert(true); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     try{ dnEnhancePasswordFields(overlay); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
     var done = false;
     function finish(val){
       if(done) return; done = true;
+      try{ document.removeEventListener('keydown', askKeys, true); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       try{ overlay.remove(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+      try{ if(!document.querySelector('[data-dn-ask="1"]')) document.body.classList.remove('dn-ask-open'); dnRefreshBackgroundInert(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       try{ if(prevFocus && document.contains(prevFocus)) prevFocus.focus({preventScroll:true}); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       resolve(val);
     }
@@ -5996,11 +6006,15 @@ function dnAskNow(opts){
     overlay.querySelector('[data-dn-ask-ok]').addEventListener('click', ok);
     overlay.querySelector('[data-dn-ask-cancel]').addEventListener('click', cancel);
     overlay.addEventListener('mousedown', function(ev){ if(ev.target === overlay) cancel(); });
-    overlay.addEventListener('keydown', function(ev){
+    /* A11Y-LIVE-2/3: المعالج على document لا overlay — سرقة تركيز
+       (إعادة render/زر افتتاحية) لا تقتل Esc ولا حصر Tab، وحصر Tab
+       يشمل أزرار toast (إغلاق/تراجع) كحصر الـsheet. */
+    function askKeys(ev){
       if(ev.key === 'Escape'){ ev.preventDefault(); ev.stopPropagation(); cancel(); }
       else if(ev.key === 'Enter' && ev.target && ev.target.id === 'dn-ask-input' && !opts.multiline){ ev.preventDefault(); ok(); }
-      else if(ev.key === 'Tab'){ dnTrapTab(ev, overlay.querySelector('.dn-ask-card')); }
-    }, true);
+      else if(ev.key === 'Tab'){ dnTrapTab(ev, dnFocusableIn(overlay.querySelector('.dn-ask-card')).concat(dnFocusableIn(document.getElementById('toastZone')))); }
+    }
+    document.addEventListener('keydown', askKeys, true);
     try{
       var inp2 = overlay.querySelector('#dn-ask-input');
       if(inp2){ inp2.focus(); if(inp2.select && !opts.password) inp2.select(); }
