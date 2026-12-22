@@ -97,7 +97,32 @@ const orderState = async (orderId) =>
   (await q('SELECT id,status,"paymentStatus","stockRestored","refundAmount"::float AS "refundAmount" FROM orders WHERE id=$1', [orderId]))[0] || null;
 const refundFull = (orderId) => req('POST', `/orders/${orderId}/refund`, owner, { reason: 'إثبات استرداد كلي', idempotencyKey: uniq('bk8full') });
 const refundPart = (orderId, amount = 1) => req('POST', `/orders/${orderId}/refund`, owner, { amount, reason: 'إثبات استرداد جزئي', idempotencyKey: uniq('bk8part') });
-const pickup = (deliveryId) => req('PATCH', `/deliveries/${deliveryId}/status`, courier.token, { status: 'picked_up' });
+// Fixture time control: seed vendor prep window would block pickup for
+// ~30min; the readyAt gate is not under test here, so age the job.
+const pickup = async (deliveryId) => {
+  await q(`UPDATE deliveries SET "readyAt" = now() - interval '1 minute' WHERE id=$1`, [deliveryId]);
+  return req('PATCH', `/deliveries/${deliveryId}/status`, courier.token, { status: 'picked_up' });
+};
+let vendor2 = null; // second seed vendor for multi-vendor group orders
+async function codOrder(opts = {}) {
+  const v = opts.vendor || vendor2;
+  const made = await req('POST', '/orders', customer.token, {
+    vendorId: v.id, items: [{ productId: v.productId, quantity: 1 }],
+    deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    ...(opts.groupId ? { deliveryGroupId: opts.groupId } : {}),
+  });
+  if (!ok(made.status)) throw new Error('cod order ' + made.status + JSON.stringify(made.body).slice(0, 300));
+  const order = made.body;
+  if (opts.confirm === false) return { order, delivery: null };
+  const acc = await req('PATCH', `/orders/${order.id}/status`, v.token, { status: 'confirmed', prepMinutes: 0 });
+  if (!ok(acc.status)) throw new Error('cod confirm ' + acc.status + JSON.stringify(acc.body).slice(0, 200));
+  const delivery = (await q(
+    `SELECT id,status,"groupOrderIds" FROM deliveries
+      WHERE "orderId"=$1 OR "groupOrderIds" @> $2::jsonb ORDER BY "createdAt" DESC LIMIT 1`,
+    [order.id, JSON.stringify([order.id])]))[0];
+  if (!delivery) throw new Error('cod delivery not created for ' + order.id);
+  return { order, delivery };
+}
 async function finishJob(deliveryId) {
   const rows = await q('SELECT status,"deliveryCode" FROM deliveries WHERE id=$1', [deliveryId]);
   const st = rows[0]?.status;
@@ -130,6 +155,27 @@ function cairoDatePlus(days) {
   meal = products.find((p) => p.nameAr === 'وجبة فراخ مشوية');
   check('setup seed fixtures', !!restaurant && !!meal, meal && meal.nameAr);
   await req('POST', `/subscriptions/vendor/${restaurant.id}/grant-trial`, owner, { days: 365 });
+  // Discover a second seed vendor (multi-vendor group orders replay
+  // same-vendor+group by design): approved, seed owner, sellable product.
+  {
+    const rows = await q(
+      `SELECT v.id, v."nameAr", u.phone, p.id AS "productId"
+         FROM vendors v JOIN users u ON u.id = v."ownerId"
+         JOIN products p ON p."vendorId" = v.id
+        WHERE v.status='approved' AND v.id <> $1
+          AND u.phone LIKE '010000000%'
+          AND COALESCE(p.kind,'product') <> 'service'
+          AND p."isAvailable" = true
+        ORDER BY v."createdAt" LIMIT 20`, [restaurant.id]);
+    for (const r of rows) {
+      const tok = (await req('POST', '/auth/login', undefined, { phone: r.phone, password: SEED_PW })).body.token;
+      if (!tok) continue;
+      await req('POST', `/subscriptions/vendor/${r.id}/grant-trial`, owner, { days: 365 });
+      vendor2 = { ...r, token: tok };
+      break;
+    }
+    check('setup second vendor for group orders', !!vendor2, vendor2 && `${vendor2.nameAr} ${vendor2.phone}`);
+  }
   customer = await freshCustomer();
   courier = await freshCourier();
   check('setup customer+courier', !!customer.token && !!courier.courierId);
@@ -180,7 +226,7 @@ function cairoDatePlus(days) {
     // group of two paid orders riding one job
     const gid = uniq('bk8grp');
     const a = await paidOrder({ groupId: gid });
-    const b = await paidOrder({ groupId: gid });
+    const b = await codOrder({ groupId: gid });
     let js = await jobState(a.delivery.id);
     check('P1-1 setup: two group orders ride one job',
       a.delivery.id === b.delivery.id && (js.groupOrderIds || []).length === 2,
@@ -275,15 +321,11 @@ function cairoDatePlus(days) {
     const gid = uniq('bk8join');
     const a = await paidOrder({ groupId: gid });
     // B created (COD, unconfirmed) in same group, then confirm races cancel
-    const madeB = await req('POST', '/orders', customer.token, {
-      vendorId: restaurant.id, items: [{ productId: meal.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم', deliveryGroupId: gid,
-    });
-    if (!ok(madeB.status)) throw new Error('orderB ' + madeB.status);
-    const bId = madeB.body.id;
+    const madeB = await codOrder({ groupId: gid, confirm: false });
+    const bId = madeB.order.id;
     await db.query('BEGIN');
     await db.query('SELECT id FROM orders WHERE id=$1 FOR UPDATE', [bId]);
-    const pConfirm = req('PATCH', `/orders/${bId}/status`, vendorTok, { status: 'confirmed', prepMinutes: 0 });
+    const pConfirm = req('PATCH', `/orders/${bId}/status`, vendor2.token, { status: 'confirmed', prepMinutes: 0 });
     const pCancel = req('POST', `/orders/${bId}/cancel`, customer.token, { reason: 'سباق انضمام مجموعة' });
     await sleep(400);
     await db.query('COMMIT');
