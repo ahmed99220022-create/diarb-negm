@@ -5,14 +5,35 @@ on:
 permissions:
   contents: read
 jobs:
-  grep:
+  race:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: synthetic
+          POSTGRES_PASSWORD: synthetic-only
+          POSTGRES_DB: synthetic
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U synthetic"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: service class fields
-        run: |
-          grep -n 'export class PeopleService\|class PeopleService' backend/src/people/people.module.ts
-          sed -n '900,1000p' backend/src/people/people.module.ts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: backend/.nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: install
+        working-directory: backend
+        run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+      - name: race spec (live PG synthetic)
+        working-directory: backend
+        env:
+          PLANPRICE_LIVE_PG_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/synthetic
+        run: NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096' ./node_modules/.bin/jest src/plan-price-history-ensure-race.spec.ts --runInBand 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
