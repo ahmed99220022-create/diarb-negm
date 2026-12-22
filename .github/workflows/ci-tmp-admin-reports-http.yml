@@ -2,10 +2,11 @@ name: tmp admin-reports HTTP proof (disposable)
 
 # Disposable proof only: six admin-reports routes over HTTP on a
 # migrated schema, synthetic data. Deleted with its branch after.
-# Retention env is deliberately NOT set (owner decision pending).
+# Retention READ=1 set ONLY in this synthetic disposable CI DB to prove
+# the sweep never deletes the platform owner's rows; production untouched.
 on:
   push:
-    branches: [tmp-admin-reports-http-20261222]
+    branches: [tmp-admin-reports-reproof-20261222]
 
 permissions:
   contents: read
@@ -43,9 +44,9 @@ jobs:
         run: |
           set -eu
           files=".github/workflows/ci-tmp-admin-reports-http.yml backend/test/admin-reports-http-proof-20261222.e2e-spec.ts"
-          # No retention activation in this proof.
-          if grep -nE "NOTIFICATION_RETENTION_[A-Z]+ *[:=]" $files; then
-            echo "retention env must not be set"; exit 1
+          # Retention may appear only as the synthetic CI value '1'.
+          if grep -nE "NOTIFICATION_RETENTION_[A-Z]+ *[:=]" $files | grep -v "NOTIFICATION_RETENTION_READ_DAYS: '1'"; then
+            echo "unexpected retention env"; exit 1
           fi
           # Real-secret shapes: cloud keys, private keys, JWTs, gh tokens.
           if grep -nE "AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\." $files; then
@@ -92,16 +93,28 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm rebuild bcrypt @parcel/watcher
-      - name: ESLint first (proof spec + admin reports + retention pin)
+      - name: ESLint first (all 8 delta files + proof spec + retention pin)
         working-directory: backend
         run: >-
           ./node_modules/.bin/eslint
-          test/admin-reports-http-proof-20261222.e2e-spec.ts
           src/admin/admin.module.ts
+          src/catalog/catalog.module.ts
+          src/commerce/commerce.module.ts
+          src/finance/finance.module.ts
+          src/mail/mailer.service.ts
+          src/ops/ops.module.ts
+          src/push/push.module.ts
+          src/service-requests/service-requests.module.ts
+          test/admin-reports-http-proof-20261222.e2e-spec.ts
           src/admin-reports-cleanup-orphans-20261222.spec.ts
       - name: Build backend
         working-directory: backend
         run: npm run build
+      - name: Retention/cast pin jest (3d8cf760 spec)
+        working-directory: backend
+        run: >-
+          TZ=Africa/Cairo ./node_modules/.bin/jest --maxWorkers=1
+          --runTestsByPath src/admin-reports-cleanup-orphans-20261222.spec.ts
       - name: Generate throwaway VAPID keys
         working-directory: backend
         run: |
@@ -129,18 +142,47 @@ jobs:
         env:
           DB_SYNCHRONIZE: 'false'
           SCHEDULER_ENABLED: 'false'
+          NOTIFICATION_RETENTION_READ_DAYS: '1'
         run: |
           bash .github/ci/stack.sh start-storage
           bash .github/ci/stack.sh start-backend diarbnegm_ci_adminreports
           curl -sf http://127.0.0.1:3000/health
           echo
-      - name: HTTP proof spec (six routes x roles)
+      - name: Seed synthetic old notifications (owner/customer/money)
+        run: |
+          set -eu
+          psql -h 127.0.0.1 -U diarbnegm -d diarbnegm_ci_adminreports -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM users WHERE role='admin' AND lower(email)='ahmed99220022@gmail.com') THEN RAISE EXCEPTION 'seed owner missing'; END IF;
+            IF NOT EXISTS (SELECT 1 FROM users WHERE role <> 'admin') THEN RAISE EXCEPTION 'seed non-owner missing'; END IF;
+          END $$;
+          INSERT INTO notifications (id,"userId",type,"titleAr","bodyAr",data,"isRead","createdAt")
+          SELECT gen_random_uuid(),id::text,'info','RETENTION-PROOF-OWNER','x','{}'::jsonb,true,now()-interval '10 days'
+            FROM users WHERE role='admin' AND lower(email)='ahmed99220022@gmail.com';
+          INSERT INTO notifications (id,"userId",type,"titleAr","bodyAr",data,"isRead","createdAt")
+          SELECT gen_random_uuid(),id::text,'info','RETENTION-PROOF-CUSTOMER','x','{}'::jsonb,true,now()-interval '10 days'
+            FROM users WHERE role <> 'admin' ORDER BY id LIMIT 1;
+          INSERT INTO notifications (id,"userId",type,"titleAr","bodyAr",data,"isRead","createdAt")
+          SELECT gen_random_uuid(),id::text,'payment_receipt','RETENTION-PROOF-MONEY','x','{}'::jsonb,true,now()-interval '10 days'
+            FROM users WHERE role <> 'admin' ORDER BY id LIMIT 1;
+          SELECT "titleAr",count(*) FROM notifications WHERE "titleAr" LIKE 'RETENTION-PROOF-%' GROUP BY 1 ORDER BY 1;
+          SQL
+      - name: HTTP proof spec (six routes x roles + retention sweep)
         working-directory: backend
         run: >-
           TZ=Africa/Cairo ./node_modules/.bin/jest
           --config ./test/jest-e2e.json --maxWorkers=1
           --runTestsByPath test/admin-reports-http-proof-20261222.e2e-spec.ts
           2>&1 | tee /tmp/arh-jest.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Assert retention kept owner + money, deleted customer info
+        run: |
+          set -eu
+          out="$(psql -h 127.0.0.1 -U diarbnegm -d diarbnegm_ci_adminreports -v ON_ERROR_STOP=1 -t -A -c "SELECT \"titleAr\" || '=' || count(*) FROM notifications WHERE \"titleAr\" LIKE 'RETENTION-PROOF-%' GROUP BY 1 ORDER BY 1")"
+          echo "$out"
+          echo "$out" | grep -qx 'RETENTION-PROOF-OWNER=1'
+          echo "$out" | grep -qx 'RETENTION-PROOF-MONEY=1'
+          if echo "$out" | grep -q 'RETENTION-PROOF-CUSTOMER'; then echo 'customer info row survived retention'; exit 1; fi
+          echo 'RETENTION DYNAMIC PASS owner=1 money=1 customer-info=0'
       - name: Backend log tail on failure
         if: failure()
         run: tail -n 120 /tmp/dn-ci-run-arh/backend.log || true
