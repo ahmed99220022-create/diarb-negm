@@ -66,6 +66,23 @@ async function deleteUserPreviewed(call: ReqFn, id: string, token: string) {
     previewHash: pv.body.previewHash,
   });
 }
+// Same legacy destructive-confirm contract for the vendor hard-delete
+// (2026-12-21): DELETE /vendors/:id requires {confirmText: 'احذف',
+// previewHash} from GET /vendors/:id/delete-preview (actor-bound,
+// expiring). Check order in deleteVendor: owner-only -> step-up ->
+// phrase (400) -> uuid/existence (404) -> previewHash (409
+// PREVIEW_STALE) -> manager/protected-identity (403) -> cascade
+// guards (409). So a bare DELETE is a 400 before any guard, and a
+// protected/D3 probe must preview first to reach the guard it pins.
+async function deleteVendorPreviewed(call: ReqFn, id: string, token: string) {
+  const pv = await call('GET', `/vendors/${id}/delete-preview`, token);
+  expect(pv.status).toBe(200);
+  expect(pv.body.previewHash).toBeTruthy();
+  return call('DELETE', `/vendors/${id}`, token, {
+    confirmText: 'احذف',
+    previewHash: pv.body.previewHash,
+  });
+}
 
 // R35 (D-40) — the seed fallback is gone: OWNER_PASSWORD must be set
 // (same value the backend was started with); fail fast instead of
@@ -3723,7 +3740,16 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       comment: 'جيد',
     });
     expect([200, 201]).toContain(review.status);
-    const del = await reqB('DELETE', `/vendors/${vendorId}`, admin);
+    // Destructive-confirm contract: a bare DELETE (no typed phrase /
+    // bound preview) is refused 400 before any effect — the vendor
+    // survives it. The previewed delete then succeeds.
+    const bare = await reqB('DELETE', `/vendors/${vendorId}`, admin);
+    expect(bare.status).toBe(400);
+    expect(bare.body.code).toBe('CONFIRM_PHRASE_REQUIRED');
+    expect((await reqB('GET', `/vendors/${vendorId}`, admin)).status).toBe(
+      200,
+    );
+    const del = await deleteVendorPreviewed(reqB, vendorId, admin);
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
     const gone = await reqB('GET', `/vendors/${vendorId}`, admin);
@@ -3765,9 +3791,12 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
       admin,
     );
     expect(confirmed.body.paymentStatus).toBe('paid');
-    expect((await reqB('DELETE', `/vendors/${field.id}`, admin)).status).toBe(
-      409,
-    );
+    // Previewed delete reaches the D3 cascade guard: another
+    // customer's confirmed booking blocks it (409, booking named) —
+    // a bare DELETE would 400 on the phrase and never prove D3.
+    const blocked = await deleteVendorPreviewed(reqB, field.id, admin);
+    expect(blocked.status).toBe(409);
+    expect(String(blocked.body.message ?? '')).toContain('حجز مؤكد');
     const stillThere = await reqB('GET', `/vendors/${field.id}`, admin);
     expect(stillThere.status).toBe(200);
   });
@@ -3789,6 +3818,25 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect((await reqB('GET', `/refunds/${refundId}`, customer)).status).toBe(
       200,
     );
+    // Money guard (بند 4 in deleteOrder): collected money not yet
+    // refunded blocks the delete — a PENDING refund request is not
+    // settled money, so deleting now would erase the customer's
+    // claim. Pin the 409, settle the refund for real (approve: the
+    // cancel computation is a FULL refund of the collected total),
+    // and only then may the owner delete the order record.
+    expect(Number(cancelled.body.refund.amount)).toBeCloseTo(
+      Number(order.total),
+      2,
+    );
+    const blocked = await reqB('DELETE', `/orders/${order.id}`, admin);
+    expect(blocked.status).toBe(409);
+    expect(String(blocked.body.message ?? '')).toContain('ما اتستردش');
+    expect((await reqB('GET', `/orders/${order.id}`, admin)).status).toBe(200);
+    const approved = await reqB('POST', `/refunds/${refundId}/approve`, admin);
+    expect([200, 201]).toContain(approved.status);
+    const settled = await reqB('GET', `/refunds/${refundId}`, customer);
+    expect(settled.status).toBe(200);
+    expect(settled.body.status).toBe('approved');
     const delOrder = await reqB('DELETE', `/orders/${order.id}`, admin);
     expect(delOrder.status).toBe(200);
     // جولة إصلاح تدقيق الأدوار (F18): طلب الاسترداد أثر مالي يجب أن
@@ -3797,6 +3845,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     // برقم الطلب من اللقطة وعلامة orderDeleted.
     const kept = await reqB('GET', `/refunds/${refundId}`, customer);
     expect(kept.status).toBe(200);
+    expect(kept.body.status).toBe('approved');
     expect(kept.body.orderDeleted).toBe(true);
     expect(kept.body.orderNumber).toBe(order.orderNumber);
     // D5: product delete audited with editedBy 'vendor'.
@@ -3958,9 +4007,14 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     });
     expect([200, 201]).toContain(prot.status);
     const protId = prot.body.id;
-    expect((await reqB('DELETE', `/vendors/${protId}`, admin)).status).toBe(
-      403,
-    );
+    // Phrase check precedes the protected-identity guard: a bare
+    // DELETE is 400 (contract), and only the previewed delete reaches
+    // the 403 this test pins.
+    const bareProt = await reqB('DELETE', `/vendors/${protId}`, admin);
+    expect(bareProt.status).toBe(400);
+    expect(bareProt.body.code).toBe('CONFIRM_PHRASE_REQUIRED');
+    const refused = await deleteVendorPreviewed(reqB, protId, admin);
+    expect(refused.status).toBe(403);
     expect((await reqB('GET', `/vendors/${protId}`, admin)).status).toBe(200);
     // Vendor owned by the admin user himself: still deletable (R11 —
     // the guard is named-identity only, never role=admin/self).
@@ -3975,7 +4029,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     });
     expect([200, 201]).toContain(scratch.status);
     const scratchId = scratch.body.id;
-    const del = await reqB('DELETE', `/vendors/${scratchId}`, admin);
+    const del = await deleteVendorPreviewed(reqB, scratchId, admin);
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
     expect((await reqB('GET', `/vendors/${scratchId}`, admin)).status).toBe(
@@ -4019,9 +4073,22 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
       ...body,
     };
     if (full.previewHash === undefined) {
+      // keepIds are INSIDE the bound preview token (2026-12-21): a
+      // reset carrying keepIds must echo a preview fetched WITH the
+      // same keepIds, or execute rightly refuses 409 PREVIEW_STALE.
+      const keepIds = Array.isArray(full.keepIds)
+        ? (full.keepIds as string[])
+        : null;
       const pv =
         full.mode === 'demo' || full.mode === 'factory'
-          ? await reqB('GET', `/admin/reset-preview?mode=${full.mode}`, admin)
+          ? await reqB(
+              'GET',
+              `/admin/reset-preview?mode=${full.mode}` +
+                (keepIds
+                  ? `&keepIds=${encodeURIComponent(keepIds.join(','))}`
+                  : ''),
+              admin,
+            )
           : null;
       full.previewHash =
         pv && pv.status === 200 ? pv.body.previewHash : '0'.repeat(64);
@@ -4198,6 +4265,27 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
       asRows(pre.spareCandidates).find((c: ApiRow) => c.kind === 'vendor'),
     );
     expect(arabiyat).toBeTruthy();
+    // Bound-preview pin: echoing a preview fetched WITHOUT keepIds
+    // while executing WITH keepIds is a selection the owner never
+    // previewed — 409 PREVIEW_STALE, zero deletion.
+    const stale = await reset(admin, {
+      mode: 'factory',
+      password: ownerPassword(),
+      keepIds: [arabiyat.id],
+      previewHash: pre.previewHash,
+      requestId: reqId('factory-keep-stale'),
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('PREVIEW_STALE');
+    expect(
+      (
+        await reqB(
+          'GET',
+          `/vendors/${arabiyat.id.split(':')[1]}`,
+          admin,
+        )
+      ).status,
+    ).toBe(200);
     const r = await reset(admin, {
       mode: 'factory',
       password: ownerPassword(),
