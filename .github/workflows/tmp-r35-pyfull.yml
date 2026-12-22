@@ -4,6 +4,32 @@ on:
     branches: [tmp-verify-pyfull-r35-20261222]
 permissions:
   contents: read
+env:
+  # Fake CI-only values. Never put real credentials here.
+  # NOTE: DATABASE_URL/E2E_DB_URL/A2_DB_URL and
+  # TRANSLATION_*_TEST_DB_URL are deliberately NOT set here or at
+  # job/step level. run-e2e.sh derives them from DB_HOST/DB_PORT/
+  # DB_USER (+ TRANSLATION_DB_* on the e2e job) and the fake password
+  # below and passes them only to the jest e2e process (cross-process
+  # and a2 cases fail/skip without them; CircleCI #350); the backend
+  # must never see DATABASE_URL (it would switch to hosted-Postgres
+  # SSL mode against the job's plain local Postgres service).
+  OWNER_PASSWORD: ci-fake-owner-password
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+  JWT_SECRET: ci-fake-jwt-secret-not-real
+  DB_PASSWORD: ci-fake-pg-password
+  PGPASSWORD: ci-fake-pg-password
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+
 jobs:
   python-full:
     name: Python FULL (test-e2e.py)
