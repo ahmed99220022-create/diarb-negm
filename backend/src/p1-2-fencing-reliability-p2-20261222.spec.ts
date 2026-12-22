@@ -423,8 +423,11 @@ describe('F3 translation CAS writes only on change', () => {
         return qb;
       },
     };
+    const sweep = svc.translationRetrySweep as (
+      this: unknown,
+    ) => Promise<void>;
     return {
-      run: () => (svc.translationRetrySweep as () => Promise<void>).call(svc),
+      run: sweep.bind(svc),
       executes: () => executes,
     };
   }
