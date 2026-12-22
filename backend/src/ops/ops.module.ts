@@ -6611,8 +6611,11 @@ export class OpsService {
       // Coverage P2-12: CAS on the value read — a concurrent save
       // 409s instead of silently overwriting.
       const claim = await this.config.update(
-        { key: 'gov_directory', value: row.value },
-        { value: { entries } } as never,
+        {
+          key: 'gov_directory',
+          value: row.value,
+        } as FindOptionsWhere<AppConfig>,
+        { value: { entries } },
       );
       if (!claim.affected) {
         throw new ConflictException(
