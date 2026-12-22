@@ -84,7 +84,7 @@ jobs:
           { grep -Rl --include='*.ts' -e sendSeq backend/src || true; } | sort | while read -r f; do echo "$f:$(grep -o -e sendSeq "$f" | wc -l)"; done
           test "$union_total" -eq "$expected_total"
           test "$union_decl" -eq "$expected_decl"
-          test "$union_decl" -ge 1
+          test "$union_total" -eq 1
 
       - name: Secret scan union tree (before install/push)
         run: bash .github/ci/supplychain-check.sh
