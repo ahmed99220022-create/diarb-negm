@@ -309,7 +309,9 @@ describe('session proof — two instances, shared repos', () => {
     const w = await makeWorld();
     const a = await w.login(w.A);
     const b = await w.login(w.A);
-    await w.B.svc.revokeOwnSession(w.user.id, a.sessionId);
+    // Adv5 step-up: revoking another device needs the fresh
+    // current session (b) as proof, like continuous-session.spec.
+    await w.B.svc.revokeOwnSession(w.user.id, a.sessionId, b.sessionId);
     expect(unexpired(a.token)).toBe(true);
     await expect(w.A.guard.canActivate(w.ctxFor(a.token))).rejects.toThrow(
       'انتهت جلستك',
@@ -421,9 +423,9 @@ describe('session proof — two instances, shared repos', () => {
         res: { setHeader: (k: string, v: string) => void },
       ) => { refreshToken?: string };
     };
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string | string[]> = {};
     const res = {
-      setHeader: (k: string, v: string) => {
+      setHeader: (k: string, v: string | string[]) => {
         headers[k] = v;
       },
     };
@@ -433,7 +435,7 @@ describe('session proof — two instances, shared repos', () => {
       res,
     );
     expect(flipped.refreshToken).toBeUndefined();
-    expect(headers['Set-Cookie']).toContain('HttpOnly');
+    expect([headers['Set-Cookie']].flat().join('; ')).toContain('HttpOnly');
     const mobOut = ctrl.deliver(
       { ...mobR },
       { headers: { 'x-dn-client': 'web' } },

@@ -14,8 +14,9 @@
 - `media-src 'self' data: blob:` بلا `https:`، `font-src` بلا `data:`.
 - المرآة (Cloudflare `_headers`) تضيف HSTS و`frame-ancestors 'self'`
   وCOOP/CORP وPermissions-Policy، ومن Security8:
-  `upgrade-insecure-requests` (للمرآة فقط؛ المصدر يحتاج http محليًا
-  للبوابة فلا يُرقّى هناك).
+  `upgrade-insecure-requests` (في `_headers`، ويُضاف لميتا المصدر عند
+  النشر بـ`tools/stamp-version.sh`؛ المصدر نفسه بلا ترقية لأن البوابة
+  المحلية تعمل http).
 
 ## الباقي — لماذا لا يُضيّق محليًا بأمان
 
