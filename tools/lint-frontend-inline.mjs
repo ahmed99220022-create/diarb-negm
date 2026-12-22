@@ -15,16 +15,45 @@
 // Legacy debt: the file predates linting, so a checked-in baseline
 // (tools/lint-frontend-inline-baseline.json) records the current
 // violations. ADV3: the baseline is a per-violation fingerprint
-// multiset (rule + message + trimmed source line; line numbers are
-// excluded so unrelated shifts stay green), not bare per-rule
-// counts — fixing one violation and adding a different one of the
-// same rule no longer nets to PASS. This tool FAILS on: a new or
-// grown fingerprint, a shrunk fingerprint/count (regenerate the
-// baseline in the same commit so the ratchet locks in — shrink is
-// a failure, not a note), a changed inline-block count, a rule
-// with no baseline entry, or any fatal parse error. A spec pins
-// the baseline count ceilings, so --write-baseline cannot quietly
-// raise them in the same commit. New code gets no allowance.
+// multiset, not bare per-rule counts — fixing one violation and
+// adding a different one of the same rule no longer nets to PASS.
+// Fingerprint v2 (2026-12-22, baseline fingerprintVersion 2):
+// rule + message + anchor + window. Anchor is the name of the
+// nearest preceding named function definition (function NAME(,
+// NAME = [async] function, NAME: [async] function, NAME = params
+// =>; '' before any named function) — textual, precomputed once,
+// so the same unused name in a different function is a different
+// fingerprint. Window is the violation's statement segment on its
+// own line, bounded by ; { } delimiters around its column,
+// whitespace-collapsed, capped at 320 chars centred on the column
+// when the segment is longer. Line numbers are NOT part of the
+// fingerprint, and neither is the rest of the line: inserting
+// lines above a baselined violation (a merge helper shifting it
+// +25 lines) or editing a distant statement on the same long
+// line (lines here reach 36k chars) does not re-fingerprint it —
+// regression tests in ui-ci-adv2-frontend.spec.ts pin both, plus
+// that a genuinely new unused var still fails. Fail-closed
+// residuals, by design: editing inside the violation's own
+// statement, renaming its anchor function, or inserting a named
+// function between anchor and violation re-fingerprints it
+// (new+shrunk) and needs a same-commit baseline regeneration;
+// anchors/windows are textual, so delimiters or function-shaped
+// text inside strings/comments can bound a window early — still
+// deterministic, and any resulting change fails closed, never
+// silently passes. Diagnosis kept from v1 (2026-12-22): the
+// 779 -> 780 no-unused-vars growth on b240002b was NOT a
+// line-shift artifact; 1ff06dd0 added a real unused catch(e)
+// after the last baseline regeneration, so the parent already
+// carried 780 vs the 779 baseline; that catch is now `catch{}`
+// and the count is back to the documented 779 debt (not lowered,
+// not absorbed). This tool FAILS on: a new or grown fingerprint,
+// a shrunk fingerprint/count (regenerate the baseline in the
+// same commit so the ratchet locks in — shrink is a failure, not
+// a note), a changed inline-block count, a rule with no baseline
+// entry, a baseline whose fingerprintVersion is not 2, or any
+// fatal parse error. A spec pins the baseline count ceilings, so
+// --write-baseline cannot quietly raise them in the same commit.
+// New code gets no allowance.
 //
 // Usage: node tools/lint-frontend-inline.mjs [--write-baseline]
 //          [--baseline=<path>] [htmlPath]
@@ -54,10 +83,15 @@ const baselinePath = baselineArg
   : path.join(repoRoot, 'tools', 'lint-frontend-inline-baseline.json');
 // Coverage-infra P2-15: baseline/html paths confined to the repo or
 // /tmp — automation with untrusted args must not write elsewhere.
-for (const [label, p] of [['baseline', baselinePath], ['html', htmlPath]]) {
+for (const [label, p] of [
+  ['baseline', baselinePath],
+  ['html', htmlPath],
+]) {
   const rp = path.resolve(p);
   if (!rp.startsWith(repoRoot + path.sep) && !rp.startsWith('/tmp/')) {
-    console.error(`lint-frontend-inline: ${label} path must be inside the repo or /tmp: ${p}`);
+    console.error(
+      `lint-frontend-inline: ${label} path must be inside the repo or /tmp: ${p}`,
+    );
     process.exit(2);
   }
 }
@@ -122,14 +156,69 @@ for (const x of messages) {
 const sortedCounts = Object.fromEntries(
   Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)),
 );
-// Per-violation fingerprints (multiset per rule).
-const fingerprintOf = (x) =>
-  createHash('sha256')
-    .update(
-      `${x.ruleId ?? '(no-rule)'}\0${x.message}\0${(lines[x.line - 1] ?? '').trim()}`,
-    )
-    .digest('hex')
-    .slice(0, 16);
+// Per-violation fingerprints v2 (multiset per rule):
+// rule + message + anchor + statement window (see header).
+// Anchors are precomputed once over the concatenated code and
+// located by binary search; windows scan only the violation's
+// own line between ; { } delimiters.
+const lineStarts = [];
+{
+  let at = 0;
+  for (const line of lines) {
+    lineStarts.push(at);
+    at += line.length + 1;
+  }
+}
+const anchors = [];
+const anchorRe =
+  /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(|\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\b|\b([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?function\b|\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^()\n]{0,80}\)|[A-Za-z_$][\w$]*)\s*=>/g;
+for (const hit of code.matchAll(anchorRe)) {
+  anchors.push({
+    offset: hit.index,
+    name: hit[1] ?? hit[2] ?? hit[3] ?? hit[4],
+  });
+}
+const anchorOf = (x) => {
+  const offset =
+    (lineStarts[x.line - 1] ?? 0) + Math.max((x.column ?? 1) - 1, 0);
+  let lo = 0;
+  let hi = anchors.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (anchors[mid].offset < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? anchors[lo - 1].name : '';
+};
+const windowOf = (x) => {
+  const line = lines[x.line - 1] ?? '';
+  const col = Math.min(Math.max((x.column ?? 1) - 1, 0), line.length);
+  let start = col;
+  while (start > 0 && !';{}'.includes(line[start - 1])) start -= 1;
+  let end = col;
+  while (end < line.length && !';{}'.includes(line[end])) end += 1;
+  let segment = line.slice(start, end);
+  if (segment.length > 320) {
+    const at = col - start;
+    const from = Math.max(0, Math.min(at - 160, segment.length - 320));
+    segment = segment.slice(from, from + 320);
+  }
+  return segment.replace(/\s+/g, ' ').trim();
+};
+const fingerprintCache = new WeakMap();
+const fingerprintOf = (x) => {
+  let fp = fingerprintCache.get(x);
+  if (fp === undefined) {
+    fp = createHash('sha256')
+      .update(
+        `${x.ruleId ?? '(no-rule)'}\0${x.message}\0${anchorOf(x)}\0${windowOf(x)}`,
+      )
+      .digest('hex')
+      .slice(0, 16);
+    fingerprintCache.set(x, fp);
+  }
+  return fp;
+};
 const fingerprints = {};
 for (const x of messages) {
   if (x.fatal) continue;
@@ -154,7 +243,8 @@ if (writeBaseline) {
     baselinePath,
     `${JSON.stringify(
       {
-        note: 'Per-violation eslint fingerprints (rule+message+line) for frontend/index.html inline JS. Ratchet: fingerprints may only shrink; regenerate in the same commit. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline',
+        note: 'Per-violation eslint fingerprints v2 (rule+message+nearest preceding named function anchor+statement-bounded window) for frontend/index.html inline JS. Ratchet: fingerprints may only shrink; regenerate in the same commit. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline',
+        fingerprintVersion: 2,
         blocks,
         counts: sortedCounts,
         fingerprints: sortedFingerprints,
@@ -184,6 +274,12 @@ if (fs.existsSync(baselinePath)) {
     );
     failed = true;
     baseline.fingerprints = {};
+  }
+  if (baseline.fingerprintVersion !== 2) {
+    console.error(
+      `lint-frontend-inline: baseline fingerprintVersion is ${baseline.fingerprintVersion ?? '(missing)'}, tool computes v2 (rule+message+anchor+window) — regenerate with --write-baseline in the same commit`,
+    );
+    failed = true;
   }
 } else {
   console.error(

@@ -366,7 +366,12 @@ describe('inline-JS lint tool', () => {
       } else {
         fs.writeFileSync(
           baseline,
-          JSON.stringify({ blocks: 1, counts: {}, fingerprints: {} }),
+          JSON.stringify({
+            fingerprintVersion: 2,
+            blocks: 1,
+            counts: {},
+            fingerprints: {},
+          }),
         );
       }
       return run([`--baseline=${baseline}`, file]);
@@ -419,6 +424,115 @@ describe('inline-JS lint tool', () => {
     expect(r.out).toContain('block count changed');
   });
 
+  it('FP: pure line shift (+25 lines) of a baselined violation stays green', () => {
+    // Regression for the b240002b false alarm class: inserting
+    // lines above a documented debt violation (merge helper) must
+    // not re-fingerprint it. Fingerprint v2 = rule+message+anchor
+    // (nearest preceding named function)+statement window; no
+    // line number and no whole-line content.
+    const before =
+      '<html><body><script>\nfunction foo() { var unusedX = 1; return 2; }\nwindow.__f = foo;\n</script></body></html>';
+    const shifted =
+      '<html>\n' +
+      '<!-- filler -->\n'.repeat(25) +
+      '<body><script>\n' +
+      '// filler comment\n'.repeat(10) +
+      'function foo() { var unusedX = 1; return 2; }\nwindow.__f = foo;\n</script></body></html>';
+    const r = runTool(shifted, before);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('OK (within baseline)');
+  });
+
+  it('FP mutation: a genuinely new unused var still fails', () => {
+    const before =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } window.__f = foo;</script></body></html>';
+    const mutated =
+      '<html><body><script>function foo() { var unusedX = 1; var unusedY = 3; return 2; } window.__f = foo;</script></body></html>';
+    const r = runTool(mutated, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('no-unused-vars grew 1 -> 2');
+  });
+
+  it('FP mutation: same-name unused var in another function still fails', () => {
+    // Anti-hiding: a second copy of the same unused name in
+    // another function grows the count and re-fingerprints; it
+    // is not absorbed by the baselined copy.
+    const before =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } window.__f = foo;</script></body></html>';
+    const mutated =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } function bar() { var unusedX = 1; return 2; } window.__f = foo; window.__b = bar;</script></body></html>';
+    const r = runTool(mutated, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('new violation fingerprint');
+  });
+
+  it('FP v2: distant edit on the same long line stays green', () => {
+    // The v1 fragility: the fingerprint held the whole trimmed
+    // line, so editing an unrelated statement far away on a long
+    // line carrying a baselined violation re-fingerprinted it
+    // (new+shrunk). v2 windows to the violation's own statement.
+    const filler = 'void 0; '.repeat(60);
+    const before =
+      `<html><body><script>function foo() { var unusedX = 1; ${filler}` +
+      'window.__a = 1; return 2; } window.__f = foo;</script></body></html>';
+    const edited =
+      `<html><body><script>function foo() { var unusedX = 1; ${filler}` +
+      'window.__a = 999; return 3; } window.__f = foo;</script></body></html>';
+    const r = runTool(edited, before);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('OK (within baseline)');
+  });
+
+  it('FP v2: whitespace-only change inside the statement stays green', () => {
+    const before =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } window.__f = foo;</script></body></html>';
+    const respaced =
+      '<html><body><script>function foo() { var   unusedX   =   1; return 2; } window.__f = foo;</script></body></html>';
+    const r = runTool(respaced, before);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('OK (within baseline)');
+  });
+
+  it('FP v2 mutation: distant edit plus a new violation still fails', () => {
+    // Anti-hiding: the distant-edit tolerance must not absorb a
+    // genuinely new violation added in the same edit.
+    const filler = 'void 0; '.repeat(60);
+    const before =
+      `<html><body><script>function foo() { var unusedX = 1; ${filler}` +
+      'window.__a = 1; return 2; } window.__f = foo;</script></body></html>';
+    const mutated =
+      `<html><body><script>function foo() { var unusedX = 1; ${filler}` +
+      'window.__a = 999; var unusedY = 3; return 2; } window.__f = foo;</script></body></html>';
+    const r = runTool(mutated, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('no-unused-vars grew 1 -> 2');
+  });
+
+  it('FP v2: edit inside the violation statement fails closed', () => {
+    // Same count, same rule, changed statement: a new fingerprint
+    // plus a shrunk one — regeneration in the same commit is the
+    // documented path, never a silent pass.
+    const before =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } window.__f = foo;</script></body></html>';
+    const edited =
+      '<html><body><script>function foo() { var unusedX = 2; return 2; } window.__f = foo;</script></body></html>';
+    const r = runTool(edited, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('new violation fingerprint');
+  });
+
+  it('FP v2 mutation: an identical duplicate violation still fails', () => {
+    // Multiset: a second copy with the exact same anchor+window
+    // grows that fingerprint's count; it is not absorbed.
+    const before =
+      '<html><body><script>void missingName;</script></body></html>';
+    const mutated =
+      '<html><body><script>void missingName; void missingName;</script></body></html>';
+    const r = runTool(mutated, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('no-undef grew 1 -> 2');
+  });
+
   it('ADV4 P2-6: a fingerprints-only rule in the baseline is not ignored', () => {
     // Seed a baseline whose fingerprints carry a rule with no
     // counts entry: the tool must fail (inconsistent baseline /
@@ -434,6 +548,7 @@ describe('inline-JS lint tool', () => {
       fs.writeFileSync(
         baseline,
         JSON.stringify({
+          fingerprintVersion: 2,
           blocks: 1,
           counts: {},
           fingerprints: { 'no-debugger': { abcdef0123456789: 1 } },
@@ -466,10 +581,14 @@ describe('inline-JS lint tool', () => {
         'utf-8',
       ),
     ) as {
+      fingerprintVersion: number;
       blocks: number;
       counts: Record<string, number>;
       fingerprints: Record<string, Record<string, number>>;
     };
+    // v2 fingerprints (anchor+window) only: a v1 baseline must
+    // never be committed against the v2 tool.
+    expect(baseline.fingerprintVersion).toBe(2);
     const ceilings: Record<string, number> = {
       'no-dupe-keys': 234,
       'no-empty': 1923,
