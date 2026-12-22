@@ -1293,9 +1293,7 @@ ${entry.text}`,
       entry.deferrals = (entry.deferrals ?? 0) + 1;
       if (entry.deferrals > 288) {
         recordOpsOutcome('mail', false);
-        this.log.warn(
-          'mail notice outbox entry deferred >24h — dropped',
-        );
+        this.log.warn('mail notice outbox entry deferred >24h — dropped');
         return;
       }
       entry.nextAt = nowMs + 5 * 60_000;
@@ -1370,8 +1368,7 @@ ${entry.text}`,
       clearTimeout(this.noticeTimer);
       this.noticeTimer = null;
     }
-    if (!this.noticeOutbox.length && !this.noticeFlushInFlight)
-      return true;
+    if (!this.noticeOutbox.length && !this.noticeFlushInFlight) return true;
     let settled = false;
     await Promise.race([
       this.flushNoticeOutbox(Date.now(), true).then(() => {
@@ -1387,9 +1384,9 @@ ${entry.text}`,
   }
   async onModuleDestroy(): Promise<void> {
     this.shuttingDown = true;
-    await this.drainNoticeOutbox(Math.min(5000, remainingDrainBudgetMs())).catch(
-      () => undefined,
-    );
+    await this.drainNoticeOutbox(
+      Math.min(5000, remainingDrainBudgetMs()),
+    ).catch(() => undefined);
   }
 
   /** Reserve one quota slot or throw the cap 503. Shared by

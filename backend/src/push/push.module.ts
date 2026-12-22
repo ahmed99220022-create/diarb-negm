@@ -533,7 +533,10 @@ export class RealtimeService {
   // reconnect with Last-Event-ID recovers missed signals on this
   // replica; cross-replica still needs Redis bus (documented).
   private replaySeq = new Map<string, number>();
-  private replayRing = new Map<string, { seq: number; event: RealtimeEvent }[]>();
+  private replayRing = new Map<
+    string,
+    { seq: number; event: RealtimeEvent }[]
+  >();
   // Depths realtime P2-6: bus publish failures are counted/logged
   // (throttled), never silently swallowed.
   private busPublishFailures = 0;
@@ -1089,7 +1092,11 @@ export class RealtimeService {
           .slice(0, 64) || null
       : null;
     event = { ...event, kind: cleanKind, tag: cleanTag };
-    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
+    if (
+      event.kind === REALTIME_REVOKE_KIND ||
+      event.kind === REALTIME_REVOKE_SESSION_KIND
+    )
+      return this.deliverLocal(userId, event);
     const seq = this.recordReplay(userId, event);
     const n = this.deliverLocal(userId, event, seq);
     // Publish even with zero local streams: the user's tab may be
@@ -1276,9 +1283,8 @@ export class RealtimeService {
     // Depths P2-3: replacing own oldest tab is net-zero globally,
     // but if the new stream's class differs from the evicted one,
     // the new class quota still applies.
-    const oldest: StreamEntry | undefined = set
-      ?.values()
-      .next().value as StreamEntry | undefined;
+    const oldest: StreamEntry | undefined = set?.values().next().value as
+      StreamEntry | undefined;
     const oldestClass = replacingOwn ? oldest?.admissionClass : undefined;
     if (
       this.draining ||
@@ -1405,14 +1411,14 @@ export class RealtimeService {
           type: 'dn',
           data: { kind: 'resync', tag: null, at: Date.now() },
           id: String(curSeq),
-        } as MessageEvent);
+        });
       }
       for (const item of missed)
         this.enqueue(entry, `replay|${item.seq}`, {
           type: 'dn',
           data: item.event,
           id: String(item.seq),
-        } as MessageEvent);
+        });
     }
     const flushT = setTimeout(() => {
       entry.holdFlush = false;

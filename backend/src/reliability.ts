@@ -611,7 +611,7 @@ export async function bumpFencingToken(
     // while holding the advisory lock, heartbeat not yet started.
     const fr = await withLockQueryTimeout(
       query(
-      `INSERT INTO scheduler_fencing_tokens (name, token, "updatedAt")
+        `INSERT INTO scheduler_fencing_tokens (name, token, "updatedAt")
        VALUES ($1, 1, now())
        ON CONFLICT (name) DO UPDATE
          SET token = scheduler_fencing_tokens.token + 1, "updatedAt" = now()

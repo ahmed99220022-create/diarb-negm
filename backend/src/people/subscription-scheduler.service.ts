@@ -406,10 +406,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         Number.isFinite(rawCap) && rawCap >= 1
           ? Math.min(4, Math.floor(rawCap))
           : 2;
-      while (
-        this.lockSlotsInUse < capNow &&
-        this.lockSlotWaiters.length > 0
-      ) {
+      while (this.lockSlotsInUse < capNow && this.lockSlotWaiters.length > 0) {
         const next = this.lockSlotWaiters.shift()!;
         clearTimeout(next.timer);
         this.lockSlotsInUse++;
