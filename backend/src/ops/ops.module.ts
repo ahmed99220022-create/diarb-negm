@@ -8185,13 +8185,13 @@ export class OpsService {
            (SELECT COALESCE(SUM("paidAmount"),0) FROM ad_campaigns
              WHERE status='pending') AS revenue_pending,
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id::text = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"::text
              WHERE a.status IN ('approved','stopped')) AS revenue_paid,
            (SELECT COUNT(*) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id::text = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"::text
              WHERE a.status IN ('approved','stopped')) AS ledger_rows,
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id::text = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"::text
              WHERE a.status='approved'
                AND (a."endsAt" IS NULL OR a."endsAt" >= CURRENT_DATE)
                AND (a."startsAt" IS NULL OR a."startsAt" <= CURRENT_DATE)) AS approved_revenue`,
@@ -8898,7 +8898,7 @@ export class OpsService {
     const pg = parsePagination(opts, 500, 500);
     const qb = this.employees
       .createQueryBuilder('e')
-      .leftJoin('users', 'u', 'u.id::text = e."userId"');
+      .leftJoin('users', 'u', 'u.id::text = e."userId"::text');
     if (opts.q?.trim()) {
       const like = `%${escapeLikePattern(opts.q.trim().slice(0, 200))}%`; // R4-D463 search ceiling
       qb.andWhere(

@@ -17205,7 +17205,7 @@ export class CommerceService {
            FROM wallet_ledger
           WHERE "userId" = $1 AND "refundRequestId" IS NOT NULL
           GROUP BY "refundRequestId" HAVING SUM(amount) > 0) t
-       JOIN refund_requests r ON r.id::text = t."refundRequestId"
+       JOIN refund_requests r ON r.id::text = t."refundRequestId"::text
        WHERE r.status = 'approved' AND r."cashHold" = false
        GROUP BY r."vendorId"`,
       [user.id],
@@ -21017,8 +21017,8 @@ export class CommerceService {
     // the owner/team branch above still sees its own rows.
     const qb = this.resources
       .createQueryBuilder('r')
-      .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
-      .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
+      .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"::text')
+      .leftJoin(Category, 'c', 'c.id::text = v."categoryId"::text')
       // Property name, not r."createdAt": joins + take/skip make
       // TypeORM emit a distinctAlias subquery and the quoted form
       // 500s (column distinctAlias.r_"createdAt" does not exist).
@@ -29083,8 +29083,8 @@ export class CommerceService {
           WHERE w.id IN (
             SELECT w2.id FROM booking_waitlist w2
              WHERE w2.status = 'waiting'
-               AND (NOT EXISTS (SELECT 1 FROM users u WHERE u.id::text = w2."userId")
-                 OR NOT EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = w2."vendorId"))
+               AND (NOT EXISTS (SELECT 1 FROM users u WHERE u.id::text = w2."userId"::text)
+                 OR NOT EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = w2."vendorId"::text))
              LIMIT 500)
           RETURNING w.id`,
       );

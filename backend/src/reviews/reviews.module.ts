@@ -349,7 +349,7 @@ export class ReviewsService {
       // NOTE: bookings.resourceId is varchar while resources.id is uuid —
       // the join must compare as text or Postgres fails with
       // "operator does not exist: uuid = character varying".
-      .leftJoin(BookableResource, 'r', 'r.id::text = b.resourceId')
+      .leftJoin(BookableResource, 'r', 'r.id::text = b."resourceId"::text')
       .where('b.userId = :userId', { userId })
       .andWhere('b.paymentStatus = :paid', { paid: 'paid' })
       // Reviews-extra P2-1: a paid+confirmed FUTURE booking has not

@@ -5807,11 +5807,11 @@ export class AdminService {
         if (kind === 'booking') sql += ' AND FALSE';
         else {
           params.push(f.courierIds);
-          const orderIdExpr = kind === 'order' ? 'o.id::text' : 'rr."orderId"';
+          const orderIdExpr = kind === 'order' ? 'o.id::text' : 'rr."orderId"::text';
           // adv-extra P1-2: a cancelled delivery never attributes —
           // reassignment (cancelled A, delivered B) is B's order,
           // matching finance courierByOrderId.
-          sql += ` AND EXISTS (SELECT 1 FROM deliveries d8 WHERE d8.status <> 'cancelled' AND d8."courierId"::text = ANY($${params.length}::text[]) AND (d8."orderId" = ${orderIdExpr} OR d8."groupOrderIds" @> jsonb_build_array(${orderIdExpr})))`;
+          sql += ` AND EXISTS (SELECT 1 FROM deliveries d8 WHERE d8.status <> 'cancelled' AND d8."courierId"::text = ANY($${params.length}::text[]) AND (d8."orderId"::text = ${orderIdExpr} OR d8."groupOrderIds" @> jsonb_build_array(${orderIdExpr})))`;
         }
       }
       if (f.timeFrom) {
@@ -5867,9 +5867,9 @@ export class AdminService {
       this.ds.query<{ cat: string | null; rtype: string | null; n: number }[]>(
         `SELECT COALESCE(r."categoryId", v."categoryId", pv."categoryId") AS cat, r."type" AS rtype, COUNT(*)::int AS n
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
+         LEFT JOIN products p ON p.id::text = b."productId"::text
          LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
          WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
@@ -5881,7 +5881,7 @@ export class AdminService {
       this.ds.query<{ orders_total: number; orders_cancelled: number }[]>(
         `SELECT COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders_total,
                 COUNT(*) FILTER (WHERE o.status = 'cancelled')::int AS orders_cancelled
-         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
            AND ($7::text IS NULL OR o."vendorId" = $7::text)
            ${rangeTail(orderDay, 'o."vendorId"')}${nHeadOrd}`,
@@ -5968,10 +5968,10 @@ export class AdminService {
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
                 COALESCE(SUM(${ORDER_COMMISSION_SQL}) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds
-         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
-         LEFT JOIN categories oc ON oc.id::text = v."categoryId"
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
+         LEFT JOIN categories oc ON oc.id::text = v."categoryId"::text
          ${orderTermsJoinSql}
-         ${refundJoinSql('"orderId" = o.id::text')}
+         ${refundJoinSql('"orderId"::text = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdVend}
          GROUP BY o."vendorId", cat`,
@@ -6007,12 +6007,12 @@ export class AdminService {
                 COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
+         LEFT JOIN products p ON p.id::text = b."productId"::text
          LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
          ${bookingTermsJoinSql}
-         ${refundJoinSql('"bookingId" = b.id::text')}
+         ${refundJoinSql('"bookingId"::text = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, r."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookVend}
@@ -6028,8 +6028,8 @@ export class AdminService {
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled' AND v."categoryId" = $7::text)::int AS rx
-         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
-         ${refundJoinSql('"orderId" = o.id::text')}
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
+         ${refundJoinSql('"orderId"::text = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdDay}
          GROUP BY d ORDER BY d`,
@@ -6045,11 +6045,11 @@ export class AdminService {
                 COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
+         LEFT JOIN products p ON p.id::text = b."productId"::text
          LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
-         ${refundJoinSql('"bookingId" = b.id::text')}
+         ${refundJoinSql('"bookingId"::text = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookDay}
@@ -6061,7 +6061,7 @@ export class AdminService {
                 SUM(GREATEST(0, COALESCE(ls.s, 0)))::float AS remaining
          FROM refund_requests rr
          LEFT JOIN (SELECT "refundRequestId", SUM(amount) AS s FROM wallet_ledger WHERE "refundRequestId" IS NOT NULL GROUP BY "refundRequestId") ls
-           ON ls."refundRequestId" = rr.id::text
+           ON ls."refundRequestId"::text = rr.id::text
          WHERE rr.status IN ('approved', 'cash_pending_admin', 'disputed')${nRefOwed}
          GROUP BY rr."vendorId", d`,
         pRefOwed,
@@ -6098,19 +6098,19 @@ export class AdminService {
         // vendorAccount sales/returns). Booking count n counts the
         // booking once, on its first part.
         `SELECT d, kind, SUM(n)::int AS n, SUM(revenue)::float AS revenue FROM (
-           SELECT ((COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
-           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           SELECT ((COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
            WHERE (o."paymentStatus" = 'paid' OR (o."paymentStatus" = 'pending_cod' AND o.status = 'delivered'))
              AND COALESCE(o."paymentModeSnapshot", '') NOT IN ('split_cash', 'split_online')
              AND o.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
-             AND ($1::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
-             AND ($2::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND ($1::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrd}
            GROUP BY d
            UNION ALL
-           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(GREATEST(0, (o."amountDueNow" - COALESCE(o."walletCreditApplied", 0)) - LEAST(o."amountDueNow" - COALESCE(o."walletCreditApplied", 0), COALESCE((SELECT SUM(rr.amount) FROM refund_requests rr WHERE rr."orderId" = o.id::text AND rr.status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed')), 0)))), 0)::float AS revenue
-           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(GREATEST(0, (o."amountDueNow" - COALESCE(o."walletCreditApplied", 0)) - LEAST(o."amountDueNow" - COALESCE(o."walletCreditApplied", 0), COALESCE((SELECT SUM(rr.amount) FROM refund_requests rr WHERE rr."orderId"::text = o.id::text AND rr.status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed')), 0)))), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
            WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
              AND o."paymentStatus" IN ('paid', 'partially_paid')
              AND COALESCE(o."amountDueNow", 0) > 0
@@ -6121,24 +6121,24 @@ export class AdminService {
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrdDep}
            GROUP BY d
            UNION ALL
-           SELECT ((COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, 0::int AS n, COALESCE(SUM(GREATEST(COALESCE(o."balanceDue", 0), COALESCE((SELECT MAX(rr."originalTotal") FROM refund_requests rr WHERE rr."orderId" = o.id::text AND rr."createdAt" >= COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt")), 0) - o."amountDueNow", 0)), 0)::float AS revenue
-           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           SELECT ((COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, 0::int AS n, COALESCE(SUM(GREATEST(COALESCE(o."balanceDue", 0), COALESCE((SELECT MAX(rr."originalTotal") FROM refund_requests rr WHERE rr."orderId"::text = o.id::text AND rr."createdAt" >= COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt")), 0) - o."amountDueNow", 0)), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
            WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
              AND o."paymentStatus" IN ('paid', 'partially_paid')
              AND ((o."paymentModeSnapshot" = 'split_cash' AND o.status = 'delivered') OR o."balancePaidAt" IS NOT NULL)
              AND o.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
-             AND ($1::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
-             AND ($2::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND ($1::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrdBal}
            GROUP BY d
            UNION ALL
            SELECT ((COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, COUNT(*)::int AS n,
                   COALESCE(SUM(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidOnlineAmount" WHEN COALESCE(b."paidAmount", 0) > 0 THEN b."paidAmount" ELSE b."totalPrice" END), 0)::float AS revenue
            FROM bookings b
-           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-           LEFT JOIN products p ON p.id::text = b."productId"
+           LEFT JOIN products p ON p.id::text = b."productId"::text
            LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
@@ -6150,9 +6150,9 @@ export class AdminService {
            SELECT ((COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, 0::int AS n,
                   COALESCE(SUM(b."paidAmount" - b."paidOnlineAmount"), 0)::float AS revenue
            FROM bookings b
-           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-           LEFT JOIN products p ON p.id::text = b."productId"
+           LEFT JOIN products p ON p.id::text = b."productId"::text
            LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND COALESCE(b."paidOnlineAmount", 0) > 0 AND COALESCE(b."paidAmount", 0) > COALESCE(b."paidOnlineAmount", 0)
@@ -7102,7 +7102,7 @@ export class AdminService {
             this.ds
               .query<{ n: number }[]>(
                 `SELECT COUNT(*)::int AS n FROM bookings b
-                 LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+                 LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
                  WHERE b.status <> 'cancelled'
                    AND COALESCE(b."vendorId", r."vendorId") = ANY($1::text[])`,
                 [scope],
