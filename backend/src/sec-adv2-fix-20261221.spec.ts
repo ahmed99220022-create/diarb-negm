@@ -562,7 +562,12 @@ describe('P2 Kashier signatureKeys are not sender-chosen', () => {
     provider: 'kashier',
     apiKey: 'kashier-secret',
   });
-  type VerifyFn = (s: unknown, b: unknown, r: undefined, h: string) => boolean;
+  type VerifyFn = (
+    s: unknown,
+    b: unknown,
+    r: undefined,
+    h: string,
+  ) => { provider: string } | null;
   const verify: VerifyFn = (
     svc as unknown as { verifySignature: VerifyFn }
   ).verifySignature.bind(svc) as VerifyFn;
@@ -591,7 +596,7 @@ describe('P2 Kashier signatureKeys are not sender-chosen', () => {
         undefined,
         sign(data, all),
       ),
-    ).toBe(true);
+    ).toEqual({ provider: 'kashier' });
     const subset = ['merchantOrderId', 'transactionId'];
     expect(
       verify(
@@ -600,7 +605,7 @@ describe('P2 Kashier signatureKeys are not sender-chosen', () => {
         undefined,
         sign(data, subset),
       ),
-    ).toBe(false);
+    ).toBeNull();
   });
 });
 
