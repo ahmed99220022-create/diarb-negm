@@ -7927,8 +7927,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
+    const confirmedFingerprint: string = options.fingerprint;
     const selectionFingerprint = this.importSelectionFingerprint(
-      options.fingerprint,
+      confirmedFingerprint,
       options.onlyRows,
       options.duplicateStrategy,
     );
@@ -8050,7 +8051,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         !(await this.consumeImportPreviewRecord(
           vendorId,
           ownerId,
-          options.fingerprint,
+          confirmedFingerprint,
           manager,
         ))
       ) {
