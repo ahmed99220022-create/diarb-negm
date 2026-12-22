@@ -31,10 +31,7 @@ import type {
   User,
   Vendor,
 } from './entities';
-import {
-  FixedWindowLimiter,
-  rateLimitMapAdmits,
-} from './rate-limit-window';
+import { FixedWindowLimiter, rateLimitMapAdmits } from './rate-limit-window';
 import {
   InProcessSharedLimiter,
   RedisSharedLimiter,
@@ -95,9 +92,8 @@ function makeReviewsSvc() {
       ]),
     },
     users: {
-      findOne: jest.fn(
-        (arg: { where: { id: string } }) =>
-          Promise.resolve(usersById[arg.where.id] ?? null),
+      findOne: jest.fn((arg: { where: { id: string } }) =>
+        Promise.resolve(usersById[arg.where.id] ?? null),
       ),
       findBy: jest.fn().mockResolvedValue([usersById[CUSTOMER]]),
     },
@@ -154,9 +150,9 @@ describe('note 3: listOrderReviews is party-only', () => {
 
   it('a stranger and a second admin are off-party: same 404', async () => {
     const svc = makeReviewsSvc();
-    await expect(
-      svc.listOrderReviews(ORDER_ID, 'stranger-1'),
-    ).rejects.toThrow('الطلب غير موجود');
+    await expect(svc.listOrderReviews(ORDER_ID, 'stranger-1')).rejects.toThrow(
+      'الطلب غير موجود',
+    );
     await expect(svc.listOrderReviews(ORDER_ID, 'admin-2')).rejects.toThrow(
       'الطلب غير موجود',
     );
