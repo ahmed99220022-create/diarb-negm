@@ -106,3 +106,52 @@ evidence push exit=0 at 2026-12-22T01:32:58Z
 --- STEP app-boot start 2026-12-22T01:32:58Z ---
 health: {"status":"ok","commit":"unknown","scheduler":"disabled"}
 app healthy=1 pid=1205 at 2026-12-22T01:33:13Z
+evidence push exit=0 at 2026-12-22T01:33:15Z
+--- STEP bk8-proof start 2026-12-22T01:33:15Z ---
+PASS setup logins
+PASS setup seed fixtures — وجبة فراخ مشوية
+PASS setup second vendor for group orders — مطعم دار الضيافة 01000000001
+PASS setup customer+courier
+PASS P1-1 picked_up: full refund 409, job/order intact — pickup=200 full=409 job=picked_up order=confirmed msg={"message":"المندوب استلم الطلب خلاص — الاسترداد الكلي اللي بيلغي الطلب ممنوع بعد استلام المندوب، سلّم الطلب أو رجّع الب
+PASS P1-1 picked_up: partial refund passes, no detach — partial=201 job=picked_up order=confirmed refundAmount=1
+PASS P1-1 on_way: full refund 409 — on_way=200 full=409 job=on_way
+PASS P1-1 courier delivered stage, order not yet delivered: full refund 409, partial passes — delivered=200 full=409 job=on_way order=confirmed
+PASS P1-1 job delivered: partial refund passes — partial=201
+PASS P1-1 order delivered: full remaining refund passes, order stays delivered (not cancelled) — confirmCode=201 order=delivered full=201 after=delivered
+PASS P1-1 setup: two group orders ride one job — job=true members=["3dce98a0-53ba-4e00-a0d7-e37d2c6f6d52","272b48f2-dfc1-45c5-9135-61ad6f9fabdb"]
+PASS P1-1 before pickup: full refund cancels + detaches member, job survives for sibling — refund=201 orderA=cancelled job=accepted members=["272b48f2-dfc1-45c5-9135-61ad6f9fabdb"]
+PASS P1-1 sibling pickup still works after detach — pickup=200
+PASS P1-1 solo before pickup: full refund cancels order+job — refund=201 order=cancelled job=cancelled
+PASS P1-1 courier freed: accepts a new job — accept=201
+PASS P1-1 race refund vs pickup #1 — refund=201 pickup=400 order=cancelled job=cancelled
+PASS P1-1 race refund vs pickup #2 — refund=201 pickup=400 order=cancelled job=cancelled
+PASS P1-1 race refund vs pickup #3 — refund=201 pickup=400 order=cancelled job=cancelled
+PASS P1-1 race refund vs pickup #4 — refund=201 pickup=400 order=cancelled job=cancelled
+PASS P1-1 race refund vs pickup #5 — refund=201 pickup=400 order=cancelled job=cancelled
+PASS P1-1 race refund vs pickup #6 — refund=201 pickup=400 order=cancelled job=cancelled
+INFO P1-1 race winners refund=6 pickup=0
+PASS P1-4 cancelled order: deleteDelivery recreates no job — cancel=201 delete=200 recreated=null rows=0
+PASS P1-4 race deleteDelivery-recreate vs cancel #1: no live job for cancelled order — delete=200 recreated=b0f13cf8-6661-41eb-a378-3ec3f6d8e96f cancel=201 order=cancelled liveJobs=0
+PASS P1-4 race deleteDelivery-recreate vs cancel #2: no live job for cancelled order — delete=200 recreated=da8f0b25-1e76-4c9e-85a4-4bffe48f2f3b cancel=201 order=cancelled liveJobs=0
+PASS P1-4 race deleteDelivery-recreate vs cancel #3: no live job for cancelled order — delete=200 recreated=2812e33e-ec8a-4b1f-ba1d-2876b1216760 cancel=201 order=cancelled liveJobs=0
+PASS P1-4 race deleteDelivery-recreate vs cancel #4: no live job for cancelled order — delete=200 recreated=05692ef3-d130-4d98-878e-e6d9aa5f9cc7 cancel=201 order=cancelled liveJobs=0
+PASS P1-4 race deleteDelivery-recreate vs cancel #5: no live job for cancelled order — delete=200 recreated=5657dcb1-e359-4f5f-8210-7f7e7a6c2614 cancel=201 order=cancelled liveJobs=0
+PASS P1-4 race group-join confirm vs cancel #1: cancelled order rides no live job — confirm=200 cancel=201 orderB=cancelled liveJobsB=0 group=["cd9390d3-93c1-4891-b7b5-67b7228e8290"]
+PASS P1-4 race group-join confirm vs cancel #2: cancelled order rides no live job — confirm=200 cancel=201 orderB=cancelled liveJobsB=0 group=["4e04edc2-7af2-45fe-be1c-a10849c3fbe4"]
+PASS P1-4 race group-join confirm vs cancel #3: cancelled order rides no live job — confirm=409 cancel=201 orderB=cancelled liveJobsB=0 group=["9078e1ff-3c02-4532-9597-5b8ec7d8ea91"]
+PASS P1-4 race group-join confirm vs cancel #4: cancelled order rides no live job — confirm=200 cancel=201 orderB=cancelled liveJobsB=0 group=["9563cc4f-f286-4e1e-af0c-bc59cdbdb671"]
+PASS P1-4 race group-join confirm vs cancel #5: cancelled order rides no live job — confirm=200 cancel=201 orderB=cancelled liveJobsB=0 group=["075ddbb0-efd8-43ee-b821-5bf4081f1c16"]
+PASS P1-3 create two sized lines 2+2 of stock 5 — create=201 stock=1
+PASS P1-3 edit 3+3 (net +2 > stock 1) refused, stock/order unchanged — edit=400 stock=1 msg={"message":"المخزون مش كافي من «صنف مقاسات إثبات 03212741» — قلّل الكمية أو اختر منتج تاني","error":"Bad Request","statu
+PASS P1-3 edit 3+2 (net +1 = stock 1) passes, stock 0 — edit=201 stock=0
+PASS P1-3/P2-3 size swap 2+3 at stock 0 (net 0) passes — edit=201 stock=0
+PASS P1-3 drop كبير line, صغير 5 (net 0) passes, stock 0 — edit=201 stock=0
+PASS P1-3 edit 5+1 (net +1 > stock 0) refused — edit=400 stock=0
+PASS P1-3 cancel restores stock 5 — stock=5
+PASS P1-2 freed seat goes to emergency before general (no double offer) — cancel=201 offer={"date":"2027-01-21","expiresAt":"2026-12-22T03:33:34.061Z","startTime":"10:00","resourceId":"16a923ab-1c64-403b-999f-37813ae46d1f","resourceNameAr":"د. أحمد — أطفال"} general=waiting/null
+PASS P1-2 concurrent two freed seats #1: emergency one seat, general the other, no clash — cancels=201/201 offer=10:00 generalNotified=12:00
+PASS P1-2 concurrent two freed seats #2: emergency one seat, general the other, no clash — cancels=201/201 offer=10:00 generalNotified=12:00
+PASS P1-2 concurrent two freed seats #3: emergency one seat, general the other, no clash — cancels=201/201 offer=12:00 generalNotified=10:00
+
+SUMMARY checks=43 pass=43 fail=0 http=248
+--- STEP bk8-proof exit=0 duration_s=21 ---
