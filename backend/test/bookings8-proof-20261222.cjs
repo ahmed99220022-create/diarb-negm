@@ -28,6 +28,7 @@ const db = new Client({
   host: process.env.PG_HOST || '127.0.0.1',
   port: Number(process.env.PG_PORT || 5538),
   user: process.env.PG_USER || 'diarbnegm',
+  password: process.env.PG_PASSWORD || undefined,
   database: process.env.PG_DB || 'bk8proof',
 });
 async function q(sql, params) { return (await db.query(sql, params)).rows; }
