@@ -125,7 +125,7 @@ async function seedLogin(phone: string): Promise<string> {
 let phoneSeq = 0;
 async function freshUser() {
   const phone =
-    `013${String(Date.now()).slice(-6)}${String(phoneSeq++).padStart(2, '0')}`.slice(
+    `011${String(Date.now()).slice(-6)}${String(phoneSeq++).padStart(2, '0')}`.slice(
       0,
       11,
     );
