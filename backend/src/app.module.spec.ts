@@ -28,7 +28,6 @@ describe('healthBuildInfo (R56-F2b)', () => {
       status: 'ok',
       commit: 'unknown',
       scheduler: 'enabled',
-      boot: 'unknown',
     });
   });
 
@@ -46,7 +45,6 @@ describe('healthBuildInfo (R56-F2b)', () => {
       status: 'ok',
       commit: 'abcdef123456',
       scheduler: 'enabled',
-      boot: 'unknown',
     });
   });
 });

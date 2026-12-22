@@ -7927,14 +7927,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
-    // Notify7 P2-5: confirm requires the server-side preview
-    // record for THIS vendor+fingerprint (not just a computable
-    // hash echoed by the client).
-    if (!(await this.hasImportPreviewRecord(vendorId, options.fingerprint))) {
-      throw new BadRequestException(
-        'اعمل معاينة للملف الأول وراجع الصفوف، وبعدين أكّد الاستيراد من شاشة المعاينة.',
-      );
-    }
     const selectionFingerprint = this.importSelectionFingerprint(
       options.fingerprint,
       options.onlyRows,
@@ -7966,7 +7958,31 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
       }
       assertSelectionMatch(prior);
+      // Stage5 security P2-2: replay is bound to the actor who
+      // confirmed; another team member holding the key gets no
+      // result and no second import.
+      if (prior.actorId && prior.actorId !== ownerId) {
+        throw new BadRequestException(
+          'مفتاح منع التكرار ده اتستخدم قبل كده من مستخدم تاني — اعمل معاينة جديدة وابدأ تأكيدًا جديدًا.',
+        );
+      }
       return { ...prior.result, idempotentReplay: true };
+    }
+    // Notify7 P2-5 + stage5 security P2-2: confirm requires the
+    // server-side preview record for THIS vendor+ACTOR+fingerprint
+    // (not just a computable hash echoed by the client, and not a
+    // teammate's preview). The record is consumed inside the
+    // import transaction below, so one preview confirms once.
+    if (
+      !(await this.hasImportPreviewRecord(
+        vendorId,
+        ownerId,
+        options.fingerprint,
+      ))
+    ) {
+      throw new BadRequestException(
+        'اعمل معاينة للملف الأول وراجع الصفوف، وبعدين أكّد الاستيراد من شاشة المعاينة.',
+      );
     }
     // ADV7 P2-5: a file whose rows are ALL invalid (no onlyRows)
     // is an error, not a stored createdCount:0 success. (skip_existing
@@ -8019,7 +8035,28 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
             'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
           );
         assertSelectionMatch(priorInTx);
+        if (priorInTx.actorId && priorInTx.actorId !== ownerId)
+          throw new BadRequestException(
+            'مفتاح منع التكرار ده اتستخدم قبل كده من مستخدم تاني — اعمل معاينة جديدة وابدأ تأكيدًا جديدًا.',
+          );
         return { replay: priorInTx.result };
+      }
+      // Stage5 security P2-2: consume the preview atomically in
+      // this transaction (under the per-vendor advisory lock).
+      // A parallel confirm with a fresh idempotency key serialises
+      // here and finds the preview already consumed; a rollback
+      // restores it, so a failed import can be retried honestly.
+      if (
+        !(await this.consumeImportPreviewRecord(
+          vendorId,
+          ownerId,
+          options.fingerprint,
+          manager,
+        ))
+      ) {
+        throw new BadRequestException(
+          'المعاينة دي اتأكدت قبل كده أو انتهت — اعمل معاينة جديدة وراجع الصفوف قبل التأكيد.',
+        );
       }
       if (options?.duplicateStrategy === 'skip_existing' && valid.length) {
         const existing = await this.existingProductNames(
@@ -8135,7 +8172,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     };
     if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
       return;
-    const key = `product-import-preview:${vendorId}:${fingerprint}`;
+    const key = `product-import-preview:${vendorId}:${actorId}:${fingerprint}`;
     const value = {
       kind: 'product-import-preview',
       vendorId,
@@ -8154,6 +8191,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
   private async hasImportPreviewRecord(
     vendorId: string,
+    actorId: string,
     fingerprint: string,
   ): Promise<boolean> {
     const repo = this.ds.getRepository(AppConfig) as unknown as {
@@ -8163,17 +8201,73 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // one; the fingerprint+idem gates above still apply there.
     if (typeof repo?.findOne !== 'function') return true;
     const row = await repo.findOne({
-      where: { key: `product-import-preview:${vendorId}:${fingerprint}` },
+      where: {
+        key: `product-import-preview:${vendorId}:${actorId}:${fingerprint}`,
+      },
     });
     const v = row?.value as
-      { kind?: string; vendorId?: string; expiresAt?: string } | undefined;
+      | {
+          kind?: string;
+          vendorId?: string;
+          actorId?: string;
+          consumedAt?: string;
+          expiresAt?: string;
+        }
+      | undefined;
     return (
       !!v &&
       v.kind === 'product-import-preview' &&
       v.vendorId === vendorId &&
+      v.actorId === actorId &&
+      !v.consumedAt &&
       !!v.expiresAt &&
       new Date(v.expiresAt).getTime() > Date.now()
     );
+  }
+  /** Stage5 security P2-2: mark the actor's preview consumed
+   *  inside the import transaction. Returns false when missing /
+   *  expired / already consumed / another actor's. Unit doubles
+   *  without an app_config repo keep the fingerprint+idem gates. */
+  private async consumeImportPreviewRecord(
+    vendorId: string,
+    actorId: string,
+    fingerprint: string,
+    manager: { getRepository: (e: never) => unknown },
+  ): Promise<boolean> {
+    const repo = manager.getRepository(AppConfig as never) as {
+      findOne?: (o: unknown) => Promise<Record<string, unknown> | null>;
+      save?: (x: unknown) => Promise<unknown>;
+    };
+    if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
+      return true;
+    const key = `product-import-preview:${vendorId}:${actorId}:${fingerprint}`;
+    const row = await repo.findOne({ where: { key } });
+    const v = row?.value as
+      | {
+          kind?: string;
+          vendorId?: string;
+          actorId?: string;
+          consumedAt?: string;
+          expiresAt?: string;
+        }
+      | undefined;
+    if (
+      !row ||
+      !v ||
+      v.kind !== 'product-import-preview' ||
+      v.vendorId !== vendorId ||
+      v.actorId !== actorId ||
+      v.consumedAt ||
+      !v.expiresAt ||
+      new Date(v.expiresAt).getTime() <= Date.now()
+    )
+      return false;
+    await repo.save({
+      ...row,
+      key,
+      value: { ...v, consumedAt: new Date().toISOString() },
+    });
+    return true;
   }
 
   /** Import batch/idempotency records live in app_config (existing
@@ -8186,6 +8280,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{
     fingerprint: string;
     selectionFingerprint?: string;
+    actorId?: string;
     vendorId: string;
     productIds: string[];
     createdAt: string;

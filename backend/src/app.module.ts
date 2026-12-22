@@ -49,7 +49,6 @@ import { BackupModule } from './backup/backup.module';
 import { OwnerOptionsModule } from './owner-options.module';
 import { ActionRegistryModule } from './action-registry/action-registry.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
-import { getBootLeaderState } from './reliability';
 import {
   collectGauges,
   metricsAccessAllowed,
@@ -141,8 +140,10 @@ export class HealthController {
       status: scheduler === 'invalid' ? 'degraded' : 'ok',
       commit: healthBuildInfo().commit,
       scheduler,
-      // P2-6: leader vs non-leader boot state is probe-visible.
-      boot: getBootLeaderState(),
+      // Stage5 security P2-1: boot leader/non-leader state is NOT
+      // public — it told an unauthenticated caller which replica
+      // ran boot heals / whether the gate is off. Scheduler state
+      // stays (uptime keyword alert); leader state stays internal.
     };
   }
   /** Audit-arch: readiness probe. /health is liveness only — it
@@ -229,7 +230,6 @@ export class HealthController {
       db: 'ok',
       commit: healthBuildInfo().commit,
       scheduler: this.health().scheduler,
-      boot: getBootLeaderState(),
     };
   }
   /** Phase6 Team D: Prometheus exposition, OFF by default.

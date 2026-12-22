@@ -88,10 +88,9 @@ export function resetOpsMetricsForTest(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Boot-leader visibility (P2-6): /health and /health/ready report
-// whether this replica ran the boot heals or is serving while
-// another replica does, so the two states are distinguishable by a
-// probe instead of identical green.
+// Boot-leader state (internal only since stage5 security P2-1):
+// recorded for owner-side diagnostics, never exposed on the
+// unauthenticated /health or /health/ready responses.
 // ---------------------------------------------------------------------------
 export type BootLeaderState = 'unknown' | 'leader' | 'non-leader' | 'gate-off';
 let bootLeaderState: BootLeaderState = 'unknown';
@@ -120,17 +119,20 @@ export type ExternalAlertResult = 'disabled' | 'sent' | 'failed' | 'deduped';
 export function externalAlertConfig(
   env: Record<string, string | undefined> = process.env,
 ): { enabled: boolean; url: string | null } {
-  // OPS_* wins; BACKUP_* is the pre-existing owner-configured pair.
+  // Stage5 security P2-5: pairs are STRICT — OPS enablement reads
+  // only the OPS url and BACKUP enablement only the BACKUP url.
+  // The old fallback mixed them (OPS on + BACKUP url sent ops
+  // alerts to the backup destination, and vice versa). OPS pair
+  // wins when its switch is set; an OPS switch with no OPS url is
+  // disabled, never silently rerouted to the BACKUP url.
   const opsEnabled = parseOpsBool(env.OPS_ALERT_WEBHOOK_ENABLED);
   const backupEnabled = parseOpsBool(env.BACKUP_ALERT_WEBHOOK_ENABLED);
-  const enabled =
-    opsEnabled.state === 'value'
-      ? opsEnabled.value
-      : backupEnabled.state === 'value' && backupEnabled.value;
+  const useOps = opsEnabled.state !== 'unset';
+  const enabled = useOps
+    ? opsEnabled.state === 'value' && opsEnabled.value
+    : backupEnabled.state === 'value' && backupEnabled.value;
   const url = (
-    env.OPS_ALERT_WEBHOOK_URL ??
-    env.BACKUP_ALERT_WEBHOOK_URL ??
-    ''
+    (useOps ? env.OPS_ALERT_WEBHOOK_URL : env.BACKUP_ALERT_WEBHOOK_URL) ?? ''
   ).trim();
   if (!enabled || !url) return { enabled: false, url: null };
   try {

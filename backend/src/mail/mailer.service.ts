@@ -159,7 +159,7 @@ export class MailerService {
   // Coverage-mail P2-10: global send ceiling (distinct-address
   // flood burns Gmail quota/reputation; per-mailbox caps in auth
   // do not bound distinct real addresses). Env-tunable.
-  private sendLog: Array<{ at: number; to: string; id?: number }> = [];
+  private sendLog: Array<{ at: number; to: string; id?: number; failed?: boolean }> = [];
   /** Reliability7 P1-5: bounded background outbox for NON-code
    *  notice mail only (activation/reset codes are never queued —
    *  they expire in 10m and the user is waiting; codes get
@@ -599,8 +599,12 @@ export class MailerService {
   /** Notify7 P2-3: durable cross-instance global mail ceiling in
    *  app_config (atomic counters + distinct-address claim), so
    *  replicas do not multiply the cap and restart does not reset
-   *  it. Reservation is RELEASED when the transport fails — a
-   *  Gmail/SMTP outage no longer burns the day's quota. Without a
+   *  it. Stage5 security P2-3: release on transport failure is
+   *  PARTIAL — only the day counter is returned. The hour counter
+   *  and the distinct-address claim stay consumed, so a carrier
+   *  outage cannot be amplified into unbounded retries across
+   *  every transport, and deleting the claim can no longer erase
+   *  an address a concurrent send just delivered to. Without a
    *  DataSource (unit fakes) the in-memory log is the fallback. */
   private async reserveMailQuota(email: string): Promise<() => Promise<void>> {
     const { hourCap, dayCap } = mailGlobalCaps();
@@ -617,22 +621,27 @@ export class MailerService {
       const now = Date.now();
       this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
       const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
+      const dayCount = this.sendLog.filter((x) => !x.failed).length;
       const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
       if (
         lastHour.length >= hourCap ||
-        this.sendLog.length >= dayCap ||
+        dayCount >= dayCap ||
         (distinctDay >= dayCap &&
           !this.sendLog.some((x) => x.to === email.toLowerCase()))
       ) {
         this.log.warn(
-          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
+          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${dayCount}/${dayCap}) — send refused`,
         );
         throw capError();
       }
-      const entry = { at: now, to: email.toLowerCase() };
+      const entry: { at: number; to: string; failed?: boolean } = {
+        at: now,
+        to: email.toLowerCase(),
+      };
       this.sendLog.push(entry);
+      // Partial release: day quota returns, hour+distinct stay.
       return async () => {
-        this.sendLog = this.sendLog.filter((x) => x !== entry);
+        entry.failed = true;
       };
     }
     const q = ds.query.bind(ds);
@@ -686,10 +695,10 @@ export class MailerService {
       )) as unknown[];
       distinctCreated = claimed.length > 0;
       if (distinctCreated && (await bump(distinctKey)) > dayCap) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]);
-        await dec(distinctKey);
+        // Keep claim+distinct+hour (bounded by the hour cap, and
+        // deleting the claim could erase a concurrent success to
+        // the same address); only the day counter returns.
         await dec(dayKey);
-        await dec(hourKey);
         throw capError();
       }
     } catch (e) {
@@ -701,15 +710,10 @@ export class MailerService {
       );
       throw capError();
     }
+    // Partial release on transport failure (see header): day
+    // counter only — hour + distinct claim stay consumed.
     return async () => {
-      await dec(hourKey);
       await dec(dayKey);
-      if (distinctCreated) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
-          () => undefined,
-        );
-        await dec(distinctKey);
-      }
     };
   }
 
@@ -876,7 +880,8 @@ export class MailerService {
         recordOpsOutcome('mail', true);
         return { sent: true, transport };
       }
-      // Release quota reservation: failed sends do not burn cap.
+      // Partial release: failed sends return day quota only;
+      // hour+distinct stay consumed (anti-amplification).
       if (releaseQuota) await releaseQuota();
       recordOpsOutcome('mail', false);
       // Non-code notices retry from the bounded outbox; codes are

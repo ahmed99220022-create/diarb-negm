@@ -693,7 +693,12 @@ export class WhatsappService {
     templateName: string,
     params: string[],
     language: 'ar' | 'en' = 'ar',
-  ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    skipped?: string;
+    error?: string;
+    ambiguous?: boolean;
+  }> {
     const s = await this.readSettings().catch(() => null);
     if (!s?.enabled) return this.skip('disabled');
     if (!this.connected()) return this.skip('not-connected');
@@ -740,7 +745,17 @@ export class WhatsappService {
         this.logger.warn(
           `WhatsApp send failed: meta-http-${res.status} template=${templateName} lang=${language}`,
         );
-        return { ok: false, error: 'meta-http-' + res.status };
+        // Stage5 security P2-4: 5xx/408 are AMBIGUOUS — Meta may
+        // have accepted (and billed) the message before the error
+        // surfaced, so the caller must not release the dedupe
+        // claim/quota for an immediate duplicate resend. Other
+        // 4xx (incl. 429) are definitive non-acceptance.
+        const ambiguous = res.status >= 500 || res.status === 408;
+        return {
+          ok: false,
+          error: 'meta-http-' + res.status,
+          ...(ambiguous ? { ambiguous: true } : {}),
+        };
       }
       this.metrics.sent++;
       await this.recordMetric('sent');
@@ -751,7 +766,9 @@ export class WhatsappService {
       this.logger.warn(
         `WhatsApp send failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
-      return { ok: false, error: 'send-failed' };
+      // Network/timeout after the request left: delivery is
+      // ambiguous (possibly accepted+billed) — never auto-resend.
+      return { ok: false, error: 'send-failed', ambiguous: true };
     }
   }
 
@@ -766,7 +783,12 @@ export class WhatsappService {
     titleAr: string,
     bodyAr: string,
     opts: WhatsappSendOpts = {},
-  ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    skipped?: string;
+    error?: string;
+    ambiguous?: boolean;
+  }> {
     let undoClaim: (() => Promise<void>) | null = null;
     try {
       const s = await this.readSettings();
@@ -799,11 +821,11 @@ export class WhatsappService {
       if (!to) return this.skip('no-phone');
       const caps = whatsappCaps();
       // Dedupe/idempotency/coalesce claims BEFORE counters so a
-      // duplicate never burns quota. Notify7 P2-1: the claim and
-      // every counter taken are RELEASED if a later cap refuses
-      // or Meta fails — a legitimate retry must not be rejected
-      // as duplicate for 10min/24h, and sequential counters must
-      // not burn hour/day quota on a global-day refusal.
+      // duplicate never burns quota. Notify7 P2-1 + stage5 P2-3/4:
+      // cap refusal / no-attempt skip releases everything;
+      // definitive Meta rejection releases claim+day/global but
+      // keeps the user-hour attempt counter; ambiguous failure
+      // (5xx/408/network) releases nothing.
       const hash = (x: string) =>
         createHash('sha256').update(x).digest('hex').slice(0, 32);
       const claimKey = opts.idempotencyKey
@@ -874,7 +896,24 @@ export class WhatsappService {
         [maskPrivateForPush(title), maskPrivateForPush(body)],
         lang,
       );
-      if (!sent.ok) await releaseAll();
+      if (!sent.ok && !sent.ambiguous) {
+        if (sent.skipped) {
+          // No attempt reached Meta: full release, honest retry.
+          await releaseAll();
+        } else {
+          // Definitive Meta rejection: release claim + day/global
+          // counters so a corrected retry is possible, but KEEP
+          // the per-user hour counter — attempts consume hour
+          // quota, so a Meta outage cannot be amplified into
+          // unbounded retries (stage5 security P2-3).
+          await this.releaseClaim(claimKey);
+          for (const k of taken.slice(1)) await this.decrementCounter(k);
+        }
+      }
+      // Ambiguous failure: claim + all counters stay consumed —
+      // the message may already be delivered/billed; a resend
+      // would duplicate a paid message (P2-4). The dedupe window
+      // expiry is the honest retry path.
       return sent;
     } catch (e) {
       if (undoClaim) await undoClaim();
