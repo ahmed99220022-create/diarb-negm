@@ -80,3 +80,30 @@ describe('stage6 audit P2 admin delete-user is not a cancel-after-receipt door',
     expect(carrying).toBeGreaterThan(jobLock);
   });
 });
+
+describe('stage6 delete-races round3 courier-user delete is not a job-stranding door', () => {
+  it('preview fingerprint binds courier job statuses', () => {
+    const preview = seg(admin(), 'private async deleteUserPreviewState(', 12000);
+    expect(preview).toContain('courierDeliveryStatuses');
+    expect(preview).toContain('FROM couriers WHERE "userId" = $1');
+  });
+  it('live assigned courier job blocks the delete under courier->delivery locks, before preview reverify', () => {
+    const s = seg(admin(), 'async deleteUser(', 30000);
+    const courierLock = s.indexOf(
+      'FROM couriers WHERE "userId" = $1 ORDER BY id FOR UPDATE',
+    );
+    const jobLock = s.indexOf('WHERE "courierId" = ANY($1) ORDER BY id FOR UPDATE');
+    const liveGuard = s.indexOf(
+      "['accepted', 'picked_up', 'on_way'].includes(j.status)",
+    );
+    const reverify = s.indexOf(
+      'await this.deleteUserPreviewState(fresh)',
+      liveGuard,
+    );
+    expect(courierLock).toBeGreaterThanOrEqual(0);
+    expect(jobLock).toBeGreaterThan(courierLock);
+    expect(liveGuard).toBeGreaterThan(jobLock);
+    expect(reverify).toBeGreaterThan(liveGuard);
+    expect(s).toContain('هو مندوب وعنده مهمة توصيل شغالة');
+  });
+});
