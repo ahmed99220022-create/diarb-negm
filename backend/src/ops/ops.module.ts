@@ -1304,7 +1304,7 @@ export class OpsService {
     const aliases: Record<string, string> = {
       national_id: 'national_id',
       'بطاقة الرقم القومي': 'national_id',
-      'بطاقة': 'national_id',
+      بطاقة: 'national_id',
       trade_license: 'trade_license',
       'السجل التجاري': 'trade_license',
       'سجل تجاري': 'trade_license',
@@ -1498,10 +1498,7 @@ export class OpsService {
         'نوع المستند غير معروف — اختر بطاقة الرقم القومي أو السجل التجاري أو البطاقة الضريبية أو صورة النشاط',
       );
     }
-    if (
-      OpsService.REQUIRED_DOC_TYPES.includes(canonical) &&
-      !fileUrl
-    ) {
+    if (OpsService.REQUIRED_DOC_TYPES.includes(canonical) && !fileUrl) {
       throw new BadRequestException(
         'المستند لازم يترفع كملف من التطبيق — نوع المستند لوحده مش كفاية للتوثيق',
       );
@@ -2509,19 +2506,16 @@ export class OpsService {
     // transition map, last writer won, and the creator got both
     // contradictory notifications.
     const from = t.status;
-    const claim = await this.tickets.update(
-      { id: t.id, status: from },
-      {
-        status,
-        ...(status === 'resolved' ? { resolvedAt: new Date() } : {}),
-        ...(status === 'closed' ? { closedAt: new Date() } : {}),
-        // Coverage P2-10: leaving resolved/closed clears the
-        // stamps (and the escalation stamp) in the same write.
-        ...(!['resolved', 'closed'].includes(status)
-          ? { resolvedAt: null, closedAt: null, pendingEscalatedAt: null }
-          : {}),
-      } as QueryDeepPartialEntity<SupportTicket>,
-    );
+    const claim = await this.tickets.update({ id: t.id, status: from }, {
+      status,
+      ...(status === 'resolved' ? { resolvedAt: new Date() } : {}),
+      ...(status === 'closed' ? { closedAt: new Date() } : {}),
+      // Coverage P2-10: leaving resolved/closed clears the
+      // stamps (and the escalation stamp) in the same write.
+      ...(!['resolved', 'closed'].includes(status)
+        ? { resolvedAt: null, closedAt: null, pendingEscalatedAt: null }
+        : {}),
+    } as QueryDeepPartialEntity<SupportTicket>);
     if (!claim.affected) {
       throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
     }
@@ -3202,25 +3196,26 @@ export class OpsService {
         const actor = opts.preview
           ? null
           : await this.users.findOne({ where: { id: user.id } });
-        if (!opts.preview) await this.audit
-          .save(
-            this.audit.create({
-              actorId: user.id,
-              actorName: actor?.fullName ?? null,
-              action: escalation
-                ? 'vendor_team.permissions_import_escalation_rejected'
-                : 'vendor_team.permissions_import_rejected',
-              resourceType: 'vendor',
-              resourceId: vendorId,
-              resourceName: teamVendor.nameAr,
-              details: {
-                vendorId,
-                fileName: String(file.originalname ?? '').slice(0, 200),
-                reason: reasonAr,
-              },
-            }),
-          )
-          .catch(() => undefined);
+        if (!opts.preview)
+          await this.audit
+            .save(
+              this.audit.create({
+                actorId: user.id,
+                actorName: actor?.fullName ?? null,
+                action: escalation
+                  ? 'vendor_team.permissions_import_escalation_rejected'
+                  : 'vendor_team.permissions_import_rejected',
+                resourceType: 'vendor',
+                resourceId: vendorId,
+                resourceName: teamVendor.nameAr,
+                details: {
+                  vendorId,
+                  fileName: String(file.originalname ?? '').slice(0, 200),
+                  reason: reasonAr,
+                },
+              }),
+            )
+            .catch(() => undefined);
         throw new BadRequestException(e.message);
       }
       throw e;
@@ -3909,11 +3904,10 @@ export class OpsService {
               DELEGATED_SCHEDULING_PERMISSIONS.includes(code),
             ),
           ),
-          permissionWindows: (view.permissionWindows ?? []).filter(
-            (w) =>
-              ((w as { permissions?: string[] }).permissions ?? []).every(
-                (c) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
-              ),
+          permissionWindows: (view.permissionWindows ?? []).filter((w) =>
+            ((w as { permissions?: string[] }).permissions ?? []).every((c) =>
+              DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
+            ),
           ),
           emergencyDelegation: null,
         }
@@ -7444,11 +7438,7 @@ export class OpsService {
    *  banned or deleted. Admin-only (DB role, like deleteTicket);
    *  the campaign package `price` is NOT editable here (server
    *  re-prices packages from its own store). */
-  async updateAd(
-    id: string,
-    user: AuthedUser,
-    dto: AdUpdateBodyDto,
-  ) {
+  async updateAd(id: string, user: AuthedUser, dto: AdUpdateBodyDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
@@ -7993,9 +7983,7 @@ export class OpsService {
       if (!batch.length) break;
       checked += batch.length;
       const ids = [
-        ...new Set(
-          batch.map((r) => r.adId).filter((x): x is string => !!x),
-        ),
+        ...new Set(batch.map((r) => r.adId).filter((x): x is string => !!x)),
       ];
       const existing = ids.length
         ? new Set(
@@ -8467,8 +8455,7 @@ export class OpsService {
           b.status === 'cancelled'
             ? {
                 reason:
-                  (b as { cancelReason?: string | null }).cancelReason ??
-                  null,
+                  (b as { cancelReason?: string | null }).cancelReason ?? null,
                 at: b.updatedAt,
               }
             : null,
@@ -8479,8 +8466,7 @@ export class OpsService {
             ? {
                 amount: Number(b.paidAmount ?? b.totalPrice ?? 0),
                 reason:
-                  (b as { refundReason?: string | null }).refundReason ??
-                  null,
+                  (b as { refundReason?: string | null }).refundReason ?? null,
                 at: b.updatedAt,
               }
             : null,
@@ -9415,12 +9401,12 @@ export class OpsService {
             fullName: dto.fullName,
             role: 'customer',
             mustChangePassword: true,
-          // R35 (S11-D-01): owner-created employee accounts are owner-vouched
-          // — the owner created them in person and hands over the temp
-          // password, so they count as activated (they must still change
-          // the temp password on first use; the guard enforces that).
-          // Role-audit fix round (F27): record the vouch as the activation
-          // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
+            // R35 (S11-D-01): owner-created employee accounts are owner-vouched
+            // — the owner created them in person and hands over the temp
+            // password, so they count as activated (they must still change
+            // the temp password on first use; the guard enforces that).
+            // Role-audit fix round (F27): record the vouch as the activation
+            // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
             phoneVerified: true,
             activationMethod: 'manual',
           }),
@@ -9677,7 +9663,12 @@ export class OpsService {
     await this.vendors.save(v);
     // Coverage P1-8: history row in the same breath — past sales
     // stay credited to the previous recruiter.
-    await recordRecruiterChange(this.ds, vendorId, v.recruitedByEmployeeId, admin.id);
+    await recordRecruiterChange(
+      this.ds,
+      vendorId,
+      v.recruitedByEmployeeId,
+      admin.id,
+    );
     await this.log(admin.id, 'vendor.recruiter_changed', 'vendor', vendorId, {
       nameAr: v.nameAr,
       fromEmployeeId: prev,
@@ -9872,8 +9863,7 @@ export class OpsService {
       vendorWhere.push({
         recruitedByEmployeeId: In(scopedEmployeeIds),
       });
-    if (historyVendorIds.length)
-      vendorWhere.push({ id: In(historyVendorIds) });
+    if (historyVendorIds.length) vendorWhere.push({ id: In(historyVendorIds) });
     if (vendorFilter) vendorWhere.push({ id: vendorFilter.id });
     let vendors =
       scopedEmployeeIds && scopedEmployeeIds.length === 0 && !vendorFilter
@@ -10148,33 +10138,33 @@ export class OpsService {
                   ) === emp.id,
               )
               .map((o) => ({
-              vendorId: v.id,
-              status: o.status,
-              createdAt: o.createdAt,
-              total: isSoldOrderStatus(o.status)
-                ? employeeOrderCollected({
-                    status: o.status,
-                    paymentMethod: o.paymentMethod ?? null,
-                    paymentStatus: o.paymentStatus,
-                    total: Number(o.total),
-                    subtotal: Number(o.subtotal),
-                    cashOnDeliveryFee: Number(
-                      o.cashOnDeliveryFee ?? o.deliveryFee ?? 0,
-                    ),
-                    originalTotal:
-                      refundByOrderId.get(o.id)?.originalTotal != null
-                        ? Number(refundByOrderId.get(o.id)!.originalTotal)
-                        : null,
-                    paymentModeSnapshot: o.paymentModeSnapshot ?? null,
-                    amountDueNow: o.amountDueNow ?? null,
-                    balanceDue: o.balanceDue ?? null,
-                    // Adv4 P2-7: a delivered split_online order
-                    // whose balance WAS paid online collects the
-                    // balance too — omitting balancePaidAt priced
-                    // employee commission on the deposit only.
-                    balancePaidAt: o.balancePaidAt ?? null,
-                  })
-                : Number(o.total),
+                vendorId: v.id,
+                status: o.status,
+                createdAt: o.createdAt,
+                total: isSoldOrderStatus(o.status)
+                  ? employeeOrderCollected({
+                      status: o.status,
+                      paymentMethod: o.paymentMethod ?? null,
+                      paymentStatus: o.paymentStatus,
+                      total: Number(o.total),
+                      subtotal: Number(o.subtotal),
+                      cashOnDeliveryFee: Number(
+                        o.cashOnDeliveryFee ?? o.deliveryFee ?? 0,
+                      ),
+                      originalTotal:
+                        refundByOrderId.get(o.id)?.originalTotal != null
+                          ? Number(refundByOrderId.get(o.id)!.originalTotal)
+                          : null,
+                      paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+                      amountDueNow: o.amountDueNow ?? null,
+                      balanceDue: o.balanceDue ?? null,
+                      // Adv4 P2-7: a delivered split_online order
+                      // whose balance WAS paid online collects the
+                      // balance too — omitting balancePaidAt priced
+                      // employee commission on the deposit only.
+                      balancePaidAt: o.balancePaidAt ?? null,
+                    })
+                  : Number(o.total),
               })),
             ...bookingRows,
           ],
@@ -10997,7 +10987,11 @@ export class AdsController {
   }
   @Post(':id/impression') impression(
     @Param('id') id: string,
-    @Req() req: { ip?: string; headers?: Record<string, string | string[] | undefined> },
+    @Req()
+    req: {
+      ip?: string;
+      headers?: Record<string, string | string[] | undefined>;
+    },
   ) {
     return this.svc.bumpAd(
       id,
@@ -11008,7 +11002,11 @@ export class AdsController {
   }
   @Post(':id/click') click(
     @Param('id') id: string,
-    @Req() req: { ip?: string; headers?: Record<string, string | string[] | undefined> },
+    @Req()
+    req: {
+      ip?: string;
+      headers?: Record<string, string | string[] | undefined>;
+    },
   ) {
     return this.svc.bumpAd(
       id,
