@@ -7743,8 +7743,10 @@ export class PeopleService {
       if (
         v.activationState === 'pending_agreement' ||
         (v.activationState === 'paused_terms' &&
-          (pendingKind === 'initial' || pendingKind === 'trial')))
+          (pendingKind === 'initial' || pendingKind === 'trial'))
+      ) {
         return 0;
+      }
       // F-cluster: agreed-but-unpaid (pending_payment) owes the
       // CURRENT month's activation amount — visible as owed and
       // reminded by the due sweep — but earlier pending months
