@@ -23,6 +23,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
@@ -777,7 +778,7 @@ export class BackupService {
             RETURNING id`,
           [row.id, String(STALE_RUNNING_MS)],
         );
-        if (!upd.length) return false;
+        if (!returningRows(upd).length) return false;
         await em.query(
           'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
           [row.id],
@@ -1117,7 +1118,7 @@ export class BackupService {
             : null,
         ],
       );
-      if (!upd.length) throw new Error('lease-lost');
+      if (!returningRows(upd).length) throw new Error('lease-lost');
       await this.audit(
         actor,
         'backup.created',
@@ -1209,7 +1210,7 @@ export class BackupService {
                 : 'فشل إنشاء النسخة',
             ],
           );
-          if (upd.length) {
+          if (returningRows(upd).length) {
             await em.query(
               'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
               [id],
@@ -1368,7 +1369,7 @@ export class BackupService {
            RETURNING seq`,
           [id, seq, buf, lease],
         );
-        if (!ins.length) {
+        if (!returningRows(ins).length) {
           cancel.aborted = true;
           cancel.reason = 'lease-lost';
           throw new Error('lease-lost');
@@ -1860,7 +1861,7 @@ export class BackupService {
         "DELETE FROM platform_backups WHERE id = $1 AND status <> 'running' RETURNING id",
         [id],
       );
-      return del.length > 0;
+      return returningRows(del).length > 0;
     });
     if (!deleted) return false;
     const offsite = await this.deleteOffsiteCopy(row, reason);

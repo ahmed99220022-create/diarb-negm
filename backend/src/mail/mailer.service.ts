@@ -7,6 +7,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import * as nodemailer from 'nodemailer';
 import * as dns from 'dns';
 import * as net from 'net';
@@ -788,7 +789,7 @@ export class MailerService {
          RETURNING (value->>'n')::int AS n`,
         [key],
       )) as Array<{ n?: number }>;
-      return Number(rows?.[0]?.n ?? 1);
+      return Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 1);
     };
     const dec = async (key: string): Promise<void> => {
       await q(
@@ -831,8 +832,8 @@ export class MailerService {
             WHERE key = $1
             RETURNING (value->>'n')::int AS n`,
           [addrKey],
-        ).catch(() => [])) as Array<{ n?: number }>;
-        if (Number(rows?.[0]?.n ?? 0) <= 0) {
+        ).catch(() => [])) as unknown[];
+        if (Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 0) <= 0) {
           await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
             () => undefined,
           );
@@ -862,9 +863,11 @@ export class MailerService {
                "updatedAt" = now()
          RETURNING (value->>'n')::int AS n`,
         [addrKey],
-      )) as Array<{ n?: number }>;
+      )) as unknown[];
       addrClaimed = true;
-      claimedRef = Number(claimed?.[0]?.n ?? 1);
+      claimedRef = Number(
+        returningRows<{ n?: number }>(claimed)[0]?.n ?? 1,
+      );
       if (claimedRef === 1) {
         const distinctN = await bump(distinctKey);
         distinctTaken = true;

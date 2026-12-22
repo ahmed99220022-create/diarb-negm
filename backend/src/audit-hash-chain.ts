@@ -33,6 +33,7 @@
 // migrations/audit-hash-chain.sql. Idempotent.
 import type { DataSource } from 'typeorm';
 import type { FencingContext } from './reliability';
+import { returningRows } from './returning-rows';
 
 export const AUDIT_GENESIS_HASH = '0'.repeat(64);
 
@@ -1028,7 +1029,7 @@ async function runAuditChainVerificationLocked(
       !incremental && result.chainOk,
     ],
   );
-  const verdictAccepted = Array.isArray(updated) && updated.length > 0;
+  const verdictAccepted = returningRows(updated).length > 0;
   if (!verdictAccepted) {
     console.error(
       '[audit-chain] verdict write skipped — a newer/broken verdict stands (stale verifier)',

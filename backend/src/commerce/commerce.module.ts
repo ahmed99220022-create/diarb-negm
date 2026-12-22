@@ -60,6 +60,7 @@ import {
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import type { FencingContext } from '../reliability';
+import { returningRows } from '../returning-rows';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { createHash, randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
@@ -10250,11 +10251,15 @@ export class CommerceService {
       }
       for (const productId of [...qtyByProduct.keys()].sort()) {
         const qty = qtyByProduct.get(productId)!;
-        const rows: Array<{ stock: number; isAvailable: boolean }> =
+        const rows = returningRows<{
+          stock: number;
+          isAvailable: boolean;
+        }>(
           await tx.query(
             'UPDATE products SET stock = stock + $1 WHERE id = $2 RETURNING stock, "isAvailable"',
             [qty, productId],
-          );
+          ),
+        );
         if (rows.length) {
           restocked.push({
             id: productId,
@@ -10752,11 +10757,15 @@ export class CommerceService {
         }
         for (const productId of [...qtyByProduct.keys()].sort()) {
           const qty = qtyByProduct.get(productId)!;
-          const rows: Array<{ stock: number; isAvailable: boolean }> =
+          const rows = returningRows<{
+            stock: number;
+            isAvailable: boolean;
+          }>(
             await tx.query(
               'UPDATE products SET stock = stock + $1 WHERE id = $2 RETURNING stock, "isAvailable"',
               [qty, productId],
-            );
+            ),
+          );
           if (rows.length) {
             restocked.push({
               id: productId,
@@ -30124,7 +30133,7 @@ export class CommerceService {
              LIMIT 500)
           RETURNING w.id`,
       );
-      waitlistOrphansCancelled = Array.isArray(swept) ? swept.length : 0;
+      waitlistOrphansCancelled = returningRows(swept).length;
     } catch (e) {
       console.error(
         '[waitlist-orphan-sweep] failed',
