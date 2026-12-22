@@ -13497,6 +13497,20 @@ export class PeopleService {
     return { vendorId: v.id, activityFrozen: frozen, changed: true };
   }
 
+  /** المتبقي على كشوف العمولة المفتوحة (pending/partial) لنشاط —
+   *  يُعاد حسابه قبل أي فك تجميد، بما فيه إعادة المحاولة بعد
+   *  خسارة claim، عشان كشف جديد فتح في النص ما يتفكش فوقه. */
+  private async openCommissionRemaining(vendorId: string): Promise<number> {
+    const open = await this.commissionStatements.find({
+      where: { vendorId, status: In(['pending', 'partial']) },
+    });
+    return open.reduce(
+      (a, st) =>
+        a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))),
+      0,
+    );
+  }
+
   /** فك التجميد عند الدفع (أحمد 2026-12-11): بعد كل دفعة عمولة
    *  مؤكدة، لو النشاط مجمّد ومفيش كشف عمولة مفتوح عليه متبقي،
    *  يتفك التجميد تلقائيًا ويصل التاجر وفريقه إشعار الفك. */
@@ -13505,16 +13519,27 @@ export class PeopleService {
   ): Promise<boolean> {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || !v.activityFrozen) return false;
-    const open = await this.commissionStatements.find({
-      where: { vendorId, status: In(['pending', 'partial']) },
-    });
-    const remaining = open.reduce(
-      (a, st) =>
-        a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))),
-      0,
-    );
-    if (remaining > 0.009) return false;
+    if ((await this.openCommissionRemaining(vendorId)) > 0.009) return false;
     const r = await this.applyActivityFrozen(v, false, null, null);
+    if (!r.changed) {
+      // Claim lost / state already flipped under us: re-read once —
+      // if still frozen, RECOMPUTE the open-statement remaining
+      // before retrying: a new statement may have opened between
+      // the first check and this retry, and unfreezing over a live
+      // due would silently waive the freeze that due relies on.
+      const fresh = await this.vendors.findOne({ where: { id: vendorId } });
+      if (fresh?.activityFrozen) {
+        if ((await this.openCommissionRemaining(vendorId)) > 0.009)
+          return false;
+        const retry = await this.applyActivityFrozen(
+          fresh,
+          false,
+          null,
+          null,
+        );
+        return retry.changed;
+      }
+    }
     return r.changed;
   }
 
