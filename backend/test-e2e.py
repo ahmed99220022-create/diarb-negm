@@ -654,12 +654,22 @@ s, b = call("DELETE", f"/vendors/{rest['id']}/team/{mid}", vendor)
 check("vendor removes team member", s == 200 and b.get("deleted") is True, b)
 
 # ===== INTERNAL COMPANY TASKS (§27.9) =====
-s, task = call("POST", "/tasks", admin, {"sourceType": "complaint", "sourceId": tid, "titleAr": "متابعة شكوى الطلب الناقص", "assigneeId": staff_id, "priority": "high", "dueDate": "2026-12-10"})
-check("admin creates task from complaint, assigned", s in (200, 201) and task.get("status") == "open" and task.get("assigneeId") == staff_id, task)
+# Coverage P2-10: internal tasks go to platform staff only (admin,
+# tasks.manage, or an active platform Employee record). `staff` here
+# is the restaurant's vendor receptionist — his platform Employee
+# record is only created later (§4 below) — so he is NOT a valid
+# assignee at this point; the seeded fixture employee منى عبد الله
+# (01000000200, active Employee record, no tasks.manage) is.
+s, b = call("POST", "/tasks", admin, {"sourceType": "complaint", "sourceId": tid, "titleAr": "متابعة شكوى الطلب الناقص", "assigneeId": staff_id, "priority": "high", "dueDate": "2026-12-10"})
+check("internal task to non-platform vendor receptionist -> 400", s == 400, b)
+task_assignee = login("01000000200", SEED_PW)
+task_assignee_id = me(task_assignee)
+s, task = call("POST", "/tasks", admin, {"sourceType": "complaint", "sourceId": tid, "titleAr": "متابعة شكوى الطلب الناقص", "assigneeId": task_assignee_id, "priority": "high", "dueDate": "2026-12-10"})
+check("admin creates task from complaint, assigned", s in (200, 201) and task.get("status") == "open" and task.get("assigneeId") == task_assignee_id, task)
 task_id = task["id"]
-s, mine = call("GET", "/tasks", staff)
+s, mine = call("GET", "/tasks", task_assignee)
 check("assignee sees own task", s == 200 and any(t["id"] == task_id for t in mine), f"tasks={len(mine)}")
-s, b = call("PATCH", f"/tasks/{task_id}", staff, {"status": "in_progress"})
+s, b = call("PATCH", f"/tasks/{task_id}", task_assignee, {"status": "in_progress"})
 check("assignee updates task status", s == 200 and b.get("status") == "in_progress", b)
 expect403("customer with no tasks cannot list tasks", "GET", "/tasks", customer)
 s, b = call("GET", "/admin/audit-log", admin)

@@ -72,6 +72,7 @@ import {
   MoreThan,
   MoreThanOrEqual,
   Not,
+  Raw,
 } from 'typeorm';
 import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
 import {
@@ -4366,9 +4367,21 @@ export class OpsService {
       t.assigneeId = dto.assigneeId as string | undefined;
     }
     // Coverage P2-10: CAS on updatedAt — a concurrent edit wins
-    // loudly instead of being silently overwritten.
+    // loudly instead of being silently overwritten. The stored
+    // timestamptz carries microseconds; the JS Date read back is
+    // truncated to milliseconds, so exact equality almost never
+    // matches and every update 409'd. CAS on the 1ms window the
+    // read value came from instead: a concurrent edit moves
+    // updatedAt out of that window and still conflicts loudly.
     const cas = await this.tasks.update(
-      { id: t.id, updatedAt: beforeUpdatedAt } as never,
+      {
+        id: t.id,
+        updatedAt: Raw(
+          (alias) =>
+            `${alias} >= :casUa AND ${alias} < :casUa::timestamptz + interval '1 millisecond'`,
+          { casUa: beforeUpdatedAt },
+        ),
+      } as never,
       {
         status: t.status,
         priority: t.priority,

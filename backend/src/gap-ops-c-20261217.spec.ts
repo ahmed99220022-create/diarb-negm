@@ -349,8 +349,11 @@ describe('gap2: setVendorActive cannot bypass vendor approval', () => {
 function taskSvc(row: Row, staff: boolean) {
   const svc = Object.create(OpsService.prototype) as Svc;
   svc.tasks = {
-    findOne: () => Promise.resolve({ ...row }),
+    // Same object each read: updateTask CAS-updates then re-reads,
+    // so the re-read must see the mutated row (Coverage P2-10).
+    findOne: () => Promise.resolve(row),
     save: jest.fn((x: Row) => Promise.resolve(x)),
+    update: jest.fn(() => Promise.resolve({ affected: 1 })),
   };
   svc.hasPerm = () => Promise.resolve(staff);
   svc.users = {
@@ -371,6 +374,7 @@ const taskRow = (over: Row = {}): Row => ({
   priority: 'medium',
   dueDate: null,
   description: null,
+  updatedAt: new Date('2026-12-22T00:00:00.000Z'),
   ...over,
 });
 const assignee: Row = { id: UUID3, role: 'employee' };
@@ -426,6 +430,15 @@ describe('gap3: updateTask status/transition/assignee validation', () => {
       const out = await svc.updateTask(UUID, assignee, { status: to });
       expect(out.status).toBe(to);
     }
+  });
+
+  it('CAS conflict (0 affected) -> 409, not a silent overwrite', async () => {
+    const svc = taskSvc(taskRow(), false);
+    svc.tasks.update = jest.fn(() => Promise.resolve({ affected: 0 }));
+    const err = await svc
+      .updateTask(UUID, assignee, { status: 'in_progress' })
+      .catch((e: unknown) => e);
+    expect(statusOf(err)).toBe(409);
   });
 
   it('non-UUID assigneeId -> 404; unknown UUID assignee -> 404', async () => {
