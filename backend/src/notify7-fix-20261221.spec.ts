@@ -155,7 +155,7 @@ describe('P1-3/P2-1/P2-10 WhatsApp background, claim release, metrics', () => {
     process.env = { ...OLD };
   });
 
-  it('definitive Meta 4xx releases claim+day counters; retry succeeds (ambiguous 5xx keeps claim — stage5 P2-4 spec)', async () => {
+  it('definitive Meta 4xx releases claim+day counters; retry succeeds', async () => {
     let fail = true;
     const { svc, sender } = waSvc(() =>
       Promise.resolve(

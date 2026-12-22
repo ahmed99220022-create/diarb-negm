@@ -100,7 +100,9 @@ describe('P2-2 import preview actor-bound + consumed (source pins)', () => {
     // Replay lookup precedes the preview requirement.
     expect(
       catalog.indexOf('const prior = await this.importBatchRecord'),
-    ).toBeLessThan(catalog.indexOf('hasImportPreviewRecord(\n        vendorId,'));
+    ).toBeLessThan(
+      catalog.indexOf('hasImportPreviewRecord(\n        vendorId,'),
+    );
   });
 });
 
