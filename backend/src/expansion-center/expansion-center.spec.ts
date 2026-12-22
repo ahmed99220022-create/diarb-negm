@@ -530,6 +530,9 @@ describe('expansion center', () => {
       activationNoteAr: '',
       accountEmail: 'owner@example.com',
       accountMobile: '+201000000000',
+      effectAr: 'أثر تجريبي صادق',
+      frozen: i === 0,
+      status: i === 0 ? 'frozen' : 'active',
     }));
     const ctx = createContext({
       window: {},
@@ -590,7 +593,25 @@ describe('expansion center', () => {
     );
     expect(html).toContain('await dnConfirm('); // U-05: in-app confirm, no native window.confirm
     expect(html).not.toContain('window.confirm(');
-    expect(html).toContain("expansionPost('/admin/expansion-center/account'");
+    // Adv 2026-12-22 follow-up: account/test/freeze run only
+    // through the registry; effectAr is rendered; a frozen
+    // critical service (freezeAllowed=false) still gets unfreeze.
+    expect(html).toContain("expansionAction('provider.account.save'");
+    expect(html).toContain("expansionAction('provider.test'");
+    expect(html).toContain("expansionAction('provider.freeze'");
+    expect(html).toContain('return actionExecute(actionId, input)');
+    for (const gone of [
+      '/admin/expansion-center/account',
+      '/admin/expansion-center/test',
+      '/admin/expansion-center/freeze',
+    ])
+      expect(html).not.toContain(gone);
+    expect(out).toContain('الأثر الفعلي: أثر تجريبي صادق');
+    expect(out).toContain("expansionFreeze('svc0',false)");
+    expect(out).toContain('فك التجميد');
+    // Non-owner role: the whole control-servers card renders empty.
+    (ctx as { w4IsOwner: () => boolean }).w4IsOwner = () => false;
+    expect(fn()).toBe('');
   });
 
   it('public links allowlist hides internal services and account data', async () => {

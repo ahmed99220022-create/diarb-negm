@@ -51,7 +51,7 @@ function baseDef(patch: Partial<ActionDef>): ActionDef {
 }
 
 describe('action registry: definition contract', () => {
-  it('the five phase-1 actions are registered with server-side risk', () => {
+  it('the eight migrated actions are registered with server-side risk', () => {
     expect(
       actionRegistry
         .list()
@@ -59,10 +59,13 @@ describe('action registry: definition contract', () => {
         .sort(),
     ).toEqual([
       'backup.restore:destructive',
+      'provider.account.save:medium',
       'provider.activate:high',
       'provider.draft.save:medium',
+      'provider.freeze:medium',
       'provider.rollback:high',
       'provider.status:read',
+      'provider.test:medium',
     ]);
     const restore = actionRegistry.get('backup.restore')!;
     expect(restore.actor).toBe('owner-only');
@@ -734,7 +737,7 @@ describe('action executor: unified path + server-side negatives', () => {
   it('unregistered action id is a 404, never a fallback path', async () => {
     const w = makeExecutor();
     await expect(
-      w.executor.execute(w.owner, 'provider.freeze', {
+      w.executor.execute(w.owner, 'provider.nonexistent', {
         input: { serviceId: 'ai' },
       }),
     ).rejects.toThrow(/مش مسجل/);
@@ -1129,6 +1132,9 @@ describe('admin route classification gate', () => {
       'POST /admin/expansion-center/draft',
       'POST /admin/expansion-center/activate',
       'POST /admin/expansion-center/rollback',
+      'POST /admin/expansion-center/account',
+      'POST /admin/expansion-center/test',
+      'POST /admin/expansion-center/freeze',
       'GET /admin/backups/:id/restore-preview',
       'POST /admin/backups/:id/restore',
     ])
@@ -1141,12 +1147,15 @@ describe('frontend wiring pins', () => {
     join(__dirname, '..', '..', '..', 'frontend', 'index.html'),
     'utf8',
   );
-  it('the five migrated actions call the unified registry path', () => {
+  it('the eight migrated actions call the unified registry path', () => {
     for (const id of [
       'provider.status',
       'provider.draft.save',
       'provider.activate',
       'provider.rollback',
+      'provider.account.save',
+      'provider.test',
+      'provider.freeze',
       'backup.restore',
     ])
       expect(html).toContain(`'${id}'`);
@@ -1156,13 +1165,16 @@ describe('frontend wiring pins', () => {
       '/admin/expansion-center/draft',
       '/admin/expansion-center/activate',
       '/admin/expansion-center/rollback',
+      '/admin/expansion-center/account',
+      '/admin/expansion-center/test',
+      '/admin/expansion-center/freeze',
       'restore-preview',
     ])
       expect(html).not.toContain(gone);
   });
 });
 
-describe('phase-1 migration: five actions through the unified path (real provider service)', () => {
+describe('migration: eight actions through the unified path (real provider service)', () => {
   it('status → draft(secret) → test → activate → rollback → restore', async () => {
     const configRows = new Map<string, { key: string; value: unknown }>();
     const auditRows: AuditRow[] = [];
@@ -1292,8 +1304,60 @@ describe('phase-1 migration: five actions through the unified path (real provide
         delete process.env.CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY;
       else process.env.CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY = prevKey;
     }
-    // legacy test route still gates activation by fingerprint
-    await expansion.test(owner, { serviceId: 'backend' });
+    // Adv 2026-12-22 follow-up: account/test/freeze migrated into
+    // the registry contract — no legacy expansion-center routes.
+    const acct = await executor.execute(owner, 'provider.account.save', {
+      input: {
+        serviceId: 'maps',
+        accountEmail: 'maps-acct@example.com',
+        accountMobile: '+201111111111',
+        clearAccount: false,
+      },
+    });
+    expect(JSON.stringify(acct.result)).toContain('maps-acct@example.com');
+    // Account identity never lands in audit rows (redactInput).
+    expect(JSON.stringify(auditRows)).not.toContain('maps-acct@example.com');
+    expect(JSON.stringify(auditRows)).not.toContain('201111111111');
+    const cleared = await executor.execute(owner, 'provider.account.save', {
+      input: {
+        serviceId: 'maps',
+        accountEmail: '',
+        accountMobile: '',
+        clearAccount: true,
+      },
+    });
+    expect(
+      (
+        cleared.result as {
+          services: Array<{ id: string; accountEmail: string | null }>;
+        }
+      ).services.find((x) => x.id === 'maps')!.accountEmail,
+    ).toBeNull();
+    const frozen = await executor.execute(owner, 'provider.freeze', {
+      input: { serviceId: 'maps', frozen: true },
+    });
+    expect(
+      (
+        frozen.result as {
+          services: Array<{ id: string; frozen?: boolean }>;
+        }
+      ).services.find((x) => x.id === 'maps')!.frozen,
+    ).toBe(true);
+    const unfrozen = await executor.execute(owner, 'provider.freeze', {
+      input: { serviceId: 'maps', frozen: false },
+    });
+    expect(
+      (
+        unfrozen.result as {
+          services: Array<{ id: string; frozen?: boolean }>;
+        }
+      ).services.find((x) => x.id === 'maps')!.frozen,
+    ).toBe(false);
+    // Registry test route still gates activation by fingerprint.
+    const tested = await executor.execute(owner, 'provider.test', {
+      input: { serviceId: 'backend' },
+    });
+    expect((tested.result as { testOk: boolean }).testOk).toBe(true);
 
     const pv = await executor.preview(owner, 'provider.activate', {
       input: { serviceId: 'backend' },
@@ -1511,7 +1575,7 @@ describe('action executor: durable idempotency + refusal audit (Hassan P0)', () 
   it('unregistered action probe is refused AND audited', async () => {
     const w = makeExecutor();
     await expect(
-      w.executor.execute(w.owner, 'provider.freeze', {
+      w.executor.execute(w.owner, 'provider.nonexistent', {
         input: { serviceId: 'ai' },
       }),
     ).rejects.toThrow(/مش مسجل/);

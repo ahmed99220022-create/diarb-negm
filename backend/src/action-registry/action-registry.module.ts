@@ -3,10 +3,7 @@
 // handlers delegate to ExpansionCenterService / OwnerRestoreService,
 // whose own owner/step-up/safety checks stay in place underneath the
 // registry contract (defence in depth, not duplication).
-import {
-  ActionExecuteBodyDto,
-  ActionPreviewBodyDto,
-} from '../body-dtos';
+import { ActionExecuteBodyDto, ActionPreviewBodyDto } from '../body-dtos';
 import {
   Body,
   Controller,
@@ -101,6 +98,21 @@ export class ActionRegistryModule implements OnModuleInit {
     ex.registerHandler('provider.draft.save', {
       execute: (user, input) =>
         this.expansion.saveDraft(user, input as unknown as ExpansionDraftDto),
+    });
+    ex.registerHandler('provider.account.save', {
+      execute: (user, input) =>
+        this.expansion.saveAccount(user, input as unknown as ExpansionDraftDto),
+    });
+    ex.registerHandler('provider.test', {
+      execute: (user, input) =>
+        this.expansion.test(user, { serviceId: String(input.serviceId) }),
+    });
+    ex.registerHandler('provider.freeze', {
+      execute: (user, input) =>
+        this.expansion.freeze(user, {
+          serviceId: String(input.serviceId),
+          frozen: input.frozen === true,
+        }),
     });
     ex.registerHandler('provider.activate', {
       // Delegate-prepare: the executor already verified the explicit

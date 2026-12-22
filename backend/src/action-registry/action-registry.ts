@@ -10,11 +10,13 @@
 // cannot be registered at all, so it cannot exist in the panel, in a
 // future assistant, or anywhere else.
 //
-// Phase 1 migrates five representative actions onto the unified
+// Phase 1 migrated five representative actions onto the unified
 // executor (read / medium / high / destructive=backup.restore /
-// provider=provider.activate). Their legacy HTTP routes are removed;
-// the frontend calls POST /admin/actions/:id/preview|execute. All other
-// admin routes are explicitly classified in
+// provider=provider.activate); the 2026-12-22 admin/ops follow-up
+// migrated the remaining expansion-center legacy routes
+// (account/test/freeze) the same way. Their legacy HTTP routes are
+// removed; the frontend calls POST /admin/actions/:id/preview|execute.
+// All other admin routes are explicitly classified in
 // admin-route-classification.ts until their migration phase.
 import { createHash } from 'crypto';
 
@@ -392,7 +394,7 @@ const SERVICE_ID = {
   pattern: '^[a-z][a-z0-9_]*$',
 };
 
-/** The five Phase-1 migrated actions. Risk/actor/precautions mirror the
+/** The migrated actions (Phase 1 + 2026-12-22 account/test/freeze). Risk/actor/precautions mirror the
  *  pre-registry behaviour, strengthened where the risk floor demands it
  *  (provider.activate / provider.rollback now need phrase + preview). */
 export const ACTION_DEFS: ActionDef[] = [
@@ -459,6 +461,92 @@ export const ACTION_DEFS: ActionDef[] = [
     // Drafts carry secrets; the future assistant never touches them.
     assistant: 'never',
     handler: 'expansion-center.saveDraft',
+  },
+  {
+    // Adv 2026-12-22 follow-up: migrated from the legacy
+    // POST /admin/expansion-center/account route (removed). Same
+    // owner-only + step-up service assertion underneath, now with
+    // the registry audit/idempotency/confirm contract on top.
+    id: 'provider.account.save',
+    titleAr: 'حفظ بيانات حساب خدمة',
+    titleEn: 'Save provider account details',
+    domain: 'providers',
+    risk: 'medium',
+    actor: 'owner-only',
+    stepUp: true,
+    confirm: 'click',
+    preview: false,
+    reversible: 'yes',
+    idempotent: false,
+    inputSchema: {
+      type: 'object',
+      required: ['serviceId'],
+      additionalProperties: false,
+      properties: {
+        serviceId: SERVICE_ID,
+        accountEmail: { type: 'string', maxLength: 254 },
+        accountMobile: { type: 'string', maxLength: 32 },
+        clearAccount: { type: 'boolean' },
+      },
+    },
+    audit: {
+      action: 'action.provider.account.save',
+      redact: [],
+      // Account identity stays out of audit rows (owner page only).
+      redactInput: ['accountEmail', 'accountMobile'],
+    },
+    assistant: 'never',
+    handler: 'expansion-center.saveAccount',
+  },
+  {
+    id: 'provider.test',
+    titleAr: 'اختبار بديل خدمة',
+    titleEn: 'Test provider alternative',
+    domain: 'providers',
+    risk: 'medium',
+    actor: 'owner-only',
+    stepUp: true,
+    confirm: 'click',
+    preview: false,
+    reversible: 'yes',
+    idempotent: false,
+    inputSchema: {
+      type: 'object',
+      required: ['serviceId'],
+      additionalProperties: false,
+      properties: { serviceId: SERVICE_ID },
+    },
+    audit: { action: 'action.provider.test', redact: [] },
+    // Probes the saved draft link; the assistant never triggers it.
+    assistant: 'never',
+    handler: 'expansion-center.test',
+  },
+  {
+    id: 'provider.freeze',
+    titleAr: 'تجميد أو فك تجميد خدمة',
+    titleEn: 'Freeze or unfreeze provider service',
+    domain: 'providers',
+    risk: 'medium',
+    actor: 'owner-only',
+    stepUp: true,
+    confirm: 'click',
+    preview: false,
+    reversible: 'yes',
+    idempotent: false,
+    inputSchema: {
+      type: 'object',
+      // frozen is REQUIRED: an empty/partial input can never
+      // silently freeze a service by default.
+      required: ['serviceId', 'frozen'],
+      additionalProperties: false,
+      properties: {
+        serviceId: SERVICE_ID,
+        frozen: { type: 'boolean' },
+      },
+    },
+    audit: { action: 'action.provider.freeze', redact: [] },
+    assistant: 'propose-only',
+    handler: 'expansion-center.freeze',
   },
   {
     id: 'provider.rollback',

@@ -119,18 +119,9 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
   let scopedMember = '';
 
   const adminAttempts: Array<[string, string, unknown?]> = [
-    // expansion-center legacy routes (guard: admin.config)
-    [
-      'POST',
-      '/admin/expansion-center/account',
-      { serviceId: 'maps', accountEmail: 'probe@example.com' },
-    ],
-    ['POST', '/admin/expansion-center/test', { serviceId: 'maps' }],
-    [
-      'POST',
-      '/admin/expansion-center/freeze',
-      { serviceId: 'maps', frozen: true },
-    ],
+    // Adv 2026-12-22 follow-up: expansion-center account/test/
+    // freeze legacy routes are REMOVED (registry-only, probed via
+    // dangerousExecute + the legacy-gone 404 checks below).
     // card-gateway admin routes (guard: admin.config)
     ['GET', '/admin/card-gateway/status'],
     [
@@ -163,6 +154,9 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
     'provider.draft.save',
     'backup.restore',
     'provider.activate',
+    'provider.account.save',
+    'provider.test',
+    'provider.freeze',
   ];
   const executeAttempts = async (
     token: string | undefined,
@@ -362,7 +356,7 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       ).status,
     ).toBe(403);
     expect(await executeAttempts(customer, 'customer')).toEqual([
-      403, 403, 403, 403,
+      403, 403, 403, 403, 403, 403, 403,
     ]);
   });
 
@@ -385,7 +379,7 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
     ).toBe(403);
     // Preparation grants (admin.config/admin.backup) never execute.
     expect(await executeAttempts(delegate, 'delegate')).toEqual([
-      403, 403, 403, 403,
+      403, 403, 403, 403, 403, 403, 403,
     ]);
   });
 
@@ -428,7 +422,7 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       ).status,
     ).toBe(403);
     expect(await executeAttempts(scopedMember, 'scoped')).toEqual([
-      403, 403, 403, 403,
+      403, 403, 403, 403, 403, 403, 403,
     ]);
   });
 
@@ -446,6 +440,81 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       { input: {}, idempotencyKey: `adv2-owner-${Date.now()}` },
     );
     expect(ex.status).toBe(200);
+    // Migrated account/test/freeze through the registry (synthetic
+    // DB; freeze is undone, account is cleared again).
+    const acct = await req(
+      'POST',
+      '/admin/actions/provider.account.save/execute',
+      owner,
+      {
+        input: {
+          serviceId: 'maps',
+          accountEmail: 'maps-acct@example.com',
+          accountMobile: '+201111111111',
+          clearAccount: false,
+        },
+        idempotencyKey: `adv-owner-acct-${Date.now()}`,
+      },
+    );
+    expect(acct.status).toBe(200);
+    const cleared = await req(
+      'POST',
+      '/admin/actions/provider.account.save/execute',
+      owner,
+      {
+        input: {
+          serviceId: 'maps',
+          accountEmail: '',
+          accountMobile: '',
+          clearAccount: true,
+        },
+        idempotencyKey: `adv-owner-clear-${Date.now()}`,
+      },
+    );
+    expect(cleared.status).toBe(200);
+    const frz = await req(
+      'POST',
+      '/admin/actions/provider.freeze/execute',
+      owner,
+      {
+        input: { serviceId: 'maps', frozen: true },
+        idempotencyKey: `adv-owner-freeze-${Date.now()}`,
+      },
+    );
+    expect(frz.status).toBe(200);
+    const unfrz = await req(
+      'POST',
+      '/admin/actions/provider.freeze/execute',
+      owner,
+      {
+        input: { serviceId: 'maps', frozen: false },
+        idempotencyKey: `adv-owner-unfreeze-${Date.now()}`,
+      },
+    );
+    expect(unfrz.status).toBe(200);
+    // No draft saved for maps: registry test reaches the handler
+    // and refuses honestly (400), never a legacy bypass.
+    const tst = await req(
+      'POST',
+      '/admin/actions/provider.test/execute',
+      owner,
+      {
+        input: { serviceId: 'maps' },
+        idempotencyKey: `adv-owner-test-${Date.now()}`,
+      },
+    );
+    expect(tst.status).toBe(400);
+    // Legacy expansion-center routes are gone for every actor.
+    for (const token of [undefined, customer, delegate, owner]) {
+      for (const path of [
+        '/admin/expansion-center/account',
+        '/admin/expansion-center/test',
+        '/admin/expansion-center/freeze',
+      ]) {
+        const r = await req('POST', path, token, { serviceId: 'maps' });
+        expect({ path, status: r.status }).toEqual({ path, status: 404 });
+      }
+    }
     // Activity owner (not platform owner) gets the import template.
     const tpl = await req(
       'GET',

@@ -7,14 +7,9 @@
 import {
   Module,
   Injectable,
-  Controller,
-  Post,
-  Body,
-  UseGuards,
   ForbiddenException,
   BadRequestException,
   ConflictException,
-  HttpCode,
   Optional,
   Inject,
 } from '@nestjs/common';
@@ -39,14 +34,8 @@ import {
 } from 'crypto';
 import { AppConfig, AuditLog, User } from '../entities';
 import { setTranslationFrozenCache } from '../content-i18n';
-import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import {
-  PermissionsGuard,
-  RequirePermissions,
-  assertExplicitPrepare,
-  platformOwnerEmail,
-} from '../rbac';
+import { assertExplicitPrepare, platformOwnerEmail } from '../rbac';
 
 // Owner identity lives in rbac.ts (shared with the destructive-route
 // guard); re-exported here so existing imports keep working.
@@ -1812,40 +1801,14 @@ export async function expansionCardPaymentFrozen(
   return services['card_payment']?.frozen === true;
 }
 
-/* Phase 1 action registry: status/draft/activate/rollback legacy
-   routes are REMOVED — they run only through POST
-   /admin/actions/:id/preview|execute (provider.status,
-   provider.draft.save, provider.activate, provider.rollback) so no
-   path bypasses the registry contract. account/test/freeze stay
-   legacy until their migration phase (classified in
-   action-registry/admin-route-classification.ts). */
-@Controller('admin/expansion-center')
-@UseGuards(JwtAuthGuard, PermissionsGuard)
-export class ExpansionCenterController {
-  constructor(private svc: ExpansionCenterService) {}
-  @RequirePermissions('admin.config')
-  @HttpCode(200)
-  @Post('account')
-  account(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionDraftDto) {
-    return this.svc.saveAccount(u, dto);
-  }
-  @RequirePermissions('admin.config')
-  @HttpCode(200)
-  @Post('test')
-  test(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) {
-    return this.svc.test(u, dto);
-  }
-  @RequirePermissions('admin.config')
-  @HttpCode(200)
-  @Post('freeze')
-  freeze(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionFreezeDto) {
-    return this.svc.freeze(u, dto);
-  }
-}
-
+/* Action registry: ALL expansion-centre operations run only
+   through POST /admin/actions/:id/preview|execute (provider.status,
+   provider.draft.save, provider.account.save, provider.test,
+   provider.freeze, provider.activate, provider.rollback) so no
+   path bypasses the registry contract. The legacy
+   /admin/expansion-center/* routes were removed 2026-12-22. */
 @Module({
   imports: [TypeOrmModule.forFeature([AppConfig, AuditLog, User])],
-  controllers: [ExpansionCenterController],
   providers: [ExpansionCenterService],
   exports: [ExpansionCenterService],
 })

@@ -649,39 +649,6 @@ export const ADMIN_ROUTE_CLASSIFICATION: AdminRouteClassification[] = [
   },
   {
     method: 'POST',
-    path: '/admin/expansion-center/account',
-    kind: 'legacy',
-    risk: 'medium',
-    status: 'legacy-pending-migration',
-    enabled: false,
-    permission: 'admin.config',
-    justification:
-      'POST /admin/expansion-center/account carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
-  },
-  {
-    method: 'POST',
-    path: '/admin/expansion-center/freeze',
-    kind: 'legacy',
-    risk: 'medium',
-    status: 'legacy-pending-migration',
-    enabled: false,
-    permission: 'admin.config',
-    justification:
-      'POST /admin/expansion-center/freeze carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
-  },
-  {
-    method: 'POST',
-    path: '/admin/expansion-center/test',
-    kind: 'legacy',
-    risk: 'medium',
-    status: 'legacy-pending-migration',
-    enabled: false,
-    permission: 'admin.config',
-    justification:
-      'POST /admin/expansion-center/test carries the admin.config decorator, but EXECUTION is platform-owner-only in the service (DB admin + owner email + step-up; a granted admin.config or another admin is refused) — it is NOT grantable-medium in effect. It still lacks the registry contract (bound preview/idempotency/audit), so it stays pending migration and disabled in the registry; listing it here does not enable it.',
-  },
-  {
-    method: 'POST',
     path: '/admin/hosting/payment/initiate',
     kind: 'legacy',
     risk: 'high',
