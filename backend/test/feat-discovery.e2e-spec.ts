@@ -124,15 +124,28 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
     admin = await login('01000000000', ownerPassword);
     await login('01000000001', seedPassword());
-    const { status: vs, body: vendors } = await req('GET', '/vendors', admin);
+    // Flake root (2026-12-22, 1/4 passed once then PASS x3): the
+    // fixtures MUST be picked from the PUBLIC (guest) vendor list,
+    // because every assertion below reads guest/customer lists.
+    // Picking others[0] from the ADMIN list was the bug: the admin
+    // list also carries owner-hidden vendors (the news section is
+    // seeded inactive/hidden, so its approved vendors are visible
+    // to admin but gated out of every public list), and the list
+    // order (createdAt DESC, id DESC over seed rows created in one
+    // transaction) makes others[0] effectively random per fresh
+    // DB — whenever it landed on a news vendor, that vendor was
+    // absent from the customer/guest lists and 3 of 4 tests failed
+    // (isFavorite of undefined, farIdx -1, favoritesFirst head).
+    // The public list is exactly the surface under test, so a
+    // fixture chosen from it can never be gated out underneath us.
+    const { status: vs, body: vendors } = await req('GET', '/vendors');
     expect(vs).toBe(200);
     const rest = (vendors as unknown as ApiBody[]).find((v) =>
       String(v.nameAr).includes('الشيف'),
     )!;
     expect(rest).toBeTruthy();
     restId = rest.id;
-    // A second approved vendor for the far point + a no-coords vendor
-    // (every seed vendor starts without coordinates).
+    // A second publicly-visible approved vendor for the far point.
     const others = (vendors as unknown as ApiBody[]).filter(
       (v) => v.id !== restId && v.status === 'approved',
     );
