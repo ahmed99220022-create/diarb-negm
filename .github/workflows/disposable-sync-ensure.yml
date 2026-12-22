@@ -1,0 +1,33 @@
+name: disposable sync-ensure merge probe
+on:
+  push:
+    branches: ['disposable/sync-ensure-merged-proof-20261222']
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: merge ensure onto synchronize (probe conflicts)
+        run: |
+          git config user.name disposable-proof
+          git config user.email disposable-proof@example.invalid
+          echo "HEAD=$(git rev-parse HEAD)"
+          git fetch origin 058f2cb4cf5a601ab8781ec339ff0ef2724df6f9
+          set +e
+          git merge --no-ff -m 'merge(ensure): 058f2cb4 onto synchronize afd83a62 (disposable proof)' FETCH_HEAD
+          echo "merge_exit=$?"
+          echo '--- conflicted files:'
+          git diff --name-only --diff-filter=U
+          echo '--- status:'
+          git status --porcelain | head -50
+          for f in $(git diff --name-only --diff-filter=U); do
+            echo "===== CONFLICT HUNKS $f"
+            grep -n -B3 -A25 '^<<<<<<<' "$f" | head -220
+          done
+          echo '--- diff stat vs afd (working tree):'
+          git diff --stat HEAD -- . ':!.github/workflows/disposable-sync-ensure.yml' | tail -30
