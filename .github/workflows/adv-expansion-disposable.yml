@@ -10,8 +10,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Read expansion core
+      - name: Service defs summary
         run: |
-          echo "===MODULE 936-1836==="
-          sed -n '936,1836p' backend/src/expansion-center/expansion-center.module.ts
-          echo "===ENDMODULE==="
+          echo "===DEFS==="
+          grep -nE "^\s+(id|testKind|freezeAllowed|critical|status|currentProvider):" backend/src/expansion-center/expansion-center.module.ts | head -160
+          echo "===IMPORTS 1-60==="
+          sed -n '1,60p' backend/src/expansion-center/expansion-center.module.ts
+          echo "===REGISTRY provider actions==="
+          grep -rnE "provider\.(status|draft|activate|rollback)|previewProviderAction|saveDraft|\.activate\(|\.rollback\(|getStatus" backend/src/action-registry/ | head -80
+          echo "===publicLinks callers==="
+          grep -rn "publicLinks()\|\.publicLinks" backend/src --include='*.ts' | grep -v spec | head -20
