@@ -1190,7 +1190,7 @@ export class Product {
   /** Price before discount (shown struck through on the product card). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   oldPrice?: number | null;
-  @Column({ nullable: true }) imageUrl?: string | null;
+  @Column({ type: 'varchar', nullable: true }) imageUrl?: string | null;
   /** الصورة الحالية مولّدة بالذكاء الاصطناعي — وسمها يصل للعميل
    *  ولا يضيع عند النشر (فحص المساعد P1-3). أي صورة يرفعها التاجر
    *  بنفسه تُصفّر العلم في مسار الكتابة. */
