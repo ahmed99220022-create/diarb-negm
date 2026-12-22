@@ -1686,7 +1686,19 @@ export function resolveBilingualUpdate(
     // and regenerates; provenance is not stored on the pair.
     const arWasGenerated =
       !oAr || detectContentLang(oAr) === 'en' || oAr === arabicVersionOf(oEn);
-    return { ar: arWasGenerated ? arabicVersionOf(nEn) : oAr, en: nEn };
+    if (!arWasGenerated) return { ar: oAr, en: nEn };
+    // Notify7 proof (live DB/HTTP): a manual English translation
+    // edit («My Special Kofta») regenerated the Arabic original
+    // into a mixed-script «My Special كفتة» — the generated twin
+    // still carried Latin words, i.e. generation was partial.
+    // A partial regeneration must never overwrite the stored
+    // Arabic: keep it (the pair is the owner's manual translation
+    // of the same content). Clean full-Arabic regeneration of a
+    // generated twin (English-original edit) still applies.
+    const regeneratedAr = arabicVersionOf(nEn);
+    if (oAr && (!regeneratedAr || /[A-Za-z]/.test(regeneratedAr)))
+      return { ar: oAr, en: nEn };
+    return { ar: regeneratedAr, en: nEn };
   }
   return bilingualPair(nAr, nEn);
 }
