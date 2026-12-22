@@ -10,18 +10,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Fields meta rbac stepup
+      - name: Registry provider handlers
         run: |
-          echo "===FIELDS==="
-          sed -n '64,130p' backend/src/expansion-center/expansion-center.module.ts
-          grep -nE "fields:|providerField|linkField|secretField|accountField" backend/src/expansion-center/expansion-center.module.ts | head -80
-          echo "===META KEYS==="
-          sed -n '660,935p' backend/src/expansion-center/expansion-center.module.ts | grep -E "^  [a-z_]+: \{|autoApplyAr|externalStepAr" | head -80
-          echo "===EFFECT KEYS==="
-          sed -n '891,935p' backend/src/expansion-center/expansion-center.module.ts
-          echo "===publicLinks callers==="
-          grep -rn "publicLinks" backend/src --include='*.ts' | head -30
-          echo "===rbac owner/prepare==="
-          grep -n -A 40 "function platformOwnerEmail\|assertExplicitPrepare" backend/src/rbac.ts | head -110
-          echo "===stepup==="
-          grep -rn -A 45 "export async function assertStepUpFor" backend/src/auth/session-revoke.ts | head -60
+          echo "===HANDLERS==="
+          grep -rn "provider\." backend/src/action-registry/*.ts | grep -v spec | head -40
+          grep -rln "ExpansionCenterService" backend/src --include='*.ts' | grep -v spec
+          echo "===expansionMapsBase frontend==="
+          grep -n -B3 -A12 "expansionMapsBase" frontend/index.html | head -60
+          echo "===public-settings expansionLinks==="
+          grep -rn -B3 -A6 "expansionLinks" backend/src/ops/ops.module.ts | head -40
