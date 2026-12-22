@@ -405,6 +405,18 @@ describe('budget-alerts (Ahmed 2026-12-08)', () => {
     });
     expect([200, 201]).toContain(b.status);
     expect((await alertsFor(owner, catBId)).mine.length).toBe(0);
+    // An earlier alert send may have pruned the owner's dead FCM
+    // subscription (404/410 now that the fixture key is a real
+    // on-curve point and encryption succeeds) — re-subscribe so the
+    // manual-check push summary below is deterministic.
+    const resub = await req(
+      'POST',
+      '/push/subscriptions',
+      owner,
+      deadPushSubscription(),
+    );
+    expect([200, 201]).toContain(resub.status);
+    expect(resub.body.subscribed).toBe(true);
     const chk = await req(
       'POST',
       '/finance/budget-alerts/check',

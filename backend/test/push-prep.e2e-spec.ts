@@ -304,7 +304,13 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     expect(del.body.removed).toBe(true);
     const empty = await req('GET', '/push/subscriptions', a.token);
     expect(empty.body).toHaveLength(0);
-    const testAfter = await req('POST', '/push/test', a.token, {});
+    // P2-6 cooldown (434b2058): a second test push for the same user
+    // inside a minute is 429 — pin it, then use a fresh user (no
+    // subscriptions, no cooldown) for the zero-subscriptions shape.
+    const cooldown = await req('POST', '/push/test', a.token, {});
+    expect(cooldown.status).toBe(429);
+    const c = await freshCustomer();
+    const testAfter = await req('POST', '/push/test', c.token, {});
     expect(testAfter.body).toEqual({
       subscriptions: 0,
       sent: 0,
