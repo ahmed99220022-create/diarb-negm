@@ -295,6 +295,7 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
         nameAr: `خدمة تقارير ${Date.now()}`,
         price: 100,
         kind: 'service',
+        categoryId: restaurant.vendor.categoryId,
         stock: 100,
       },
     );

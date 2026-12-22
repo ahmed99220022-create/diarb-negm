@@ -162,6 +162,7 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
       nameAr: `خدمة إلغاء حجز ${Date.now()}`,
       price: 100,
       kind: 'service',
+      categoryId: vendor.categoryId,
       stock: 100,
     });
     if (![200, 201].includes(created.status))
