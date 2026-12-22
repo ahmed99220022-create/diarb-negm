@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: updatePlan in specs
-        run: grep -rn 'updatePlan' backend/src backend/test --include='*.ts' | head -n 60; true
-      - name: package scripts
-        run: sed -n '1,60p' backend/package.json
+      - name: service class fields
+        run: |
+          grep -n 'export class PeopleService\|class PeopleService' backend/src/people/people.module.ts
+          sed -n '900,1000p' backend/src/people/people.module.ts
