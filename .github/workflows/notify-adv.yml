@@ -10,17 +10,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: dump-core
+      - name: ranges
         run: |
-          wc -l backend/src/push/*.ts backend/src/whatsapp/*.ts backend/src/notification-copy.ts backend/src/company-notify.ts backend/src/option-toggles.ts
-          for f in backend/src/push/private-mask.ts backend/src/whatsapp/whatsapp.module.ts backend/src/notification-copy.ts; do echo "===== $f ====="; cat "$f"; done
-      - name: dump-push-head
+          echo "===== whatsapp 760-1240 ====="; sed -n '760,1240p' backend/src/whatsapp/whatsapp.module.ts
+          echo "===== push send 1800-2150 ====="; sed -n '1800,2150p' backend/src/push/push.module.ts
+      - name: notif-controller
         run: |
-          echo "===== push.module.ts (1-400) ====="; sed -n '1,400p' backend/src/push/push.module.ts
-      - name: routes-and-entities
-        run: |
-          echo "== notification routes =="; grep -rn --include='*.ts' -E "@(Get|Post|Patch|Delete)\('[^']*notif|@Controller\('[^']*notif" backend/src | grep -v spec | head -40
-          echo "== Notification entity =="; grep -n -A30 "class Notification" backend/src/entities.ts | head -60
-          echo "== notify helpers signatures =="; grep -rn --include='*.ts' -E "async (notify|sendNotification|createNotification|pushTo|notifyUser|notifyUsers|broadcast)" backend/src | grep -v spec | head -60
-          echo "== whatsapp send call sites =="; grep -rn --include='*.ts' -iE "whatsapp\.(send|notify)|sendWhatsApp|waSend" backend/src | grep -v spec | head -60
-          echo "== dedupe/idempot in notif/push =="; grep -rn --include='*.ts' -iE "dedupe|dedup|idempoten" backend/src/push backend/src/whatsapp backend/src/notification-copy.ts backend/src/company-notify.ts | head -40
+          echo "===== people notifications controller ====="; sed -n '18303,18750p' backend/src/people/people.module.ts
+          echo "===== notification-copy exports ====="; grep -n "^export" backend/src/notification-copy.ts
+          echo "===== settingsCache uses ====="; grep -n "settingsCache" backend/src/whatsapp/whatsapp.module.ts
+          echo "===== mask call sites ====="; grep -rn "maskPrivateForPush\|maskPhonesForPush" backend/src --include='*.ts' | grep -v spec | grep -v private-mask
