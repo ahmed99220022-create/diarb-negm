@@ -1754,7 +1754,9 @@ export class PeopleService {
         userId,
       },
     );
-    return this.courierView(saved);
+    // Self response: the applicant reads his own note/license back
+    // (courierView allowlist keeps them self-only for other readers).
+    return this.courierView(saved, true);
   }
   async registerCourier(userId: string, dto: CourierRegisterDto) {
     if (!dto.gpsAcknowledged) {
