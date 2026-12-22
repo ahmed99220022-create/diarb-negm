@@ -54,6 +54,7 @@ import {
   CanActivate,
   ExecutionContext,
   InternalServerErrorException,
+  ServiceUnavailableException,
   UseInterceptors,
   UseFilters,
   UploadedFile,
@@ -7241,19 +7242,27 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       messageAr: AI_IMAGE_STATE_AR.rejected,
     };
   }
-  /** هل الرابط صورة AI معتمدة لهذا النشاط؟ (حفظ منتج جديد بعد موافقة) */
+  /** هل الرابط صورة AI معتمدة لهذا النشاط؟ (حفظ منتج جديد بعد موافقة)
+   *  Fail-closed (2026-12-22): خطأ DB هنا كان يعيد false فينشر
+   *  الإنشاء/الاستيراد/التعديل صورة مولّدة بلا لافتة صامتًا.
+   *  كل المستدعين مسارات كتابة قبل أي حفظ، فالرفض بـ503 وإعادة
+   *  المحاولة هو السلوك الأشد الصحيح: لا نشر بلا لافتة، ولا
+   *  لافتة مزوّرة لصورة عادية عند تعذّر التحقق. بلا رابط لا
+   *  استعلام أصلًا، فالحفظ بلا صورة لا يتأثر. */
   private async aiImageUrlIsGenerated(
     vendorId: string,
     url: unknown,
   ): Promise<boolean> {
-    if (typeof url !== 'string' || !url) return false;
+    if (typeof url !== 'string' || !url.trim()) return false;
     try {
       const row = await this.aiImageRepo().findOne({
-        where: { vendorId, state: 'approved', publishedUrl: url },
+        where: { vendorId, state: 'approved', publishedUrl: url.trim() },
       });
       return !!row;
     } catch {
-      return false;
+      throw new ServiceUnavailableException(
+        'مش قادرين نتأكد من مصدر صورة المنتج دلوقتي — ما اتحفظش حاجة، حاول مرة أخرى بعد شوية.',
+      );
     }
   }
 
@@ -9342,7 +9351,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       typeof merged.description === 'string' ? merged.description.trim() : '';
     p.price = roundPrice(merged.price);
     p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice) : null;
-    const _prevImageUrl = p.imageUrl;
     p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
       nameAr: p.nameAr,
       description: p.description,
@@ -9350,7 +9358,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       categoryName: cat?.nameAr ?? null,
       kind: p.kind ?? 'product',
     });
-    if (p.imageUrl !== _prevImageUrl)
+    // اللافتة تُشتق من مصدرية الرابط الجديد عند تغيير الصورة
+    // فعليًا مقارنة بما قبل التعديل (oldImageUrl) — المقارنة
+    // السابقة كانت بعد Object.assign فلا تتغير أبدًا لروابط
+    // آمنة، فتبقى لافتة قديمة على صورة جديدة أو تضيع لافتة AI.
+    // صورة لم تتغير تحتفظ بلافتتها بلا استعلام، وخطأ DB عند
+    // التغيير يرفض التعديل قبل المعاملة (fail-closed أعلاه).
+    if (rest.imageUrl !== undefined && p.imageUrl !== oldImageUrl)
       p.imageAiGenerated = await this.aiImageUrlIsGenerated(
         p.vendorId,
         p.imageUrl,
