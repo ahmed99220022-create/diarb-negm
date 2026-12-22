@@ -61,10 +61,50 @@ describe('ADV6 P1-9/P2-22 general waitlist gates + seat hold', () => {
   });
   it('offered on expiry, delete and reschedule too', () => {
     const src = commerce();
-    const calls = src.split('offerFreedSlotToGeneralWaitlist').length - 1;
-    // definition + cancel + cancel-waitlist + expiry + delete +
-    // afterReschedule + escalation >= 7 mentions
-    expect(calls).toBeGreaterThanOrEqual(7);
+    // ADV8 P1-2 superseded the direct calls with ONE coordinated
+    // funnel: emergency waitlist first, general ONLY when no
+    // emergency offer was made (one freed seat, one offer — the
+    // old unconditional dual offer is gone, a stricter contract).
+    const funnel = src.slice(
+      src.indexOf('private async offerFreedBookingCoordinated'),
+      src.indexOf('private async offerSlotToWaitlist'),
+    );
+    expect(funnel).toContain('offerFreedSlotToWaitlist(b)');
+    expect(funnel).toContain('offerSlotToWaitlist(');
+    // both funnel arms short-circuit before the general offer
+    expect(funnel.split('if (emergency) return true;').length - 1).toBe(2);
+    expect(
+      funnel.indexOf('if (emergency) return true;'),
+    ).toBeLessThan(funnel.indexOf('offerFreedSlotToGeneralWaitlist(b)'));
+    // every seat-freeing door goes through the funnel: regroup,
+    // cancel-waitlist, reminder expiry, reschedule, cancel,
+    // stale-expiry, refund, delete = 8 coordinated call sites
+    const coordinated =
+      src.split('this.offerFreedBookingCoordinated(').length -
+      1 +
+      (src.split('this.offerFreedSlotCoordinated(').length - 1);
+    expect(coordinated).toBeGreaterThanOrEqual(8);
+    for (const door of [
+      'regroupEmergencyPatients',
+      'cancelBookingWaitlist',
+      'remindUpcomingBookings',
+      'afterReschedule',
+      'cancelBookingLocked',
+      'expireStaleAwaitingBookings',
+      'refundBooking',
+      'deleteBookingLocked',
+    ]) {
+      const at = src.indexOf(`async ${door}`);
+      expect(at).toBeGreaterThan(-1);
+      expect(src.slice(at, at + 30000)).toContain('Coordinated(');
+    }
+    // no bypass: direct general offers exist ONLY inside the two
+    // funnel arms + escalation fallback + the definition itself
+    expect(src.split('offerFreedSlotToGeneralWaitlist').length - 1).toBe(4);
+    const esc = src.slice(src.indexOf('async escalateExpiredWaitlistOffers'));
+    expect(esc.slice(0, 12000)).toContain(
+      'await this.offerFreedSlotToGeneralWaitlist({',
+    );
   });
 });
 

@@ -33,16 +33,36 @@ describe('product rules audit 2026-12-15', () => {
     expect(CATEGORIES_19).toHaveLength(19);
     expect(new Set(CATEGORIES_19.map((c) => c[0])).size).toBe(19);
     const catalog = src('catalog/catalog.module.ts');
-    // R3 EN residue: rows pass through fillContentI18nOnRead (shallow
-    // copy, isActive preserved) before the same guest filter.
-    expect(catalog).toContain(
-      'const filled = rows.map((c) =>\n      fillContentI18nOnRead(c as unknown as Record<string, unknown>),\n    );',
+    // Coverage-API P2-1/P2-4 superseded the guest-only filter:
+    // full list ONLY for platform-owner or unscoped
+    // categories.manage (veto-filtered); every other signed-in
+    // account is filtered exactly like a guest, at the DB query
+    // (active + news row) and again after i18n fill, with news
+    // decided by its timed visibility — never by isActive alone.
+    const list = catalog.slice(
+      catalog.indexOf('async listCategories('),
+      catalog.indexOf('private async categoryNameTaken('),
     );
-    expect(catalog).toContain(
-      'return requester\n      ? filled\n      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);',
+    expect(list).toContain("eff.authorityLevel === 'platform-owner'");
+    expect(list).toContain('platformOptionVeto(this.ds, requester.id, [');
+    expect(list).toContain("'categories.manage',");
+    expect(list).toContain('!eff.scopeVendorId');
+    expect(list).toContain(
+      '...(full ? {} : { where: [{ isActive: true }, { slug: \'news\' }] }),',
     );
-    expect(catalog).toContain(
-      '@UseGuards(OptionalJwtGuard)\n  @Get()\n  list(@CurrentUser() u?: AuthedUser)',
+    expect(list).toContain('parsePagination(page, 500, 500)');
+    expect(list).toContain('if (!full) return fillContentI18nOnRead(row, stale);');
+    expect(list).toContain('if (full) return filled;');
+    expect(list).toContain('newsSectionEffectivelyVisible(');
+    expect(list).toContain("if (row.slug === 'news') return newsVisible;");
+    expect(list).toContain('return row.isActive !== false;');
+    // controller: optional auth (guest allowed), pagination params
+    // forwarded to the same guarded service method
+    const ctl = catalog.slice(catalog.indexOf("export class CategoriesController"));
+    expect(ctl.slice(0, 600)).toContain('@UseGuards(OptionalJwtGuard)');
+    expect(ctl.slice(0, 600)).toContain('@CurrentUser() u?: AuthedUser');
+    expect(ctl.slice(0, 600)).toContain(
+      'return this.svc.listCategories(u, { limit, offset, page });',
     );
     expect(FE).toContain('newsVisible: false');
   });
