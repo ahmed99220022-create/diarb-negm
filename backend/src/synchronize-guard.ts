@@ -208,7 +208,7 @@ export function synchronizeLockUnsafeReason(
   if ((env.DB_POOL_MODE ?? '').trim().toLowerCase() === 'transaction')
     return 'DB_POOL_MODE=transaction';
   const url = env.DATABASE_URL ?? '';
-  if (/:6543[/\?]/.test(url) || url.includes('pgbouncer=true'))
+  if (/:6543[/?]/.test(url) || url.includes('pgbouncer=true'))
     return 'DATABASE_URL looks like a transaction-mode pooler (port 6543 / pgbouncer=true)';
   return null;
 }
@@ -445,7 +445,7 @@ async function defaultSynchronizeRunner(
     synchronize: false,
     logging: false,
     extra: { max: 2, connectionTimeoutMillis: 5000 },
-  } as DataSourceOptions);
+  });
   await ds.initialize();
   try {
     await ds.synchronize();

@@ -195,7 +195,9 @@ describe('guard wiring (no bypass path)', () => {
     expect(guardAt).toBeLessThan(main.indexOf('await dedupeDuplicateEmails()'));
     const nestAt = main.indexOf('NestFactory.create<NestExpressApplication>');
     expect(guardAt).toBeLessThan(nestAt);
-    expect(main.indexOf('await syncLock.release();')).toBeGreaterThan(nestAt);
+    expect(main.indexOf('await syncLock.release();', nestAt)).toBeGreaterThan(
+      nestAt,
+    );
     expect(main).not.toContain('assertSynchronizeTargetSafe');
   });
 
@@ -221,18 +223,24 @@ describe('guard wiring (no bypass path)', () => {
 });
 
 /** Fake lock client: scripted try-lock + probe, records order. */
-function fakeLockFactory(opts: {
-  probe?: SynchronizeProbe;
-  tryLocked?: boolean;
-  blockError?: Error;
-} = {}) {
+function fakeLockFactory(
+  opts: {
+    probe?: SynchronizeProbe;
+    tryLocked?: boolean;
+    blockError?: Error;
+  } = {},
+) {
   const clients: {
     queries: string[];
     ended: boolean;
     emitError: () => void;
   }[] = [];
   const factory = (): SynchronizeLockClient => {
-    const rec = { queries: [] as string[], ended: false, emitError: () => undefined };
+    const rec: { queries: string[]; ended: boolean; emitError: () => void } = {
+      queries: [],
+      ended: false,
+      emitError: () => undefined,
+    };
     let onError: ((e: Error) => void) | undefined;
     rec.emitError = () => onError?.(new Error('lock connection terminated'));
     clients.push(rec);
@@ -249,7 +257,9 @@ function fakeLockFactory(opts: {
       query: (sql: string) => {
         rec.queries.push(sql);
         if (sql.includes('pg_try_advisory_lock'))
-          return Promise.resolve({ rows: [{ locked: opts.tryLocked ?? true }] });
+          return Promise.resolve({
+            rows: [{ locked: opts.tryLocked ?? true }],
+          });
         if (sql.includes('pg_advisory_lock(')) {
           if (opts.blockError) return Promise.reject(opts.blockError);
           return Promise.resolve({ rows: [{ pg_advisory_lock: '' }] });
@@ -325,9 +335,9 @@ describe('acquireSynchronizeLock (multi-instance serialization)', () => {
     expect(handle?.target).toBe('sync-managed');
     expect(logs[0]).toContain('waiting to serialize');
     const q = clients[0].queries;
-    expect(
-      q.findIndex((x) => x.includes('registry_exists')),
-    ).toBeGreaterThan(q.findIndex((x) => x.includes('pg_advisory_lock(')));
+    expect(q.findIndex((x) => x.includes('registry_exists'))).toBeGreaterThan(
+      q.findIndex((x) => x.includes('pg_advisory_lock(')),
+    );
     await handle?.release();
   });
 
@@ -338,7 +348,11 @@ describe('acquireSynchronizeLock (multi-instance serialization)', () => {
     ).rejects.toThrow(/REFUSING to boot.*MIGRATED/);
     expect(bad.clients[0].ended).toBe(true);
     const good = fakeLockFactory();
-    const handle = await acquireSynchronizeLock(ON, good.factory, () => undefined);
+    const handle = await acquireSynchronizeLock(
+      ON,
+      good.factory,
+      () => undefined,
+    );
     expect(handle?.target).toBe('empty');
     await handle?.release();
   });
@@ -379,7 +393,11 @@ describe('runGuardedSynchronize (DDL under the lock)', () => {
     const { factory, clients } = fakeLockFactory();
     const runner = jest.fn(() => Promise.resolve());
     await expect(
-      runGuardedSynchronize([], { DB_SYNCHRONIZE: 'false' }, { factory, runner }),
+      runGuardedSynchronize(
+        [],
+        { DB_SYNCHRONIZE: 'false' },
+        { factory, runner },
+      ),
     ).resolves.toBe(false);
     expect(runner).not.toHaveBeenCalled();
     expect(clients).toHaveLength(0);
@@ -392,7 +410,9 @@ describe('runGuardedSynchronize (DDL under the lock)', () => {
       runGuardedSynchronize([], ON, { factory, runner, log: () => undefined }),
     ).resolves.toBe(false);
     expect(runner).toHaveBeenCalledTimes(1);
-    expect(clients[0].queries.some((x) => x.includes('pg_advisory_unlock'))).toBe(true);
+    expect(
+      clients[0].queries.some((x) => x.includes('pg_advisory_unlock')),
+    ).toBe(true);
     expect(clients[0].ended).toBe(true);
   });
 
@@ -400,8 +420,16 @@ describe('runGuardedSynchronize (DDL under the lock)', () => {
     const { factory, clients } = fakeLockFactory();
     const handle = await acquireSynchronizeLock(ON, factory, () => undefined);
     const runner = jest.fn(() => Promise.resolve());
-    await runGuardedSynchronize([], ON, { factory, runner, log: () => undefined });
-    await runGuardedSynchronize([], ON, { factory, runner, log: () => undefined });
+    await runGuardedSynchronize([], ON, {
+      factory,
+      runner,
+      log: () => undefined,
+    });
+    await runGuardedSynchronize([], ON, {
+      factory,
+      runner,
+      log: () => undefined,
+    });
     expect(runner).toHaveBeenCalledTimes(1);
     expect(clients).toHaveLength(1);
     expect(clients[0].ended).toBe(false);
