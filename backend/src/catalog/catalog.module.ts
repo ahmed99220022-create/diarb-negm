@@ -8846,12 +8846,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       if (!actor || actor.role !== 'admin')
         throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
-    // Food-extra F-11: same first-subscription gate as create.
-    {
-      const actor = await this.users.findOne({ where: { id: ownerId } });
-      if (actor?.role !== 'admin')
-        await this.people.assertFirstSubscriptionPaid(v.id);
-    }
+    // No first-subscription/suspended gate here (R18 B-05,
+    // 2026-12-22): deleting your own product is cleanup, not
+    // publishing — a suspended/unpaid vendor must still be able
+    // to remove it. Create/update keep the gate; the freeze
+    // guard above and the ordered/booked 409 below still apply.
     // Food-extra F-12: refuse deleting ordered/booked product.
     const [itemRefs, bookingRefs] = await Promise.all([
       this.ds.getRepository(OrderItem).count({ where: { productId: id } }),
