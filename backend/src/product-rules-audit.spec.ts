@@ -48,17 +48,21 @@ describe('product rules audit 2026-12-15', () => {
     expect(list).toContain("'categories.manage',");
     expect(list).toContain('!eff.scopeVendorId');
     expect(list).toContain(
-      '...(full ? {} : { where: [{ isActive: true }, { slug: \'news\' }] }),',
+      "...(full ? {} : { where: [{ isActive: true }, { slug: 'news' }] }),",
     );
     expect(list).toContain('parsePagination(page, 500, 500)');
-    expect(list).toContain('if (!full) return fillContentI18nOnRead(row, stale);');
+    expect(list).toContain(
+      'if (!full) return fillContentI18nOnRead(row, stale);',
+    );
     expect(list).toContain('if (full) return filled;');
     expect(list).toContain('newsSectionEffectivelyVisible(');
     expect(list).toContain("if (row.slug === 'news') return newsVisible;");
     expect(list).toContain('return row.isActive !== false;');
     // controller: optional auth (guest allowed), pagination params
     // forwarded to the same guarded service method
-    const ctl = catalog.slice(catalog.indexOf("export class CategoriesController"));
+    const ctl = catalog.slice(
+      catalog.indexOf('export class CategoriesController'),
+    );
     expect(ctl.slice(0, 600)).toContain('@UseGuards(OptionalJwtGuard)');
     expect(ctl.slice(0, 600)).toContain('@CurrentUser() u?: AuthedUser');
     expect(ctl.slice(0, 600)).toContain(

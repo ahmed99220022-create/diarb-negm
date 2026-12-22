@@ -73,9 +73,9 @@ describe('ADV6 P1-9/P2-22 general waitlist gates + seat hold', () => {
     expect(funnel).toContain('offerSlotToWaitlist(');
     // both funnel arms short-circuit before the general offer
     expect(funnel.split('if (emergency) return true;').length - 1).toBe(2);
-    expect(
-      funnel.indexOf('if (emergency) return true;'),
-    ).toBeLessThan(funnel.indexOf('offerFreedSlotToGeneralWaitlist(b)'));
+    expect(funnel.indexOf('if (emergency) return true;')).toBeLessThan(
+      funnel.indexOf('offerFreedSlotToGeneralWaitlist(b)'),
+    );
     // every seat-freeing door goes through the funnel: regroup,
     // cancel-waitlist, reminder expiry, reschedule, cancel,
     // stale-expiry, refund, delete = 8 coordinated call sites
