@@ -128,15 +128,15 @@ describe('SFB P1 dynamic (API + PG, synthetic)', () => {
       V[role] = { vendorId: vid, productId: pid };
       await pg.query(
         `UPDATE vendors SET "nameAr" = $2, "nameEn" = $2, phone = $3,
-           status = 'approved', "activityFrozen" = false,
-           "activationState" = 'active', "trialEndsAt" = NULL,
-           "pendingTerms" = NULL
+         status = 'approved', "activityFrozen" = false,
+         "activationState" = 'active', "trialEndsAt" = NULL,
+         "pendingTerms" = NULL
          WHERE id = $1`,
         [vid, `${MARK} ${role}`, BIZ_PHONE],
       );
       await pg.query(
         `UPDATE products SET "nameAr" = $2, "nameEn" = $2,
-           "categoryId" = $3, "isAvailable" = true, stock = 5 WHERE id = $1`,
+         "categoryId" = $3, "isAvailable" = true, stock = 5 WHERE id = $1`,
         [pid, `${MARK}prod ${role}`, cat],
       );
     }
@@ -205,14 +205,14 @@ describe('SFB P1 dynamic (API + PG, synthetic)', () => {
       V[role] = { vendorId: vid, productId: pid };
       await pg.query(
         `UPDATE vendors SET "nameAr" = $2, status = 'approved',
-           "categoryId" = $3, "activityFrozen" = $4,
-           "activationState" = 'active', "pendingTerms" = NULL
+         "categoryId" = $3, "activityFrozen" = $4,
+         "activationState" = 'active', "pendingTerms" = NULL
          WHERE id = $1`,
         [vid, `${MARK} ${role}`, pharmCat, frozen],
       );
       await pg.query(
         `UPDATE products SET "nameAr" = $2, "nameEn" = $2,
-           "categoryId" = $3 WHERE id = $1`,
+         "categoryId" = $3 WHERE id = $1`,
         [pid, `${MARK}drug ${role}`, pharmCat],
       );
     }
@@ -431,19 +431,19 @@ describe('SFB P1 dynamic (API + PG, synthetic)', () => {
     await pg.query(
       `INSERT INTO banners (id, title, text, active, "sortOrder", "startsAt", "endsAt", "createdAt", "updatedAt")
        SELECT gen_random_uuid(), 'SFB22 future ' || g, 'x', true, -1000 + g,
-              now() + interval '7 days', NULL, now(), now()
+            now() + interval '7 days', NULL, now(), now()
          FROM generate_series(1, 201) g`,
     );
     const live = await pg.query(
       `INSERT INTO banners (id, title, text, active, "sortOrder", "startsAt", "endsAt", "createdAt", "updatedAt")
        VALUES (gen_random_uuid(), 'SFB22 live', 'x', true, 9999,
-               now() - interval '1 hour', now() + interval '1 hour', now(), now())
+             now() - interval '1 hour', now() + interval '1 hour', now(), now())
        RETURNING id`,
     );
     await pg.query(
       `INSERT INTO banners (id, title, text, active, "sortOrder", "startsAt", "endsAt", "createdAt", "updatedAt")
        VALUES (gen_random_uuid(), 'SFB22 expired', 'x', true, -2000,
-               now() - interval '2 days', now() - interval '1 day', now(), now())`,
+             now() - interval '2 days', now() - interval '1 day', now(), now())`,
     );
     const r = await req('GET', '/banners');
     expect(r.status).toBe(200);
