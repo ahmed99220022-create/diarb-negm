@@ -17,6 +17,7 @@ async function main() {
     price numeric, note text, status varchar, "createdAt" timestamptz)`);
   await c.query(`CREATE TABLE audit_log (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), action varchar,
+    "actorId" uuid,
     "resourceId" uuid, details jsonb, "createdAt" timestamptz DEFAULT now())`);
   await c.query('INSERT INTO service_requests VALUES ($1, $2)', [RID, 'open']);
   for (let i = 0; i < 299; i++) {
@@ -99,6 +100,54 @@ async function main() {
   const seen = await tx2;
   console.log('tx2 sees after commit:', seen);
   if (seen !== 'confirmed') throw new Error('tx2 did not see confirmed');
+  // Seeker-save cap ledger SQL shape from createSeeker
+  // (remaining3): 10 saves in 24h for the actor; another actor
+  // and a stale row must not count.
+  const CUST = '11111111-1111-4111-8111-111111111111';
+  for (let i = 0; i < 10; i++) {
+    await c.query(
+      `INSERT INTO audit_log (action, "actorId", "resourceId", details)
+       VALUES ('seeker_profile.saved', $1, $2, '{"isNew":false}')`,
+      [CUST, RID],
+    );
+  }
+  await c.query(
+    `INSERT INTO audit_log (action, "actorId", "resourceId", details, "createdAt")
+     VALUES ('seeker_profile.saved', $1, $2, '{}', now() - interval '25 hours'),
+            ('seeker_profile.saved', $3, $2, '{}', now())`,
+    [CUST, RID, VID],
+  );
+  const seekerCnt = await c.query(
+    `SELECT count(*)::int AS n FROM audit_log
+      WHERE "actorId" = $1
+        AND action = 'seeker_profile.saved'
+        AND "createdAt" >= now() - interval '24 hours'`,
+    [CUST],
+  );
+  console.log('seeker save count:', seekerCnt.rows[0].n);
+  if (seekerCnt.rows[0].n !== 10) throw new Error('seeker count != 10');
+  // Advisory-lock serialisation shape from createSeeker: a second
+  // save for the same user blocks until the first tx commits, so
+  // the ledger count cannot race past the cap.
+  await c.query('BEGIN');
+  await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+    `seeker-profile:${CUST}`,
+  ]);
+  let advDone = false;
+  const adv = (async () => {
+    await c2.query('BEGIN');
+    await c2.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      `seeker-profile:${CUST}`,
+    ]);
+    advDone = true;
+    await c2.query('ROLLBACK');
+  })();
+  await new Promise((r) => setTimeout(r, 700));
+  console.log('seeker tx2 blocked on advisory lock:', !advDone);
+  if (advDone) throw new Error('seeker tx2 did not block');
+  await c.query('COMMIT');
+  await adv;
+  console.log('seeker tx2 proceeded after commit:', advDone);
   await c2.end();
   await c.end();
   console.log('PG FOLLOW-UP CHECK PASS');
