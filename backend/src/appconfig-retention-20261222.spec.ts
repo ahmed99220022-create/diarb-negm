@@ -48,6 +48,11 @@ describe('app_config retention cleanup', () => {
     expect(catalog).toContain("value->>'createdAt' ~ ${isoDate}");
     expect(catalog).toContain("COALESCE(value->>'expiresAt', '') !~ ${isoDate}");
     expect(catalog).toContain("COALESCE(value->>'createdAt', '') !~ ${isoDate}");
+    // Offset/year must stay cast-safe: +99:99 and year 0000 matched
+    // the looser shape and could still poison the whole DELETE.
+    expect(catalog).toContain('(19|20|21)');
+    expect(catalog).toContain('14:?00');
+    expect(catalog).not.toContain('[+-][0-9]{2}:?[0-9]{2}');
     // The unguarded pre-fix shape (cast as the sole condition).
     expect(catalog).not.toContain(
       "key LIKE 'product-import-preview:%'\n                   AND (value->>'expiresAt')::timestamptz",

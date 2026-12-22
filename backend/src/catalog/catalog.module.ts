@@ -8404,7 +8404,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // ever cleaned again, and dateless rows leaked forever.
       // Guard the cast with a strict ISO regex (valid month/day/
       // hour ranges; Feb 29 deliberately excluded so the cast can
-      // never throw) and fall back to the updatedAt column age
+      // never throw; year pinned to 19xx-21xx and the UTC offset
+      // to real-world displacements, since e.g. +99:99 or year
+      // 0000 matched the looser shape and could still poison the
+      // cast) and fall back to the updatedAt column age
       // for rows without a usable stored date. Retention windows
       // unchanged: preview at expiry (dateless: 1 day after last
       // write, far past the 2h window), batch/idem/latest 31 days.
@@ -8412,10 +8415,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // retention-policy sign-off (deleting latest/idem after 31d
       // ends undo/idempotent-replay for that batch).
       const isoDate =
-        "'^\\d{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])" +
+        "'^(19|20|21)\\d{2}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])" +
         '|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)' +
         "T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?" +
-        "(Z|[+-][0-9]{2}:?[0-9]{2})?$'";
+        "(Z|[+-]((0[0-9]|1[0-3]):?[0-5][0-9]|14:?00))?$'";
       await dsAny
         .query(
           `DELETE FROM app_config
