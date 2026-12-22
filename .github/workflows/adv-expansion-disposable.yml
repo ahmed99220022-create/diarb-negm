@@ -10,12 +10,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Registry provider handlers
+      - name: Env and registry defs
         run: |
-          echo "===HANDLERS==="
-          grep -rn "provider\." backend/src/action-registry/*.ts | grep -v spec | head -40
-          grep -rln "ExpansionCenterService" backend/src --include='*.ts' | grep -v spec
-          echo "===expansionMapsBase frontend==="
-          grep -n -B3 -A12 "expansionMapsBase" frontend/index.html | head -60
-          echo "===public-settings expansionLinks==="
-          grep -rn -B3 -A6 "expansionLinks" backend/src/ops/ops.module.ts | head -40
+          echo "===spec env==="
+          grep -n "process.env" backend/src/expansion-center/expansion-center.spec.ts
+          echo "===master key fn==="
+          grep -rn -A 25 "function cardGatewayMasterKey" backend/src/card-gateway/card-gateway-credentials.ts | head -35
+          echo "===registry provider defs 390-510==="
+          sed -n '390,515p' backend/src/action-registry/action-registry.ts
+          echo "===handlers module 90-150==="
+          sed -n '90,155p' backend/src/action-registry/action-registry.module.ts
