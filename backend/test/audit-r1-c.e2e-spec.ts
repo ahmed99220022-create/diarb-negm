@@ -301,6 +301,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     vendorId: string,
     categoryId: string,
     price = 120,
+    kind: 'product' | 'service' = 'product',
   ) {
     return req('POST', `/vendors/${vendorId}/products`, token, {
       description: 'وصف منتج اختبار',
@@ -308,6 +309,7 @@ describe('Audit R1 team C — sections 11-15', () => {
       categoryId,
       price,
       stock: 100,
+      kind,
     });
   }
   /** يوم القاهرة (الخادم يحسب الاستحقاق بتوقيت Africa/Cairo). */
@@ -387,11 +389,16 @@ describe('Audit R1 team C — sections 11-15', () => {
         {},
       );
     await registerInstapay(ownerTok, pending.id);
+    // P0-1: booking sections sell a kind='service' row — a physical
+    // product is refused by POST /bookings/service by design.
     const prod = await tryProduct(
       ownerTok,
       pending.id,
       cats[section].id,
       opts.price ?? 120,
+      ['education', 'home-services', 'transport'].includes(section)
+        ? 'service'
+        : 'product',
     );
     expect([200, 201]).toContain(prod.status);
     const extras: ApiRow[] = [];
@@ -1098,8 +1105,23 @@ describe('Audit R1 team C — sections 11-15', () => {
     });
     expect(cash.status).toBe(400);
     expect(String(cash.body.message ?? '')).toMatch(/دفع مقدّم بس/);
+    // Lesson resource carries hours only (price 0): the price comes
+    // from the chosen course — a kind='service' product of the same
+    // vendor (seeded courses; cluster-B layer2 seed fix).
+    const prods = await get(
+      `/products?vendorId=${lesson.vendorId}`,
+      customer.token,
+    );
+    expect(prods.status).toBe(200);
+    const course = mustRow(
+      asRows(asRows(prods.body)).find(
+        (x: ApiRow) => x.kind === 'service' && Number(x.price) > 0,
+      ),
+    );
+    expect(course).toBeTruthy();
     const { status, body } = await req('POST', '/bookings', customer.token, {
       resourceId: lesson.id,
+      productId: course.id,
       date: datePlus(48),
       startTime: '15:00',
       hoursCount: 1,
@@ -1111,6 +1133,7 @@ describe('Audit R1 team C — sections 11-15', () => {
       );
     createdBookingIds.push(body.id);
     expect(body.id).toBeTruthy();
+    expect(Number(body.totalPrice)).toBe(Number(course.price));
   });
 
   it('D5 — vendor emergency reschedule (events hall, own vendor): closure -> affected -> reschedule; customer 403; past 400', async () => {

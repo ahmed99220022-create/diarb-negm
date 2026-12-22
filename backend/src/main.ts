@@ -23,6 +23,7 @@ import {
   assertWalletReversalSchemaForBoot,
 } from './wallet-reversal-schema-guard';
 import { enforceAuditAppendOnly } from './audit-append-only';
+import { ensureActionIdempotencyTable } from './action-registry/action-idempotency-table';
 import {
   enforceAuditHashChain,
   runAuditChainVerification,
@@ -1052,6 +1053,15 @@ async function bootstrap() {
       console.log(
         '[audit-hash-chain]',
         redactLogString(JSON.stringify(chainGuard), 500),
+      );
+      // Action-registry idempotency table (cluster-B layer2): the
+      // migration-only table with no entity — without this ensure,
+      // every DB where the migration never ran 500s owner execute
+      // on the durable claim. Same fail-closed gate as RLS above.
+      const idemTable = await ensureActionIdempotencyTable(ds);
+      console.log(
+        '[action-idempotency-table]',
+        redactLogString(JSON.stringify(idemTable), 500),
       );
       // Runtime chain verification runs AFTER listen (below):
       // a full recompute over a large log before listen could
