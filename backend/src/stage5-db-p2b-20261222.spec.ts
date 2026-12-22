@@ -44,6 +44,20 @@ function fakeMailDs(failOnKeyFragment?: string) {
       store.set(key, n);
       return [{ n }];
     }
+    if (sql.includes('WITH rel AS')) {
+      // Atomic release: 1->0 transition decs distinct in the same
+      // statement; the zeroed addr row is kept for the next claim.
+      const cur = store.get(key) ?? 0;
+      if (cur > 0) {
+        store.set(key, cur - 1);
+        if (cur - 1 === 0 && params[2] === true) {
+          const dk = String(params[1]);
+          store.set(dk, Math.max((store.get(dk) ?? 0) - 1, 0));
+        }
+        return [{ n: cur - 1 }];
+      }
+      return [{ n: null }];
+    }
     if (sql.includes('DELETE FROM app_config')) {
       store.delete(key);
       return [];
@@ -102,7 +116,7 @@ describe('P2-1 mail quota partial-reservation rollback + addr refcount', () => {
     expect(store.get(addrKey)).toBe(1);
     expect(store.get(distinctKey)).toBe(1);
     await release2();
-    expect(store.has(addrKey)).toBe(false);
+    expect(store.get(addrKey)).toBe(0);
     expect(store.get(distinctKey)).toBe(0);
     // Release is idempotent — no double decrement.
     await release2();

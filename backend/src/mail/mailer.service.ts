@@ -690,28 +690,47 @@ export class MailerService {
     const releaseAddrClaim = async (): Promise<void> => {
       if (!addrClaimed) return;
       addrClaimed = false;
-      const rows = (await q(
-        `UPDATE app_config
-            SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
-                "updatedAt" = now()
-          WHERE key = $1
-          RETURNING (value->>'n')::int AS n`,
-        [addrKey],
-      ).catch((e: unknown) => {
+      // Stage5 P2 re-audit (2026-12-22): release in ONE statement,
+      // mirroring the atomic claim. As UPDATE-to-0, then a separate
+      // DELETE, then a separate distinct dec, a new holder could
+      // claim the zeroed row (0->1, distinct bumped) between the
+      // UPDATE and the DELETE — the DELETE then removed the LIVE
+      // holder's row and the dec hid the double count, so the next
+      // holder re-created the row and distinct overcounted while
+      // releases decremented other holders' rows. One statement:
+      // the 1->0 transition and the distinct dec apply together or
+      // neither, and the zeroed row is kept (successful sends keep
+      // their addr row all day anyway; runtime rows are excluded
+      // from backups and hidden in admin) so a later claim is the
+      // same 0->1 transition the claim CTE already bumps on. The
+      // >0 guard makes a release against an already-zero/missing
+      // row (restore merge, double release) never dec distinct.
+      const counted = distinctCounted;
+      distinctCounted = false;
+      await q(
+        `WITH rel AS (
+           UPDATE app_config
+              SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
+                  "updatedAt" = now()
+            WHERE key = $1
+              AND COALESCE((value->>'n')::int,0) > 0
+            RETURNING (value->>'n')::int AS n
+         ), dec_distinct AS (
+           UPDATE app_config
+              SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
+                  "updatedAt" = now()
+            WHERE key = $2
+              AND $3::boolean
+              AND EXISTS (SELECT 1 FROM rel WHERE n = 0)
+            RETURNING key
+         )
+         SELECT (SELECT n FROM rel) AS n`,
+        [addrKey, distinctKey, counted],
+      ).catch((e: unknown) =>
         this.log.warn(
           `mail quota addr release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
-        );
-        return [];
-      })) as Array<{ n?: number }>;
-      if (rows.length && Number(rows[0]?.n ?? 1) <= 0) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
-          () => undefined,
-        );
-        if (distinctCounted) {
-          distinctCounted = false;
-          await dec(distinctKey);
-        }
-      }
+        ),
+      );
     };
     const rollbackReservation = async (): Promise<void> => {
       await releaseAddrClaim();

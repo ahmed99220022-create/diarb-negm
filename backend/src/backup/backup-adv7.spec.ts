@@ -400,6 +400,11 @@ describe('adv7 P2-8 missing-column detection is contextual', () => {
     // Live proof 2026-12-22: node-pg returns array_agg(attname)
     // as '{email}' string; .some threw and restore preview 500'd.
     expect(normalizeRestoreKeyColumns('{email,NULL}')).toEqual(['email', null]);
+    // Re-audit: quoted elements may contain commas/escapes; a
+    // naive split shredded them into phantom columns. Quoted
+    // "NULL" is a literal column name, unquoted NULL is null.
+    expect(normalizeRestoreKeyColumns('{"a,b",c}')).toEqual(['a,b', 'c']);
+    expect(normalizeRestoreKeyColumns('{"NULL",NULL}')).toEqual(['NULL', null]);
     const r = restoreUniqueConstraintProblems(doc, [
       {
         table: 'users',

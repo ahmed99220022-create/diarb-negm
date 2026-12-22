@@ -146,7 +146,7 @@ describeLive('stage5 P2 live PG proof', () => {
     expect(await counter('mail-rate:h:')).toBe(10);
     await Promise.all(releases.map((r) => r()));
     expect(await counter('distinct-count')).toBe(0);
-    expect(await counter(':distinct:2')).toBeNull();
+    expect(await counter(':distinct:2')).toBe(0);
     expect(await counter('mail-rate:h:')).toBe(0);
     expect(await counter('mail-rate:d:')).toBe(0);
   });
@@ -188,7 +188,7 @@ describeLive('stage5 P2 live PG proof', () => {
     expect(await counter('mail-rate:d:')).toBe(1);
     await release2();
     expect(await counter('distinct-count')).toBe(0);
-    expect(await counter(':distinct:2')).toBeNull();
+    expect(await counter(':distinct:2')).toBe(0);
   });
 
   it('P2-1: day-bump DB failure rolls hour back, nothing leaks', async () => {
@@ -220,8 +220,44 @@ describeLive('stage5 P2 live PG proof', () => {
     const svc = new MailerService(dsWith(realQuery) as never);
     await expect(reserve(svc, 'new@example.com')).rejects.toThrow();
     expect(await counter('distinct-count')).toBe(2);
-    expect(await counter(':distinct:2')).toBeNull();
+    expect(await counter(':distinct:2')).toBe(0);
     expect(await counter('mail-rate:h:')).toBe(0);
     expect(await counter('mail-rate:d:')).toBe(0);
+  });
+
+  it('P2-1 re-audit race: claim during last-holder release is never deleted', async () => {
+    // Deterministic interleave: reserve A, then during A's release
+    // reserve B for the same address at the exact point the old
+    // code issued its separate DELETE (after UPDATE-to-0). Old:
+    // B claims 0->1 (distinct bumped), the DELETE removes B's live
+    // row, distinct dec hides it. Fixed: release is one atomic
+    // statement (no separate DELETE to interleave into), so B
+    // either joins before it or claims the zeroed row after it —
+    // either way B's row and distinct=1 survive.
+    let intercepted = false;
+    let releaseB: (() => Promise<void>) | null = null;
+    const svcB = new MailerService(dsWith(realQuery) as never);
+    const query: Q = async (sql, params) => {
+      if (!intercepted && sql.includes('DELETE FROM app_config')) {
+        intercepted = true;
+        releaseB = await reserve(svcB, 'release-race@example.com');
+      }
+      return realQuery(sql, params);
+    };
+    const svcA = new MailerService(dsWith(query) as never);
+    const releaseA = await reserve(svcA, 'release-race@example.com');
+    await releaseA();
+    if (!releaseB) releaseB = await reserve(svcB, 'release-race@example.com');
+    expect(await counter(':distinct:2')).toBe(1);
+    expect(await counter('distinct-count')).toBe(1);
+    await releaseB();
+    expect(await counter(':distinct:2')).toBe(0);
+    expect(await counter('distinct-count')).toBe(0);
+    // Re-claim after full release counts distinct exactly once.
+    const releaseC = await reserve(svcB, 'release-race@example.com');
+    expect(await counter(':distinct:2')).toBe(1);
+    expect(await counter('distinct-count')).toBe(1);
+    await releaseC();
+    expect(await counter('distinct-count')).toBe(0);
   });
 });

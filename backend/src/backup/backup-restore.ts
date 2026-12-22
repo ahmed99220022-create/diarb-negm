@@ -1025,11 +1025,37 @@ export function normalizeRestoreKeyColumns(v: unknown): Array<string | null> {
     return v.map((c) => (typeof c === 'string' ? c : null));
   }
   if (typeof v === 'string' && v.startsWith('{') && v.endsWith('}')) {
+    // Proper PG array-literal parse (re-audit 2026-12-22): a
+    // quoted element may itself contain commas/braces/escapes
+    // (a quoted identifier column name), which a naive split(',')
+    // shredded into phantom columns — preview then judged the
+    // unique index against columns that do not exist. Unquoted
+    // NULL is null; quoted "NULL" is the literal name.
     const inner = v.slice(1, -1);
     if (!inner) return [];
-    return inner
-      .split(',')
-      .map((c) => (c === 'NULL' ? null : c.replace(/^"|"$/g, '')));
+    const out: Array<string | null> = [];
+    let cur = '';
+    let quoted = false;
+    let wasQuoted = false;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (quoted) {
+        if (ch === '\\' && i + 1 < inner.length) cur += inner[++i];
+        else if (ch === '"') quoted = false;
+        else cur += ch;
+      } else if (ch === '"') {
+        quoted = true;
+        wasQuoted = true;
+      } else if (ch === ',') {
+        out.push(!wasQuoted && cur === 'NULL' ? null : cur);
+        cur = '';
+        wasQuoted = false;
+      } else if (ch === '\\' && i + 1 < inner.length) {
+        cur += inner[++i];
+      } else cur += ch;
+    }
+    out.push(!wasQuoted && cur === 'NULL' ? null : cur);
+    return out;
   }
   return [];
 }
