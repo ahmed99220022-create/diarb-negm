@@ -27,7 +27,7 @@ describe('floating search/assistant overlap', () => {
     expect(base).toContain('bottom:var(--dn-fab-bottom)');
     expect(base).toContain('min-height:48px');
     expect(html).toContain(
-      '@media (max-width:900px){\n        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}',
+      '@media (max-width:900px){\n    .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}',
     );
     expect(html).toContain("fab.setAttribute('aria-label'");
     expect(html).not.toContain(
@@ -71,7 +71,7 @@ describe('floating search/assistant overlap', () => {
       html.split('.asst-fab .asst-fab-label{display:none}').length - 1,
     ).toBe(1);
     expect(html).toContain(
-      '@media (max-width:900px){\n        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}\n        .asst-fab .asst-fab-label{display:none}',
+      '@media (max-width:900px){\n    .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}\n    .asst-fab .asst-fab-label{display:none}',
     );
   });
   it('GPS toast is dismissible, deduped and height-capped above the dock', () => {

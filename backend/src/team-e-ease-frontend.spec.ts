@@ -33,7 +33,7 @@ describe('team E ease frontend', () => {
     expect(html).not.toMatch(
       /^\s*\.toast-zone\{[^}]*position:fixed/m,
     ); // U-01: fixed only under body.page-open (sheet open)
-    expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
+    expect(html).toMatch(/\.toast \.toast-x,\.dn-inline-banner \.toast-x\{[^}]*min-width:44px/);
   });
 
   it('placeOrder double-tap lock released after load settles', () => {

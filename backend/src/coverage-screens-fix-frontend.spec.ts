@@ -18,7 +18,7 @@ function seg(from: string, to: string): string {
 describe('F-01 owner settings sections are reachable', () => {
   it('refund policy, WhatsApp and card gateway render before the only return', () => {
     const s = seg('function adminSettings(){', 'function ownerRestoreState');
-    const firstReturn = s.indexOf('\n  return h;');
+    const firstReturn = s.indexOf('\nreturn h;');
     for (const needle of [
       'onclick="savePolicies()"',
       'id="wa-btn-enable"',
@@ -29,7 +29,7 @@ describe('F-01 owner settings sections are reachable', () => {
       expect(firstReturn).toBeGreaterThan(s.indexOf(needle));
     }
     // exactly one return of h in the function
-    expect(s.match(/\n  return h;/g)).toHaveLength(1);
+    expect(s.match(/\nreturn h;/g)).toHaveLength(1);
   });
 });
 
