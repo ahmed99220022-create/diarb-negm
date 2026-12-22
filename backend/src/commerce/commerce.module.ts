@@ -28265,6 +28265,7 @@ export class CommerceService {
           );
           if (
             legacyKey &&
+            'idempotentReplay' in one &&
             one.idempotentReplay === true &&
             dto.idempotencyKey
           ) {
