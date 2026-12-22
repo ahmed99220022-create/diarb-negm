@@ -18972,7 +18972,7 @@ export class CommerceService {
     ): Promise<void> => {
       const repo = manager.getRepository(entity);
       if (norm) {
-        const rows = await receiptCandidateRows(repo, norm);
+        const rows = await receiptCandidateRows<E>(repo as never, norm);
         const clash = rows.find(
           (row) =>
             paymentMethodsCompatible(method, row.method) &&
