@@ -21,6 +21,7 @@ import { assertStepUpFor } from '../auth/session-revoke';
 import { effectivePermissions } from '../rbac';
 import { tryPlatformDestructiveLock } from '../single-flight';
 import { redactLogString } from '../observability';
+import { ensureActionIdempotencyTable } from '../backup/backup-restore';
 import {
   ActionDef,
   ActionRegistry,
@@ -126,6 +127,24 @@ export class ActionExecutorService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
   ) {}
+
+  private idempotencyTableReady: Promise<void> | null = null;
+
+  /** Stage5 P2 live proof (2026-12-22): action_idempotency_records
+   *  exists only via migration — a fresh synchronize boot (dev/CI,
+   *  no migrations) had no table, so every typed-phrase preview
+   *  500'd at recording its one-time approval. Ensure it once per
+   *  process on a real DataSource (unit fakes skip), fail closed. */
+  private async ensureIdempotencyTable(): Promise<void> {
+    if (!(this.ds as { isInitialized?: boolean }).isInitialized) return;
+    this.idempotencyTableReady ??= ensureActionIdempotencyTable(this.ds).catch(
+      (e: unknown) => {
+        this.idempotencyTableReady = null;
+        throw e;
+      },
+    );
+    await this.idempotencyTableReady;
+  }
 
   /** Registry is injectable in tests; production uses the singleton. */
   registry: ActionRegistry = actionRegistry;
@@ -487,6 +506,7 @@ export class ActionExecutorService {
     key: string,
     fingerprint: string,
   ): Promise<{ claimed: true } | { claimed: false; result: unknown }> {
+    await this.ensureIdempotencyTable();
     const q = (sql: string, params: unknown[]) =>
       this.ds.query<Array<Record<string, unknown>>>(sql, params);
     const insert = () =>
@@ -604,6 +624,7 @@ export class ActionExecutorService {
     hash: string,
   ): Promise<void> {
     try {
+      await this.ensureIdempotencyTable();
       await this.ds.query(
         `INSERT INTO action_idempotency_records
            (actor_id, action_id, idempotency_key, fingerprint, status,
@@ -745,6 +766,9 @@ export class ActionExecutorService {
         'preview',
       );
       if (!def.preview) throw new BadRequestException('الفعل ده مالوش معاينة');
+      // Before handler state: creating the table afterwards would
+      // change the schema fingerprint and stale this very preview.
+      await this.ensureIdempotencyTable();
       input = validateActionInput(def, envelope?.input ?? {});
       const handler = this.handlerOr500(def);
       if (!handler.preview)
@@ -839,6 +863,7 @@ export class ActionExecutorService {
           );
       }
       const { db: actor, actorKind } = await this.assertActor(def, user);
+      await this.ensureIdempotencyTable();
       const input = validateActionInput(def, envelope?.input ?? {});
       const handler = this.handlerOr500(def);
 
