@@ -17,12 +17,27 @@ import { CatalogService } from './catalog/catalog.module';
 import { AuditLog, User } from './entities';
 import type { AuthedUser } from './common';
 
-const authed = (id: string): AuthedUser =>
-  ({ id, sub: id, phone: null, role: 'customer', sid: 's1' }) as AuthedUser;
+const authed = (id: string): AuthedUser => ({
+  id,
+  sub: id,
+  phone: null,
+  role: 'customer',
+  sid: 's1',
+});
+
+interface AuditRow {
+  action?: string;
+  details: {
+    suppressedRefusalsSinceLastRow?: number;
+    before?: unknown;
+    after?: unknown;
+    changedFields?: string[];
+  };
+}
 
 describe('adv7 P2-1: legacy refusal audit is capped, evidence kept', () => {
   function setup() {
-    const audits: Array<Record<string, any>> = [];
+    const audits: AuditRow[] = [];
     const actor = {
       id: 'flood-1',
       role: 'customer',
@@ -34,7 +49,7 @@ describe('adv7 P2-1: legacy refusal audit is capped, evidence kept', () => {
         findOne: () => Promise.resolve(entity === User ? actor : null),
         create: (x: Record<string, unknown>) => x,
         save: (x: Record<string, unknown>) => {
-          if (entity === AuditLog) audits.push(x);
+          if (entity === AuditLog) audits.push(x as unknown as AuditRow);
           return Promise.resolve(x);
         },
       }),
@@ -92,7 +107,16 @@ describe('adv7 P2-3: preview approval consumption deletes exactly one row', () =
       {} as never,
       {} as never,
     );
-    await (svc as any).consumePreviewApproval(
+    const executor = svc as unknown as {
+      consumePreviewApproval: (
+        actorId: string,
+        actorKind: string,
+        def: { id: string },
+        input: Record<string, unknown>,
+        hash: string,
+      ) => Promise<void>;
+    };
+    await executor.consumePreviewApproval(
       'owner-1',
       'owner',
       { id: 'admin.backup.create' },
@@ -112,9 +136,20 @@ describe('adv7 P2-2: product translation edit/retry audit + freeze + validation'
   const VENDOR = '22222222-2222-4222-8222-222222222222';
   const PID = '33333333-3333-4333-8333-333333333333';
   function setup(frozen: boolean) {
-    const audits: Array<Record<string, any>> = [];
+    const audits: AuditRow[] = [];
     const updates: Array<Record<string, unknown>> = [];
-    const product: Record<string, any> = {
+    interface ProductRow {
+      id: string;
+      vendorId: string;
+      nameAr: string;
+      nameEn: string | null;
+      description: string;
+      descriptionAr: string;
+      descriptionEn: string | null;
+      price: number;
+      stock: number;
+    }
+    const product: ProductRow = {
       id: PID,
       vendorId: VENDOR,
       nameAr: 'عسل',
@@ -125,7 +160,46 @@ describe('adv7 P2-2: product translation edit/retry audit + freeze + validation'
       price: 10,
       stock: 5,
     };
-    const svc: any = Object.create(CatalogService.prototype);
+    interface CatalogSeam {
+      translationProduct: () => Promise<ProductRow>;
+      ds: {
+        getRepository: () => {
+          findOne: () => Promise<{
+            value: { services: { translation: { frozen: boolean } } };
+          } | null>;
+        };
+      };
+      products: {
+        update: (
+          where: unknown,
+          patch: Record<string, unknown>,
+        ) => Promise<{ affected: number }>;
+        findOne: () => Promise<ProductRow>;
+        save: () => never;
+      };
+      users: { findOne: () => Promise<{ fullName: string }> };
+      audit: {
+        create: (x: Record<string, unknown>) => Record<string, unknown>;
+        save: (x: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      };
+      editProductTranslation: (
+        vendorId: string,
+        productId: string,
+        userId: string,
+        isAdmin: boolean,
+        body: { field: string; text: string },
+      ) => Promise<ProductRow>;
+      retryProductTranslation: (
+        vendorId: string,
+        productId: string,
+        userId: string,
+        isAdmin: boolean,
+        field: string,
+      ) => Promise<unknown>;
+    }
+    const svc = Object.create(
+      CatalogService.prototype,
+    ) as unknown as CatalogSeam;
     svc.translationProduct = () => Promise.resolve(product);
     svc.ds = {
       getRepository: () => ({
@@ -152,7 +226,7 @@ describe('adv7 P2-2: product translation edit/retry audit + freeze + validation'
     svc.audit = {
       create: (x: Record<string, unknown>) => x,
       save: (x: Record<string, unknown>) => {
-        audits.push(x);
+        audits.push(x as unknown as AuditRow);
         return Promise.resolve(x);
       },
     };

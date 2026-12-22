@@ -5316,9 +5316,7 @@ export class CommerceService {
           0,
           (o.paymentModeSnapshot
             ? Number(o.amountDueNow ?? 0)
-            : DIRECT_PAYMENT_METHODS.includes(
-                  o.paymentMethod as PaymentMethod,
-                )
+            : DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod)
               ? Number(o.total)
               : 0) - walletCredit,
         ),
@@ -5430,9 +5428,7 @@ export class CommerceService {
    *  every order also carries its full chosen address. */
   private async presentOrders(
     list: Order[],
-    viewer:
-      | PresenterViewer
-      | ((o: Order) => PresenterViewer) = 'customer',
+    viewer: PresenterViewer | ((o: Order) => PresenterViewer) = 'customer',
   ) {
     if (!list.length) return [];
     const uids = [...new Set(list.map((o) => o.userId))];
@@ -7314,8 +7310,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({
       where: { id: o.vendorId ?? IsNull() },
     });
-    if (v && v.ownerId === user.id)
-      return this.presentOrderLoaded(o, 'vendor');
+    if (v && v.ownerId === user.id) return this.presentOrderLoaded(o, 'vendor');
     if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
       return this.presentOrderLoaded(o, 'vendor');
     }
@@ -10548,21 +10543,18 @@ export class CommerceService {
           hoursUntilAppointment: null,
         };
         // Money-adv7 P1-6: never overwrite a pending entitlement.
-        const freshRequest = await this.applyDirectRefundPreservingPending(
-          em,
-          {
-            priorRows,
-            userId: o.userId,
-            refundAmount,
-            user,
-            vendorId: o.vendorId!,
-            kind: 'order',
-            orderId: o.id,
-            comp,
-            reason,
-            markRefunded: !partial,
-          },
-        );
+        const freshRequest = await this.applyDirectRefundPreservingPending(em, {
+          priorRows,
+          userId: o.userId,
+          refundAmount,
+          user,
+          vendorId: o.vendorId!,
+          kind: 'order',
+          orderId: o.id,
+          comp,
+          reason,
+          markRefunded: !partial,
+        });
         if (freshRequest) {
           createdRequest = freshRequest;
           createdInput = {
@@ -10703,10 +10695,7 @@ export class CommerceService {
   // least one of the two is required or 400. A photo URL must be
   // URL-shaped and length-capped (a Supabase public URL is short;
   // 2048 leaves ample room and keeps the column out of abuse).
-  private validateReceiptInput(
-    b: ReceiptSubmitBodyDto,
-    userId?: string,
-  ) {
+  private validateReceiptInput(b: ReceiptSubmitBodyDto, userId?: string) {
     if (
       !b ||
       typeof b.method !== 'string' ||
@@ -11259,8 +11248,10 @@ export class CommerceService {
     // is the exactly-once marker, checked and written under the
     // vendor row lock so a duplicate call (the old code called
     // this twice per verdict) can never double-count a strike.
-    let strikes: number | null = null;
-    let vendorName: string = '';
+    const outcome: { strikes: number | null; vendorName: string } = {
+      strikes: null,
+      vendorName: '',
+    };
     const run = async (
       findVendor: () => Promise<Vendor | null>,
       alreadyRecorded: () => Promise<boolean>,
@@ -11269,11 +11260,11 @@ export class CommerceService {
     ) => {
       const vendor = await findVendor();
       if (!vendor) return;
-      vendorName = vendor.nameAr ?? '';
+      outcome.vendorName = vendor.nameAr ?? '';
       if (await alreadyRecorded()) return;
-      strikes = (vendor.wrongfulRejectStrikes ?? 0) + 1;
-      await bump(strikes);
-      await writeAudit(strikes);
+      outcome.strikes = (vendor.wrongfulRejectStrikes ?? 0) + 1;
+      await bump(outcome.strikes);
+      await writeAudit(outcome.strikes);
     };
     const auditRow = (n: number) => ({
       actorId,
@@ -11334,7 +11325,7 @@ export class CommerceService {
         },
       );
     }
-    const finalStrikes: number | null = strikes;
+    const finalStrikes: number | null = outcome.strikes;
     if (
       finalStrikes !== null &&
       finalStrikes >= VENDOR_WRONGFUL_REJECT_FLAG_STRIKES
@@ -11342,7 +11333,7 @@ export class CommerceService {
       await this.notifyAdmins(
         'payment',
         'تاجر بيرفض تأكيدات صحيحة',
-        `النشاط «${vendorName}» اترفضت منه ${finalStrikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
+        `النشاط «${outcome.vendorName}» اترفضت منه ${finalStrikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
         { vendorId, strikes: finalStrikes, actionKind: 'vendor_flagged' },
       );
     }
@@ -12297,7 +12288,9 @@ export class CommerceService {
     );
     if (!bkClaim.affected) {
       if (savedBkReceipt?.id)
-        await this.receipts.delete({ id: savedBkReceipt.id }).catch(() => undefined);
+        await this.receipts
+          .delete({ id: savedBkReceipt.id })
+          .catch(() => undefined);
       await bookingRefClaim?.release().catch(() => undefined);
       throw new ConflictException(
         'حالة الحجز اتغيرت أثناء إرسال الإيصال — حدّث الصفحة وراجع حالة الحجز الأول',
@@ -15675,8 +15668,7 @@ export class CommerceService {
   private async presentRefunds(
     list: RefundRequest[],
     viewer:
-      | PresenterViewer
-      | ((r: RefundRequest) => PresenterViewer) = 'customer',
+      PresenterViewer | ((r: RefundRequest) => PresenterViewer) = 'customer',
   ) {
     // إثبات التحويل/الكاش base64 خارج قوائم الاسترداد (علم وجود
     // بس) — القراءة المفردة presentRefund تبقى كاملة للمخوّل.
@@ -16272,12 +16264,14 @@ export class CommerceService {
     created: boolean;
     toppedUp?: boolean;
   }> {
-    const { request, created, toppedUp } =
-      await this.createRefundRequestTx(em, {
+    const { request, created, toppedUp } = await this.createRefundRequestTx(
+      em,
+      {
         ...input,
         forceStatus:
           input.autoApprove && input.comp.amount > 0 ? 'approved' : undefined,
-      });
+      },
+    );
     if (
       created &&
       input.autoApprove &&
@@ -24696,7 +24690,10 @@ export class CommerceService {
       .createQueryBuilder('b')
       .where(`b.status IN ('confirmed','awaiting_payment_confirmation')`)
       .andWhere(`b."emergencyRecovery"->>'status' = 'waitlisted'`)
-      .andWhere(`b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`, { nowIso: now.toISOString() })
+      .andWhere(
+        `b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`,
+        { nowIso: now.toISOString() },
+      )
       .orderBy('b."createdAt"', 'ASC')
       .take(500)
       .getMany();
@@ -25080,9 +25077,7 @@ export class CommerceService {
   }
   private async presentBookings(
     list: Booking[],
-    viewer:
-      | PresenterViewer
-      | ((b: Booking) => PresenterViewer) = 'customer',
+    viewer: PresenterViewer | ((b: Booking) => PresenterViewer) = 'customer',
   ) {
     if (!list.length) return [];
     // Fix round 8 — service bookings have resourceId NULL; filter them
@@ -27501,17 +27496,17 @@ export class CommerceService {
           ? cappedDepositAmount(chosenSalon.depositAmount ?? 0, svcTotalPrice)
           : isSplitPaymentMode(svcMode)
             ? cappedDepositAmount(
-            // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
-            // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
-            [product, ...extraProducts].some(
-              (pr) =>
-                pr.depositAmount !== null && pr.depositAmount !== undefined,
-            )
-              ? [product, ...extraProducts].reduce(
-                  (sum, pr) => sum + Number(pr.depositAmount ?? 0),
-                  0,
+                // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
+                // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
+                [product, ...extraProducts].some(
+                  (pr) =>
+                    pr.depositAmount !== null && pr.depositAmount !== undefined,
                 )
-              : (vendor.depositAmount ?? 0),
+                  ? [product, ...extraProducts].reduce(
+                      (sum, pr) => sum + Number(pr.depositAmount ?? 0),
+                      0,
+                    )
+                  : (vendor.depositAmount ?? 0),
                 svcTotalPrice,
               ) || null
             : null,
@@ -31217,7 +31212,7 @@ export class CommerceService {
       if (reverseWallet) {
         await this.reverseWalletSpendTx(tx, {
           userId: b.userId,
-          vendorId: vendorId!,
+          vendorId: vendorId,
           bookingId: b.id,
         });
       }
@@ -32455,8 +32450,9 @@ export class CommerceService {
             hoursUntilAppointment: null,
           };
           // Money-adv7 P1-6: never overwrite a pending entitlement.
-          const freshRequest =
-            await this.applyDirectRefundPreservingPending(em, {
+          const freshRequest = await this.applyDirectRefundPreservingPending(
+            em,
+            {
               priorRows,
               userId: b.userId,
               refundAmount,
@@ -32467,7 +32463,8 @@ export class CommerceService {
               comp,
               reason,
               markRefunded: !partial,
-            });
+            },
+          );
           if (freshRequest) {
             createdRequest = freshRequest;
             createdInput = {

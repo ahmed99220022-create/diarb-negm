@@ -20,7 +20,7 @@ if (!BASE || !KEY) {
 }
 const H = { apikey: KEY, Authorization: `Bearer ${KEY}` };
 
-const crypto = require('node:crypto');
+const nodeCrypto = require('node:crypto');
 async function listAll(bucket, prefix) {
   // Coverage-infra P1-7: paginate every prefix (limit+offset until a
   // short page) and walk folders to any depth — objects beyond the
@@ -28,16 +28,25 @@ async function listAll(bucket, prefix) {
   // the public bucket.
   const out = [];
   const walk = async (p, depth) => {
-    if (depth > 32) throw new Error(`list ${bucket}/${p}: folder depth > 32 — refusing to guess`);
+    if (depth > 32)
+      throw new Error(
+        `list ${bucket}/${p}: folder depth > 32 — refusing to guess`,
+      );
     for (let offset = 0; ; offset += 1000) {
       const res = await fetch(`${BASE}/storage/v1/object/list/${bucket}`, {
         method: 'POST',
         headers: { ...H, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prefix: p, limit: 1000, offset, sortBy: { column: 'name', order: 'asc' } }),
+        body: JSON.stringify({
+          prefix: p,
+          limit: 1000,
+          offset,
+          sortBy: { column: 'name', order: 'asc' },
+        }),
       });
       if (!res.ok) throw new Error(`list ${bucket}/${p}: HTTP ${res.status}`);
       const rows = await res.json();
-      if (!Array.isArray(rows)) throw new Error(`list ${bucket}/${p}: non-array response`);
+      if (!Array.isArray(rows))
+        throw new Error(`list ${bucket}/${p}: non-array response`);
       for (const row of rows) {
         if (!row || !row.name) continue;
         const full = `${p}${row.name}`;
@@ -51,9 +60,14 @@ async function listAll(bucket, prefix) {
   return out;
 }
 async function fetchObject(bucket, path) {
-  const res = await fetch(`${BASE}/storage/v1/object/${bucket}/${path}`, { headers: H });
+  const res = await fetch(`${BASE}/storage/v1/object/${bucket}/${path}`, {
+    headers: H,
+  });
   if (!res.ok) return null;
-  return { body: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get('content-type') };
+  return {
+    body: Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get('content-type'),
+  };
 }
 
 async function ensurePrivateBucket() {
@@ -96,28 +110,39 @@ async function ensurePrivateBucket() {
       failures.push(path);
       continue;
     }
-    const srcHash = crypto.createHash('sha256').update(src.body).digest('hex');
+    const srcHash = nodeCrypto
+      .createHash('sha256')
+      .update(src.body)
+      .digest('hex');
     // Never silently overwrite an existing private object: if one is
     // already there it must be byte-identical, else stop on this
     // path and report (a different private copy may be the real one).
     const existing = await fetchObject('photos-private', path);
     if (existing) {
-      const existingHash = crypto.createHash('sha256').update(existing.body).digest('hex');
+      const existingHash = nodeCrypto
+        .createHash('sha256')
+        .update(existing.body)
+        .digest('hex');
       if (existingHash !== srcHash) {
-        console.error(`skip ${path}: private copy exists with DIFFERENT bytes — manual review, public copy left in place`);
+        console.error(
+          `skip ${path}: private copy exists with DIFFERENT bytes — manual review, public copy left in place`,
+        );
         failures.push(path);
         continue;
       }
     } else {
-      const up = await fetch(`${BASE}/storage/v1/object/photos-private/${path}`, {
-        method: 'POST',
-        headers: {
-          ...H,
-          'Content-Type': src.contentType || 'image/jpeg',
-          'x-upsert': 'false',
+      const up = await fetch(
+        `${BASE}/storage/v1/object/photos-private/${path}`,
+        {
+          method: 'POST',
+          headers: {
+            ...H,
+            'Content-Type': src.contentType || 'image/jpeg',
+            'x-upsert': 'false',
+          },
+          body: src.body,
         },
-        body: src.body,
-      });
+      );
       if (!up.ok) {
         console.error(`skip ${path}: upload HTTP ${up.status}`);
         failures.push(path);
@@ -126,9 +151,15 @@ async function ensurePrivateBucket() {
       // Verify the private copy byte-for-byte before deleting the
       // public one (size + sha256 re-download).
       const verify = await fetchObject('photos-private', path);
-      if (!verify || verify.body.length !== src.body.length ||
-          crypto.createHash('sha256').update(verify.body).digest('hex') !== srcHash) {
-        console.error(`skip ${path}: private copy verification failed — public copy left in place`);
+      if (
+        !verify ||
+        verify.body.length !== src.body.length ||
+        nodeCrypto.createHash('sha256').update(verify.body).digest('hex') !==
+          srcHash
+      ) {
+        console.error(
+          `skip ${path}: private copy verification failed — public copy left in place`,
+        );
         failures.push(path);
         continue;
       }
@@ -151,7 +182,9 @@ async function ensurePrivateBucket() {
   // Honest exit (coverage-infra P1-7): anything not moved means
   // sensitive objects may still be public — automation must see it.
   if (moved !== paths.length) {
-    console.error(`INCOMPLETE: ${failures.length} object(s) NOT moved and may still be public: ${failures.join(', ')}`);
+    console.error(
+      `INCOMPLETE: ${failures.length} object(s) NOT moved and may still be public: ${failures.join(', ')}`,
+    );
     process.exit(1);
   }
   // Final sweep: re-list the public prefixes; success means empty.
@@ -160,7 +193,9 @@ async function ensurePrivateBucket() {
     ...(await listAll('photos', 'receipt/')),
   ];
   if (remaining.length) {
-    console.error(`INCOMPLETE: ${remaining.length} sensitive object(s) still in public bucket after move: ${remaining.join(', ')}`);
+    console.error(
+      `INCOMPLETE: ${remaining.length} sensitive object(s) still in public bucket after move: ${remaining.join(', ')}`,
+    );
     process.exit(1);
   }
   console.log('verified: public rx/ and receipt/ prefixes are empty');

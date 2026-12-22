@@ -1147,7 +1147,10 @@ export class ServiceRequestsService {
           const mineEarly = await this.myServiceVendors(user.id, true);
           if (mineEarly.some((v) => v.id === earlyProduct.vendorId)) {
             const prior = await this.quotes.findOne({
-              where: { vendorId: earlyProduct.vendorId, idempotencyKey: earlyKey },
+              where: {
+                vendorId: earlyProduct.vendorId,
+                idempotencyKey: earlyKey,
+              },
             });
             if (prior) {
               if (
@@ -1564,7 +1567,13 @@ export class ServiceRequestsService {
     // Coverage P1-1: finishing an UNPINNED broadcast request must
     // name the activity that did the work — reports/money never
     // attach to an unconfirmed activity.
-    if (isOwner && !isMine && dto.status === 'done' && !r.vendorId && !pinVendorId) {
+    if (
+      isOwner &&
+      !isMine &&
+      dto.status === 'done' &&
+      !r.vendorId &&
+      !pinVendorId
+    ) {
       throw new BadRequestException(
         'حدد النشاط اللي نفّذ الطلب قبل تعليمه منجز — الطلب لسه مش مثبّت على نشاط',
       );
@@ -1904,21 +1913,21 @@ export class ServiceRequestsService {
     let claim: { affected?: number | null };
     try {
       claim = await this.requests.update(
-      // Pinning claims the still-unpinned row too: two vendors
-      // racing to accept/assign an owner-moved (accepted, unpinned)
-      // request — exactly one pins it, the loser 409s.
-      pinVendorId
-        ? { id: r.id, status: statusBefore, vendorId: IsNull() }
-        : { id: r.id, status: statusBefore },
-      {
-        status: dto.status,
-        ...(pinVendorId
-          ? { vendorId: pinVendorId }
-          : confirmVendorId && !r.vendorId
-            ? { vendorId: confirmVendorId }
-            : {}),
-        ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
-      },
+        // Pinning claims the still-unpinned row too: two vendors
+        // racing to accept/assign an owner-moved (accepted, unpinned)
+        // request — exactly one pins it, the loser 409s.
+        pinVendorId
+          ? { id: r.id, status: statusBefore, vendorId: IsNull() }
+          : { id: r.id, status: statusBefore },
+        {
+          status: dto.status,
+          ...(pinVendorId
+            ? { vendorId: pinVendorId }
+            : confirmVendorId && !r.vendorId
+              ? { vendorId: confirmVendorId }
+              : {}),
+          ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
+        },
       );
     } catch (e) {
       // Coverage P1-3: partial unique index on bookingId is the
@@ -2217,7 +2226,7 @@ export class ServiceRequestsService {
         'طلب الخدمة المؤكد بحجز ماينفعش يتمسح — ألغي الحجز أو اقفل دورة الطلب الأول',
       );
     }
-    const { requestNumber, type, status } = r;
+    const { requestNumber, type } = r;
     const notifyVendorId = r.vendorId ?? null;
     const notifyCustomerId = r.userId;
     const actor = await this.users.findOne({ where: { id: admin.id } });
