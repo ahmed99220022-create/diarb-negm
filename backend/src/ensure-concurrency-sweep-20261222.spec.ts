@@ -27,8 +27,21 @@ if (!URL_) {
 }
 const describeLive = (URL_ ? describe : () => undefined) as typeof describe;
 const N = 20;
-const wave = <T>(fn: (i: number) => Promise<T>): Promise<T[]> =>
-  Promise.all(Array.from({ length: N }, (_, i) => fn(i)));
+const wave = async <T>(fn: (i: number) => Promise<T>): Promise<T[]> => {
+  const settled = await Promise.allSettled(
+    Array.from({ length: N }, (_, i) => fn(i)),
+  );
+  const bad = settled.filter(
+    (r): r is PromiseRejectedResult => r.status === 'rejected',
+  );
+  if (bad.length) {
+    throw new Error(
+      `${bad.length}/${N} concurrent ensures rejected: ` +
+        bad.map((r) => String((r.reason as Error)?.message ?? r.reason)).join(' | '),
+    );
+  }
+  return settled.map((r) => (r as PromiseFulfilledResult<T>).value);
+};
 
 describeLive('ensure concurrency sweep live PG', () => {
   let ds: DataSource;

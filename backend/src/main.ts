@@ -179,6 +179,9 @@ async function dedupeDuplicateEmails() {
   const client = newBootClient();
   try {
     await client.connect();
+    await client.query(
+      "SELECT pg_advisory_lock(hashtext('boot-preorm.ensure'))",
+    );
     const r = await client.query(
       `UPDATE users SET email = NULL WHERE id IN (
          SELECT id FROM (
@@ -216,6 +219,9 @@ async function ensureUsersEmailLowerUniqueIndex() {
   const client = newBootClient();
   try {
     await client.connect();
+    await client.query(
+      "SELECT pg_advisory_lock(hashtext('boot-preorm.ensure'))",
+    );
     const exists = await client.query<{
       users: string | null;
       idx: string | null;
@@ -286,6 +292,9 @@ async function convertLegacyTimestamps() {
   const client = newBootClient();
   try {
     await client.connect();
+    await client.query(
+      "SELECT pg_advisory_lock(hashtext('boot-preorm.ensure'))",
+    );
     const { rows } = await client.query<{
       table_name: string;
       column_name: string;

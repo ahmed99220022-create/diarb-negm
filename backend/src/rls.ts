@@ -74,6 +74,7 @@
 // defaultPrivilegesSkipped in the [rls] boot log names that case.
 import type { DataSource } from 'typeorm';
 import { isProductionLike, type ProdEnv } from './prod-env';
+import { withEnsureAdvisoryLock } from './ensure-lock';
 
 /** Sensitive tables whose explicit deny posture the production boot
  *  gate individually requires (discount codes, full-platform backup
@@ -250,6 +251,14 @@ export function assertRlsEnforcedForBoot(
 }
 
 export async function enforceRlsOnAllTables(
+  ds: DataSource,
+): Promise<RlsEnforcementResult> {
+  return withEnsureAdvisoryLock(ds, 'rls.ensure', () =>
+    enforceRlsOnAllTablesInner(ds),
+  );
+}
+
+async function enforceRlsOnAllTablesInner(
   ds: DataSource,
 ): Promise<RlsEnforcementResult> {
   const names = [...new Set(ds.entityMetadatas.map((m) => m.tableName))].sort();

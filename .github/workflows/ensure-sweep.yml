@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .nvmrc
@@ -50,6 +51,6 @@ jobs:
           ENSURE_SWEEP_LIVE_PG_URL: postgres://sweep:sweep-fake-ci-only@127.0.0.1:55499/sweep
         run: >-
           NODE_OPTIONS='--max-old-space-size=4096'
-          ./node_modules/.bin/jest src/ensure-concurrency-sweep-20261222.spec.ts
+          ./node_modules/.bin/jest src/ensure-concurrency-sweep-20261222.spec.ts src/audit-hash-chain.spec.ts src/rls.spec.ts src/boot-leader.spec.ts src/batchgaps-20261215.spec.ts
           --runInBand --testTimeout=180000 2>&1 | tee /tmp/sweep.log;
           test ${PIPESTATUS[0]} -eq 0

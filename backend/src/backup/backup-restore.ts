@@ -38,6 +38,10 @@ import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertExplicitPrepare } from '../rbac';
+import {
+  withEnsureAdvisoryLock,
+  type EnsureQueryable,
+} from '../ensure-lock';
 import { effectiveAccountStatus } from '../grant-duration';
 import { BackupActor, BackupRow, BackupService } from './backup.service';
 import {
@@ -241,31 +245,6 @@ END $$;
  *  for no reason. Serialize the whole ensure (DDL + heal +
  *  verify) under a session advisory lock on a dedicated
  *  connection; unit fakes without a runner keep the direct path. */
-type EnsureQueryable = Pick<DataSource, 'query'> & {
-  createQueryRunner?: DataSource['createQueryRunner'];
-};
-async function withEnsureAdvisoryLock(
-  ds: EnsureQueryable,
-  lockKey: string,
-  fn: (q: Pick<DataSource, 'query'>) => Promise<void>,
-): Promise<void> {
-  if (typeof ds.createQueryRunner !== 'function') return fn(ds);
-  const runner = ds.createQueryRunner();
-  try {
-    await runner.connect();
-    await runner.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
-    try {
-      await fn(runner);
-    } finally {
-      await runner
-        .query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey])
-        .catch(() => undefined);
-    }
-  } finally {
-    await runner.release().catch(() => undefined);
-  }
-}
-
 export async function ensurePhoneClaimsTable(
   ds: EnsureQueryable,
 ): Promise<void> {

@@ -32,6 +32,7 @@
 // production-like envs). Migration mirror:
 // migrations/audit-hash-chain.sql. Idempotent.
 import type { DataSource } from 'typeorm';
+import { withEnsureAdvisoryLock } from './ensure-lock';
 
 export const AUDIT_GENESIS_HASH = '0'.repeat(64);
 
@@ -483,6 +484,14 @@ export interface AuditHashChainResult {
 export async function enforceAuditHashChain(
   ds: DataSource,
 ): Promise<AuditHashChainResult> {
+  return withEnsureAdvisoryLock(ds, 'audit_hash_chain.ensure', () =>
+    enforceAuditHashChainInner(ds),
+  );
+}
+
+async function enforceAuditHashChainInner(
+  ds: DataSource,
+): Promise<AuditHashChainResult> {
   // Adv3 P2-3: bounded waits on a dedicated session — lock wait
   // 10s (fail loud, retry on restart), statement 120s (the pool
   // default 30s could kill the init-path scan on a large log and
@@ -501,6 +510,17 @@ export async function enforceAuditHashChain(
       // rebuilt; the in-SQL CREATE INDEX IF NOT EXISTS below
       // then no-ops. Bounded at 10m inactivity-free statement
       // time on this dedicated session only.
+      // Sweep 2026-12-22: on a migration-shaped audit_log the chain
+      // columns do not exist yet (the ADD COLUMNs live in the
+      // enforce SQL below), so the concurrent index build died
+      // with column "seq" does not exist before ever reaching
+      // them. Skip the pre-build then; the in-SQL CREATE INDEX
+      // IF NOT EXISTS builds it after the columns land.
+      const cols = (await runner.query(
+        `SELECT count(*)::int AS n FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'audit_log'
+            AND column_name IN ('seq', 'prevHash', 'entryHash')`,
+      )) as Array<{ n?: unknown }>;
       const idx = (await runner.query(
         `SELECT i.indisvalid AS valid FROM pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid
@@ -508,7 +528,7 @@ export async function enforceAuditHashChain(
           WHERE n.nspname = 'public'
             AND c.relname = 'idx_audit_log_partial_chain'`,
       )) as Array<{ valid?: unknown }>;
-      if (!idx.length || idx[0].valid !== true) {
+      if (Number(cols[0]?.n ?? 0) === 3 && (!idx.length || idx[0].valid !== true)) {
         await runner.query(`SET statement_timeout = '600s'`);
         try {
           if (idx.length) {

@@ -15,6 +15,7 @@
 // Delivery fees follow Ahmed's fixed schedule (city 15 / near villages 25 /
 // far villages 35 / hamlet 45 EGP) — see CITY_CONFIG in the frontend.
 import { DataSource, In } from 'typeorm';
+import { withEnsureAdvisoryLock } from './ensure-lock';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
@@ -145,6 +146,14 @@ export const DEFAULT_DEPARTMENTS = [
   'الموارد البشرية',
 ];
 export async function seedDefaultDepartments(ds: DataSource) {
+  // Sweep 2026-12-22: count-then-insert with no unique on nameAr —
+  // concurrent boots (synchronize-on / gate-off) duplicated all 13.
+  return withEnsureAdvisoryLock(ds, 'departments.ensure', () =>
+    seedDefaultDepartmentsInner(ds),
+  );
+}
+
+async function seedDefaultDepartmentsInner(ds: DataSource) {
   const deps = ds.getRepository(Department);
   if (await deps.count())
     return { seeded: false, reason: 'departments already exist' };
