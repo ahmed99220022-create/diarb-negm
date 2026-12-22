@@ -363,6 +363,7 @@ describe('R3-F2 money/business rules', () => {
     expect(owed0.body.owed).toBe(0);
     const early = await req('POST', `/orders/${orderId}/refund`, admin, {
       amount: 50,
+      reason: 'R3FIX استرداد مبكر قبل التسليم',
     });
     expect(early.status).toBe(400);
     expect(JSON.stringify(early.body)).toContain('اتسلّمش');
@@ -441,6 +442,7 @@ describe('R3-F2 money/business rules', () => {
     // Remaining 100 = full: commission 0, wallet 150, refunded.
     const full = await req('POST', `/orders/${orderId}/refund`, admin, {
       amount: 100,
+      reason: 'R3FIX COD كامل',
       idempotencyKey: `r3fix-cod2-${orderId}`,
     });
     expect([200, 201]).toContain(full.status);

@@ -249,7 +249,12 @@ describe('R4 fix candidates D501/D502/D101', () => {
         payload,
       );
       expect(r.status).toBe(400);
-      expect(String(r.body?.message ?? '')).toContain('مفيش تغيير في الرسوم');
+      // null/"" shapes are refused at DTO numeric validation before the
+      // service noop guard; either Arabic 400 is the contract, and the
+      // no-pending/no-bell assertions below pin the no-effect part.
+      expect(String(r.body?.message ?? '')).toMatch(
+        /مفيش تغيير في الرسوم|يجب أن يكون رقمًا/,
+      );
     }
 
     const act = await req(
