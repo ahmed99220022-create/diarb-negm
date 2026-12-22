@@ -1938,7 +1938,13 @@ export class PushService {
       }
       void this.whatsapp
         .sendNotification(userId, whatsappJob.title, whatsappJob.body, waOpts)
-        .then(() => recordOpsOutcome('whatsapp', true))
+        // Stage6 audit: sendNotification never throws — ok/error/
+        // skipped decide the ops outcome, a skipped (OFF) or failed
+        // send is never a recorded success.
+        .then((r) => {
+          if (r?.ok) recordOpsOutcome('whatsapp', true);
+          else if (r?.error) recordOpsOutcome('whatsapp', false);
+        })
         .catch((e: unknown) => {
           recordOpsOutcome('whatsapp', false);
           this.logger.warn(
@@ -2058,11 +2064,13 @@ export class PushService {
       (assessTranslationQuality(payload.body, 'en').complete
         ? translateArToEn(payload.body)
         : '');
-    if (!titleEn && !bodyEn) return { ...payload, lang: 'ar' };
+    // Stage6 audit: both-or-original — a lone English twin used to
+    // ship a mixed-language push (EN title + AR body, no label).
+    if (!titleEn || !bodyEn) return { ...payload, lang: 'ar' };
     return {
       ...payload,
-      title: titleEn || payload.title,
-      body: bodyEn || payload.body,
+      title: titleEn,
+      body: bodyEn,
       lang: 'en',
     };
   }

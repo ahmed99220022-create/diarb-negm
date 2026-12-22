@@ -49,6 +49,7 @@ import { randomBytes, createHmac, createHash, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
 import { maskPrivateForPush } from '../push/private-mask';
+import { recordOpsOutcome } from '../reliability';
 import { redactLogString } from '../observability';
 import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { effectiveAccountStatus } from '../grant-duration';
@@ -807,13 +808,22 @@ export class WhatsappService {
       return { queued: false, dropped: true };
     }
     this.waQueue.push(async () => {
-      await this.sendNotification(userId, titleAr, bodyAr, opts).catch(
-        (e: unknown) => {
-          this.logger.warn(
-            `WhatsApp queued dispatch failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
-          );
-        },
-      );
+      // Stage6 audit: the queued path recorded NO ops outcome at
+      // all (the fallback path recorded false success) — result
+      // decides: ok=success, error=failure, skipped=neither.
+      const r = await this.sendNotification(
+        userId,
+        titleAr,
+        bodyAr,
+        opts,
+      ).catch((e: unknown) => {
+        this.logger.warn(
+          `WhatsApp queued dispatch failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+        );
+        return { ok: false, error: 'send-failed' } as const;
+      });
+      if (r.ok) recordOpsOutcome('whatsapp', true);
+      else if ('error' in r && r.error) recordOpsOutcome('whatsapp', false);
     });
     this.pumpQueue();
     return { queued: true };
@@ -940,11 +950,15 @@ export class WhatsappService {
     ambiguous?: boolean;
   }> {
     let undoClaim: (() => Promise<void>) | null = null;
+    // Stage6 audit: a settings-read failure (channel possibly OFF)
+    // must not write a durable failed metric — OFF is zero writes.
+    let channelLive = false;
     try {
       const s = await this.readSettings();
       if (!s.enabled) return this.skip('disabled');
       if (!this.connected()) return this.skip('not-connected');
       if (!this.appSecretConfigured()) return this.skip('app-secret-missing');
+      channelLive = true;
       const u = await this.users.findOne({ where: { id: userId } });
       if (!u) return this.skip('no-user');
       if (
@@ -1064,7 +1078,7 @@ export class WhatsappService {
       // itself never throws (it classifies ambiguity above).
       if (undoClaim) await undoClaim();
       this.metrics.failed++;
-      this.recordMetric('failed');
+      if (channelLive) this.recordMetric('failed');
       this.logger.warn(
         `WhatsApp notification failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );

@@ -6542,12 +6542,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       for (const r of rows) {
         const gov = aiImageAttestationGovernance(process.env, r.vendorId);
         if (gov.publishable) continue;
-        if (r.productId && r.publishedUrl) {
+        if (r.publishedUrl) {
+          // stage6-audit: revoke every product copy of this image
+          // (copied product / Excel import / cross-vendor copy kept
+          // the AI image published after governance went off; only
+          // the bound product was cleared).
           await this.products
             .update(
               {
-                id: r.productId,
-                vendorId: r.vendorId,
                 imageUrl: r.publishedUrl,
               },
               // Product.imageUrl is typed string|undefined but the
@@ -7248,8 +7250,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   ): Promise<boolean> {
     if (typeof url !== 'string' || !url) return false;
     try {
+      // Stage6 audit: label follows the IMAGE, not the vendor — a
+      // copy of another vendor's approved AI url arrived unlabelled.
+      void vendorId;
       const row = await this.aiImageRepo().findOne({
-        where: { vendorId, state: 'approved', publishedUrl: url },
+        where: { state: 'approved', publishedUrl: url },
       });
       return !!row;
     } catch {
@@ -8338,6 +8343,23 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           stock: Number(prod.stock ?? 0),
           imageUrl: prod.imageUrl ?? null,
           imageAiGenerated: !!prod.imageAiGenerated,
+          // Stage6 audit: undo's edited-check saw only the fields
+          // above — a description/menu/sizes/availability edit
+          // after import was silently deleted by undo.
+          description: prod.description ?? null,
+          nameEn: prod.nameEn ?? null,
+          descriptionEn: prod.descriptionEn ?? null,
+          menuSection: prod.menuSection ?? null,
+          menuSectionEn: prod.menuSectionEn ?? null,
+          sizes: prod.sizes ?? null,
+          sizePrices: prod.sizePrices ?? null,
+          extras: prod.extras ?? null,
+          isAvailable: prod.isAvailable ?? null,
+          unit: prod.unit ?? null,
+          kind: prod.kind ?? null,
+          quantityType: prod.quantityType ?? null,
+          oldPrice: prod.oldPrice != null ? Number(prod.oldPrice) : null,
+          batchCode: prod.batchCode ?? null,
         })),
         createdAt: new Date().toISOString(),
         result: batchResult,
@@ -8511,6 +8533,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       stock: number;
       imageUrl: string | null;
       imageAiGenerated: boolean;
+      description?: string | null;
+      [k: string]: unknown;
     }>;
     undoneAt?: string;
     undoneProductIds?: string[];
@@ -8693,7 +8717,34 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
             Number(prod.price) !== Number(snap.price) ||
             Number(prod.stock ?? 0) !== Number(snap.stock) ||
             (prod.imageUrl ?? null) !== (snap.imageUrl ?? null) ||
-            !!prod.imageAiGenerated !== !!snap.imageAiGenerated
+            !!prod.imageAiGenerated !== !!snap.imageAiGenerated ||
+            // Stage6 audit: widened snapshot fields (legacy batches
+            // without them are not falsely 'edited').
+            (snap.description !== undefined &&
+              (prod.description ?? null) !== snap.description) ||
+            [
+              'nameEn',
+              'descriptionEn',
+              'menuSection',
+              'menuSectionEn',
+              'sizes',
+              'sizePrices',
+              'extras',
+              'isAvailable',
+              'unit',
+              'kind',
+              'quantityType',
+              'batchCode',
+            ].some(
+              (k) =>
+                snap[k] !== undefined &&
+                JSON.stringify(
+                  (prod as unknown as Record<string, unknown>)[k] ?? null,
+                ) !== JSON.stringify(snap[k] ?? null),
+            ) ||
+            (snap.oldPrice !== undefined &&
+              (prod.oldPrice != null ? Number(prod.oldPrice) : null) !==
+                snap.oldPrice)
           : !!prod.updatedAt &&
             new Date(prod.updatedAt).getTime() > batchCreatedAt + 10 * 60_000;
         if (edited) {
@@ -9342,7 +9393,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       typeof merged.description === 'string' ? merged.description.trim() : '';
     p.price = roundPrice(merged.price);
     p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice) : null;
-    const _prevImageUrl = p.imageUrl;
     p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
       nameAr: p.nameAr,
       description: p.description,
@@ -9350,7 +9400,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       categoryName: cat?.nameAr ?? null,
       kind: p.kind ?? 'product',
     });
-    if (p.imageUrl !== _prevImageUrl)
+    // Stage6 audit: compare against the PRE-edit image (the old
+    // code compared after Object.assign(p, rest), so a changed
+    // image almost never recomputed its AI label).
+    if (rest.imageUrl !== undefined || p.imageUrl !== oldImageUrl)
       p.imageAiGenerated = await this.aiImageUrlIsGenerated(
         p.vendorId,
         p.imageUrl,

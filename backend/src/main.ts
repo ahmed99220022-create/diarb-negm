@@ -400,6 +400,9 @@ async function assertNoDuplicateLiveReceipts(healNorms = true) {
           'payment_receipts',
           'subscription_payment_receipts',
           'payment_reference_claims',
+          // Stage6 audit: ad campaign receipts carry the same norm
+          // column and were never healed.
+          'ad_campaigns',
         ]
       : []) {
       const legacy = await client
@@ -411,8 +414,13 @@ async function assertNoDuplicateLiveReceipts(healNorms = true) {
           table === 'payment_reference_claims'
             ? `SELECT id, NULL AS "receiptNumber", "receiptNumberNorm" FROM ${table}
               WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'`
-            : `SELECT id, "receiptNumber", "receiptNumberNorm" FROM ${table}
-              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'`,
+            : // Stage6 audit: NULL-norm rows with a raw number were
+              // skipped (regex on NULL is not true) and stayed
+              // invisible to every norm-column dedupe check.
+              `SELECT id, "receiptNumber", "receiptNumberNorm" FROM ${table}
+              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'
+                 OR ("receiptNumberNorm" IS NULL
+                     AND "receiptNumber" IS NOT NULL)`,
         )
         .catch(() => ({ rows: [] as never[] }));
       let healed = 0;

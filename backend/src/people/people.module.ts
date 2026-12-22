@@ -169,6 +169,7 @@ import {
 import {
   assertPaymentReferenceFree,
   claimPaymentReference,
+  receiptCandidateRows,
   paymentMethodsCompatible,
   receiptRefLockKey,
 } from '../payment-reference';
@@ -13649,9 +13650,7 @@ export class PeopleService {
   ) {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    const rows = await this.subReceipts.find({
-      where: { receiptNumberNorm: norm },
-    });
+    const rows = await receiptCandidateRows(this.subReceipts as never, norm);
     const clash = rows.find(
       (r) =>
         paymentMethodsCompatible(method, r.method) &&

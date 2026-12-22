@@ -302,6 +302,7 @@ import { courierCashHeldForOrder } from '../people/courier-statement';
 import {
   assertPaymentReferenceFree,
   claimPaymentReference,
+  receiptCandidateRows,
   paymentMethodsCompatible,
   receiptRefLockKey,
 } from '../payment-reference';
@@ -11449,9 +11450,7 @@ export class CommerceService {
   ): Promise<{ crossMethod: boolean }> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
-    const rows = await this.receipts.find({
-      where: { receiptNumberNorm: norm },
-    });
+    const rows = await receiptCandidateRows(this.receipts as never, norm);
     const sameMethodLive = rows.find(
       (r) =>
         paymentMethodsCompatible(method, r.method) &&
@@ -18969,9 +18968,7 @@ export class CommerceService {
     ): Promise<void> => {
       const repo = manager.getRepository(entity);
       if (norm) {
-        const rows = await repo.find({
-          where: { receiptNumberNorm: norm } as FindOptionsWhere<E>,
-        });
+        const rows = await receiptCandidateRows(repo as never, norm);
         const clash = rows.find(
           (row) =>
             paymentMethodsCompatible(method, row.method) &&

@@ -80,6 +80,44 @@ export function duplicateReferenceConflict(): ConflictException {
 
 export type PaymentReferenceTable = 'payment' | 'subscription' | 'ad';
 
+/** Stage6 audit: candidate rows for a normalised reference —
+ *  norm-column matches PLUS legacy NULL-norm rows (JS-verified),
+ *  mirroring the ad-campaign scan. Payment/subscription checks
+ *  read the norm column only, so a pre-column row (or one whose
+ *  boot heal collided and was left for a human) was invisible to
+ *  dedupe and its reference could evidence a second payment.
+ *  Production repos expose createQueryBuilder; unit fakes without
+ *  it keep the plain norm find (their rows carry norms). */
+export async function receiptCandidateRows<
+  T extends { id?: string; receiptNumber?: string | null },
+>(
+  repo: {
+    find: (o: never) => Promise<T[]>;
+    createQueryBuilder?: (alias: string) => {
+      where: (w: string, p: unknown) => {
+        getMany: () => Promise<T[]>;
+      };
+    };
+  },
+  norm: string,
+): Promise<T[]> {
+  const rows = await repo.find({ where: { receiptNumberNorm: norm } } as never);
+  if (typeof repo.createQueryBuilder !== 'function') return rows;
+  const legacy = await repo
+    .createQueryBuilder('r')
+    .where(
+      '(r."receiptNumberNorm" IS NULL AND r."receiptNumber" IS NOT NULL)',
+      {},
+    )
+    .getMany();
+  const seen = new Set(rows.map((r) => r.id));
+  for (const r of legacy) {
+    if (r.id && seen.has(r.id)) continue;
+    if (normalizeReceiptRef(r.receiptNumber) === norm) rows.push(r);
+  }
+  return rows;
+}
+
 export interface PaymentReferenceCheckOpts {
   method: string;
   receiptNumber: string;
@@ -113,9 +151,10 @@ export async function assertPaymentReferenceFree(
   let crossMethod = false;
 
   if (opts.tables.includes('payment')) {
-    const rows = await manager
-      .getRepository(PaymentReceipt)
-      .find({ where: { receiptNumberNorm: norm } });
+    const rows = await receiptCandidateRows(
+      manager.getRepository(PaymentReceipt) as never,
+      norm,
+    );
     for (const r of rows) {
       const ex = opts.excludePaymentRecord;
       if (
@@ -136,9 +175,10 @@ export async function assertPaymentReferenceFree(
   }
 
   if (opts.tables.includes('subscription')) {
-    const rows = await manager
-      .getRepository(SubscriptionPaymentReceipt)
-      .find({ where: { receiptNumberNorm: norm } });
+    const rows = await receiptCandidateRows(
+      manager.getRepository(SubscriptionPaymentReceipt) as never,
+      norm,
+    );
     for (const r of rows) {
       const ex = opts.excludeSubscription;
       if (ex && r.vendorId === ex.vendorId && r.kind === ex.kind) continue;

@@ -163,6 +163,7 @@ import {
 import {
   assertPaymentReferenceFree,
   claimPaymentReference,
+  receiptCandidateRows,
   paymentMethodsCompatible,
   receiptRefLockKey,
 } from '../payment-reference';
@@ -5462,9 +5463,10 @@ export class OpsService {
   ): Promise<{ crossMethod: boolean }> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
-    const rows = await (
-      mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts
-    ).find({ where: { receiptNumberNorm: norm } });
+    const rows = await receiptCandidateRows(
+      (mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts) as never,
+      norm,
+    );
     const clash = rows.find(
       (r) =>
         paymentMethodsCompatible(method, r.method) &&

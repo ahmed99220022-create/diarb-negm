@@ -170,7 +170,16 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                         AND $12::varchar IN (
                           'empty_translation_result',
                           'incomplete_translation_unknown_words',
-                          'translation_wrong_language'))))`
+                          'translation_wrong_language'))
+                    -- Stage6 audit: a preserved stale MANUAL twin
+                    -- (manual_translation_preserved_stale) by design
+                    -- differs from the entity's fresh generated twin,
+                    -- so the target-match above rejected its insert
+                    -- and the manual text was never preserved.
+                    OR ($9::varchar = 'stale'
+                        AND $10::boolean
+                        AND $12::varchar =
+                          'manual_translation_preserved_stale')))`
         : 'FALSE';
       const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';
       const updateOrderGuard = reliableOrder
@@ -202,7 +211,19 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
            ON CONFLICT ("entityTable","entityId",field,"targetLang")
            DO UPDATE SET "sourceText"=EXCLUDED."sourceText",
              "sourceLang"=EXCLUDED."sourceLang",
-             "translatedText"=EXCLUDED."translatedText",
+             -- Stage6 audit: a preserved stale manual twin survives
+             -- later unrelated/generated saves (it was overwritten
+             -- by the fresh generation on the next product save).
+             -- A new MANUAL edit (EXCLUDED.manual) still replaces it.
+             "translatedText"=CASE
+               WHEN content_translations.status='stale'
+                 AND content_translations.manual
+                 AND content_translations."failureReason"=
+                   'manual_translation_preserved_stale'
+                 AND NOT EXCLUDED.manual
+                 AND EXCLUDED.status='completed'
+               THEN content_translations."translatedText"
+               ELSE EXCLUDED."translatedText" END,
              -- ترجمة يدوية stale ثابتة النص: حفظ لاحق لا علاقة له
              -- (سعر مثلًا) لا يعيد إكمالها لنسخة الأصل الجديدة،
              -- وتغيير أصل ثانٍ لا يقرّب بصمتها. تخرج من stale فقط
@@ -217,6 +238,13 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                ELSE EXCLUDED."sourceVersion" END,
              status=CASE
                WHEN content_translations.status='stale'
+                 AND content_translations.manual
+                 AND content_translations."failureReason"=
+                   'manual_translation_preserved_stale'
+                 AND NOT EXCLUDED.manual
+                 AND EXCLUDED.status='completed'
+               THEN 'stale'
+               WHEN content_translations.status='stale'
                  AND (content_translations.manual OR EXCLUDED.manual)
                  AND content_translations."translatedText"
                      IS NOT DISTINCT FROM EXCLUDED."translatedText"
@@ -226,6 +254,13 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
              -- كشف اليدوي الاستدلالي قد يتقلب في الجهة العكسية
              -- (قاموس يرجع نفس النص) فيقلب العلم بحفظ سعر (R2).
              manual=CASE
+               WHEN content_translations.status='stale'
+                 AND content_translations.manual
+                 AND content_translations."failureReason"=
+                   'manual_translation_preserved_stale'
+                 AND NOT EXCLUDED.manual
+                 AND EXCLUDED.status='completed'
+               THEN content_translations.manual
                WHEN content_translations."sourceText"
                      IS NOT DISTINCT FROM EXCLUDED."sourceText"
                  AND content_translations."translatedText"
@@ -233,7 +268,15 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                THEN content_translations.manual
                ELSE EXCLUDED.manual END,
              "attemptAt"=EXCLUDED."attemptAt",
-             "failureReason"=EXCLUDED."failureReason",
+             "failureReason"=CASE
+               WHEN content_translations.status='stale'
+                 AND content_translations.manual
+                 AND content_translations."failureReason"=
+                   'manual_translation_preserved_stale'
+                 AND NOT EXCLUDED.manual
+                 AND EXCLUDED.status='completed'
+               THEN content_translations."failureReason"
+               ELSE EXCLUDED."failureReason" END,
              "dictVersion"=EXCLUDED."dictVersion",
              "updatedAt"=now()
            -- حارسا R2 (2026-12-17):

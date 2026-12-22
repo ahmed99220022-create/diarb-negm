@@ -240,7 +240,7 @@ export function maskPrivateForPush(text: string): string {
       // Spelled-out amount + currency («خمسة آلاف جنيه»,
       // «five thousand pounds») — numeric rules never saw it.
       .replace(
-        /(?:(?:واحد|اثنان|اثنين|ثلاثة|ثلاث|أربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|ثماني|تسعة|تسع|عشرة|عشر|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مائة|مئة|مائتين|ألف|الف|آلاف|الاف|مليون|و)\s+){1,6}(?:جنيهًا|جنيها|جنيه)/g,
+        /(?:[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*)?(?:(?:واحد|اثنان|اثنين|ثلاثة|ثلاث|أربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|ثماني|تسعة|تسع|عشرة|عشر|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مائة|مئة|مائتين|ألف|الف|آلاف|الاف|مليون|و)\s+){1,6}(?:جنيهًا|جنيها|جنيه)/g,
         'مبلغ مخفي',
       )
       .replace(
@@ -279,6 +279,26 @@ export function maskPrivateForPush(text: string): string {
       .replace(
         /(من ميزانية)(\s+)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?/gi,
         '$1$2مبلغ مخفي',
+      )
+      // Stage6 audit: spelled amount after an owing/salary label
+      // with NO currency («عليك خمسة آلاف», «راتبك خمسة آلاف»,
+      // «you owe five thousand»), bare «5000 LE», and digit+scale
+      // («٥ آلاف جنيه» left the digit) reached the lock screen.
+      .replace(
+        /(عليك|عليكي|عليه|عليها|راتبك|راتبه|راتبها|الراتب|راتب|مديون(?:\s+ب)?)(\s*[:：]?\s*)(?:(?:واحد|اثنان|اثنين|ثلاثة|ثلاث|أربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|ثماني|تسعة|تسع|عشرة|عشر|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مائة|مئة|مائتين|ألف|الف|آلاف|الاف|مليون|و)\s*){1,6}/g,
+        '$1$2مبلغ مخفي',
+      )
+      .replace(
+        /\b(you owe|owes you|owe you|salary|rent)(\s*(?:is|:|=)?\s*)(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|and)\s+){1,6}/gi,
+        '$1$2مبلغ مخفي ',
+      )
+      .replace(
+        /[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:LE|L\.E\.)\b/g,
+        'مبلغ مخفي',
+      )
+      .replace(
+        /[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:آلاف|الاف|ألف|الف|مليون)\s*(?:جنيهًا|جنيها|جنيه)?/g,
+        'مبلغ مخفي',
       )
       // Notify-extra P1-1: a «…» span longer than 80 chars (free-text
       // order/review/ticket copy, up to 2000 chars) was NOT masked at
