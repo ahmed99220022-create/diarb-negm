@@ -2417,6 +2417,10 @@ export class CreateResourceDto {
     string | number
   > | null;
   @IsOptional() @IsString() @MaxLength(2000) depositRefundPolicy?: string;
+  /** ADV8 P2-8: update path reads isActive to refuse deactivation
+   *  with live future bookings — declared so the whitelisting
+   *  ValidationPipe does not strip it before the service. */
+  @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() workingHours?: {
     from: string;
     to: string;
@@ -11450,7 +11454,7 @@ export class CommerceService {
   ): Promise<{ crossMethod: boolean }> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
-    const rows = await receiptCandidateRows(this.receipts as never, norm);
+    const rows = await receiptCandidateRows(this.receipts, norm);
     const sameMethodLive = rows.find(
       (r) =>
         paymentMethodsCompatible(method, r.method) &&
@@ -18968,7 +18972,7 @@ export class CommerceService {
     ): Promise<void> => {
       const repo = manager.getRepository(entity);
       if (norm) {
-        const rows = await receiptCandidateRows(repo as never, norm);
+        const rows = await receiptCandidateRows(repo, norm);
         const clash = rows.find(
           (row) =>
             paymentMethodsCompatible(method, row.method) &&

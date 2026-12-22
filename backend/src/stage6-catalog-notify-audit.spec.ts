@@ -2,10 +2,7 @@
 // synthetic only. Each test pins a defect found on bfc02270.
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import {
-  isValidReceiptRef,
-  normalizeReceiptRef,
-} from './receipt-antifraud';
+import { isValidReceiptRef, normalizeReceiptRef } from './receipt-antifraud';
 import { assertPaymentReferenceFree } from './payment-reference';
 import { maskPrivateForPush } from './push/private-mask';
 
@@ -16,9 +13,9 @@ describe('receipt dedupe — every digit script', () => {
     // Osmanya, Brahmi, Adlam, segmented, Hanifi Rohingya, Kawi,
     // Nag Mundari, Nyiakeng, Wancho, Mro, Tangsa, Pahawh Hmong.
     const zeros = [
-      0x104a0, 0x11066, 0x1e950, 0x1fbf0, 0x10d30, 0x11f50, 0x1e4f0,
-      0x1e140, 0x1e2f0, 0x16a60, 0x16ac0, 0x16b50, 0x11136, 0x11450,
-      0x11650, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0,
+      0x104a0, 0x11066, 0x1e950, 0x1fbf0, 0x10d30, 0x11f50, 0x1e4f0, 0x1e140,
+      0x1e2f0, 0x16a60, 0x16ac0, 0x16b50, 0x11136, 0x11450, 0x11650, 0x11730,
+      0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0,
     ];
     for (const zero of zeros) {
       const ref = [1, 2, 3, 4, 5, 6]
@@ -96,7 +93,7 @@ describe('receipt dedupe — every digit script', () => {
     expect(pay).toContain("'ad_campaigns'");
     expect(pay).toContain('"receiptNumberNorm" IS NULL');
     const main = src('main.ts');
-    expect(main).toContain('healReceiptNumberNorms(client as never');
+    expect(main).toContain('healReceiptNumberNorms(client,');
   });
 });
 
@@ -140,9 +137,7 @@ describe('AI label / governance pins', () => {
       catalog.indexOf('private async aiImageUrlIsGenerated') + 700,
     );
     expect(fn).not.toContain('vendorId, state');
-    expect(catalog).toContain(
-      'stage6-audit: revoke every product copy',
-    );
+    expect(catalog).toContain('stage6-audit: revoke every product copy');
     expect(catalog).toContain('p.imageUrl !== oldImageUrl');
   });
 });

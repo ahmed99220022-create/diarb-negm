@@ -5464,7 +5464,7 @@ export class OpsService {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
     const rows = await receiptCandidateRows(
-      (mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts) as never,
+      mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts,
       norm,
     );
     const clash = rows.find(

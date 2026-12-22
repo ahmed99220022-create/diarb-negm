@@ -153,12 +153,12 @@ async function healLedger(
             (e as { driverError?: { code?: string } }).driverError?.code ??
             (e as { code?: string }).code;
           if (inTx) {
-            await mgr
-              .query!('ROLLBACK TO SAVEPOINT ad_ledger_heal')
-              .catch(() => undefined);
-            await mgr
-              .query!('RELEASE SAVEPOINT ad_ledger_heal')
-              .catch(() => undefined);
+            await mgr.query!('ROLLBACK TO SAVEPOINT ad_ledger_heal').catch(
+              () => undefined,
+            );
+            await mgr.query!('RELEASE SAVEPOINT ad_ledger_heal').catch(
+              () => undefined,
+            );
           }
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
           rows.push({ adId: ad.id } as AdPayment);

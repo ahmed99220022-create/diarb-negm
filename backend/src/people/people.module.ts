@@ -13650,7 +13650,7 @@ export class PeopleService {
   ) {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    const rows = await receiptCandidateRows(this.subReceipts as never, norm);
+    const rows = await receiptCandidateRows(this.subReceipts, norm);
     const clash = rows.find(
       (r) =>
         paymentMethodsCompatible(method, r.method) &&

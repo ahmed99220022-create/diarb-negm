@@ -92,16 +92,19 @@ export async function receiptCandidateRows<
   T extends { id?: string; receiptNumber?: string | null },
 >(
   repo: {
-    find: (o: never) => Promise<T[]>;
+    find: (o: { where: { receiptNumberNorm: string } }) => Promise<T[]>;
     createQueryBuilder?: (alias: string) => {
-      where: (w: string, p: unknown) => {
+      where: (
+        w: string,
+        p: Record<string, unknown>,
+      ) => {
         getMany: () => Promise<T[]>;
       };
     };
   },
   norm: string,
 ): Promise<T[]> {
-  const rows = await repo.find({ where: { receiptNumberNorm: norm } } as never);
+  const rows = await repo.find({ where: { receiptNumberNorm: norm } });
   if (typeof repo.createQueryBuilder !== 'function') return rows;
   const legacy = await repo
     .createQueryBuilder('r')
@@ -219,7 +222,7 @@ export async function assertPaymentReferenceFree(
 
   if (opts.tables.includes('payment')) {
     const rows = await receiptCandidateRows(
-      manager.getRepository(PaymentReceipt) as never,
+      manager.getRepository(PaymentReceipt),
       norm,
     );
     for (const r of rows) {
@@ -243,7 +246,7 @@ export async function assertPaymentReferenceFree(
 
   if (opts.tables.includes('subscription')) {
     const rows = await receiptCandidateRows(
-      manager.getRepository(SubscriptionPaymentReceipt) as never,
+      manager.getRepository(SubscriptionPaymentReceipt),
       norm,
     );
     for (const r of rows) {

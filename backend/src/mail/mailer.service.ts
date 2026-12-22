@@ -184,6 +184,7 @@ export class MailerService {
   // flood burns Gmail quota/reputation; per-mailbox caps in auth
   // do not bound distinct real addresses). Env-tunable.
   private sendLog: Array<{ at: number; to: string; id?: number }> = [];
+  private sendSeq = 0;
   /** Reliability7 P1-5: bounded background outbox for NON-code
    *  notice mail only (activation/reset codes are never queued —
    *  they expire in 10m and the user is waiting; codes get

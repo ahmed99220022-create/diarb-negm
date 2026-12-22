@@ -49,10 +49,7 @@ import {
 } from './json-body';
 import { httpPerfMiddleware, PublicResponseCache } from './http-cache';
 import { clientVersionMiddleware } from './client-version';
-import {
-  RECEIPT_ESCALATION_SWEEP_MINUTES,
-  normalizeReceiptRef,
-} from './receipt-antifraud';
+import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { healReceiptNumberNorms } from './payment-reference';
 import { BackupService } from './backup/backup.service';
 import { restoreWriteGateMiddleware } from './backup/restore-write-gate';
@@ -400,7 +397,7 @@ async function assertNoDuplicateLiveReceipts(healNorms = true) {
       // Exact heal SQL lives in payment-reference.ts
       // (healReceiptNumberNorms) so it is provable on real PG;
       // logging/redaction stay here.
-      await healReceiptNumberNorms(client as never, {
+      await healReceiptNumberNorms(client, {
         onCollision: (table, id, norm, e) =>
           console.error(
             '[receipt-norm-heal] collision left for human review:',
