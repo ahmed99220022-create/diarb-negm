@@ -63,7 +63,13 @@ export function isRevenueModel(v: unknown): v is RevenueModel {
 /** True when subscription dues accrue under this model. */
 // هل تستحق رسوم الاشتراك الشهري في هذا النموذج؟ (نعم للاشتراك والاثنان، ولا للعمولة فقط)
 export function subscriptionAccrues(model: string | null | undefined): boolean {
-  return model === 'subscription' || model === 'both' || model == null;
+  // Subs-revenue adv 2026-12-22: a corrupt/legacy model value owed
+  // NOTHING on either leg (commissionAccrues is false for it too),
+  // while every other door treats non-'commission' as the
+  // subscription default (scheduler skip, cash-paid gate,
+  // `?? 'subscription'`). Only the explicit commission-only model
+  // stops subscription accrual.
+  return model !== 'commission';
 }
 
 /** True when commission accrues under this model. */
@@ -204,9 +210,14 @@ export function parseGlobalCommissionRate(value: unknown): number {
     value && typeof value === 'object'
       ? (value as { percent?: unknown }).percent
       : undefined;
-  const p = Number(percent);
-  return Number.isFinite(p)
-    ? Math.min(100, Math.max(0, p))
+  // Subs-revenue adv 2026-12-22: strict shape, same as the admin
+  // headline reader — Number(null)/Number('') is 0 and Number(true)
+  // is 1, so a corrupt stored row silently zeroed (or 1%-ed) the
+  // commission of every non-explicit vendor while the panel still
+  // displayed the 10% default. Only a real stored number counts;
+  // an explicit stored 0 stays 0.
+  return typeof percent === 'number' && Number.isFinite(percent)
+    ? Math.min(100, Math.max(0, percent))
     : DEFAULT_GLOBAL_COMMISSION_RATE;
 }
 

@@ -11179,19 +11179,26 @@ export class PeopleService {
   async onSubscriptionPaymentConfirmed(
     vendorId: string,
     actorId?: string,
+    paidAmount?: number,
   ): Promise<void> {
     // P1-3: نفس قفل شروط الموافقة/التجربة/تغيير الرسوم — تأكيد
     // دفع متزامن مع منح تجربة أو تغيير رسوم كان يحفظ صف التاجر
     // الكامل القديم فيمحو القرار الملتزم صامتًا.
     if (!UUID_RE.test(vendorId)) return;
     return this.withVendorTermsTx(vendorId, (tx) =>
-      this.onSubscriptionPaymentConfirmedLocked(vendorId, actorId, tx),
+      this.onSubscriptionPaymentConfirmedLocked(
+        vendorId,
+        actorId,
+        tx,
+        paidAmount,
+      ),
     );
   }
   private async onSubscriptionPaymentConfirmedLocked(
     vendorId: string,
     actorId: string | undefined,
     tx: TermsTx,
+    paidAmount?: number,
   ): Promise<void> {
     const vendors = tx.mgr.getRepository(Vendor);
     const audit = tx.mgr.getRepository(AuditLog);
@@ -11199,6 +11206,26 @@ export class PeopleService {
     if (!v) return;
     const p = normalizePendingTerms(v.pendingTerms);
     if (!p || p.amountMonthly <= 0) return;
+    // Subs-revenue adv 2026-12-22 P1: completion is amount-aware.
+    // ANY confirmed subscription payment used to fabricate the
+    // vendor's «موافق» and mark the pending terms paid — an arrears
+    // payment at the OLD price (cash door / manual record /
+    // already-settled receipt) completed a fee_change to a HIGHER
+    // amount, which then applied at its effective date with the
+    // difference never paid. Only a payment covering the pending
+    // monthly amount — exact, or an integer multiple (multi-month
+    // prepay at the new rate) — completes the terms. A short or
+    // unrelated payment is still recorded money (the caller's
+    // ledger row stands); it just does not agree/pay these terms.
+    const paid = Number(paidAmount);
+    const ratio = paid / p.amountMonthly;
+    if (
+      !Number.isFinite(paid) ||
+      paid <= 0 ||
+      Math.abs(ratio - Math.round(ratio)) > 0.009 / p.amountMonthly ||
+      Math.round(ratio) < 1
+    )
+      return;
     const today = dayStr(new Date())!;
     p.paidConfirmedAt = new Date().toISOString();
     if (!p.agreedAt) {
@@ -11788,7 +11815,11 @@ export class PeopleService {
       }
     }
     if (freshTotal > 0)
-      await this.onSubscriptionPaymentConfirmed(s.vendorId, admin.id);
+      await this.onSubscriptionPaymentConfirmed(
+        s.vendorId,
+        admin.id,
+        freshTotal,
+      );
     return { ...s, settled: fresh, totalAmount: freshTotal };
   }
 
@@ -11994,7 +12025,11 @@ export class PeopleService {
       );
     }
     // تدفق التفعيل: «تم الاستلام» دي هي اللي بتفعّل التاجر المعلّق.
-    await this.onSubscriptionPaymentConfirmed(s.vendorId, opts.admin.id);
+    await this.onSubscriptionPaymentConfirmed(
+      s.vendorId,
+      opts.admin.id,
+      amount,
+    );
     return s;
   }
 
@@ -15351,7 +15386,11 @@ export class PeopleService {
           },
         );
       }
-      await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
+      await this.onSubscriptionPaymentConfirmed(
+        r.vendorId,
+        admin.id,
+        Number(r.amount),
+      );
       return { ...r, alreadySettled: true };
     }
     const s = r.subscriptionId
@@ -15428,7 +15467,11 @@ export class PeopleService {
             r.status = 'pending';
             throw e;
           }
-          await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
+          await this.onSubscriptionPaymentConfirmed(
+            r.vendorId,
+            admin.id,
+            Number(r.amount),
+          );
           return { ...r };
         }
         await this.applyPendingTerms(vrow, p);

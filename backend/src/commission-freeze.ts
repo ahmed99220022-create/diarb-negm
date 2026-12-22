@@ -119,6 +119,17 @@ export function extendedDueOn(args: {
 }): string | null {
   if (typeof args.until === 'string' && args.until) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(args.until)) return null;
+    // Subs-revenue adv 2026-12-22: shape alone accepted nonexistent
+    // dates (2026-02-31) as a deadline — the late comparison then
+    // fired on a day that never exists in the owner's panel.
+    const [uy, um, ud] = args.until.split('-').map(Number);
+    const udt = new Date(Date.UTC(uy, um - 1, ud));
+    if (
+      udt.getUTCFullYear() !== uy ||
+      udt.getUTCMonth() !== um - 1 ||
+      udt.getUTCDate() !== ud
+    )
+      return null;
     // تاريخ صريح لازم يكون بعد النهاردة وبعد المهلة الحالية.
     if (args.until <= args.today || args.until <= args.currentDueOn)
       return null;
