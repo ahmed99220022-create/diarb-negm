@@ -268,8 +268,7 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       (html.includes('<script>try{var _t') ? 1 : 0) +
       (html.includes("setAttribute('dir','ltr');}}catch(e)") ? 1 : 0);
     const opens = lines.filter((l) => l === '<script>').length + inlineOpens;
-    const closes =
-      lines.filter((l) => l === '</script>').length + inlineCloses;
+    const closes = lines.filter((l) => l === '</script>').length + inlineCloses;
     expect(opens).toBe(45); // + batchgaps wallet-accounts/permissions-import block
     expect(closes).toBe(45);
   });
@@ -465,6 +464,24 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       'action.backup.restore.replayed',
       'action.backup.restore.failed',
       'action.backup.restore.preview',
+      // 2026-12-22 admin/ops migration: account/test/freeze defs
+      // (preview:false, so no .preview outcome) x 5 outcomes; their
+      // 3 base audit literals are extracted from the defs directly.
+      'action.provider.account.save.started',
+      'action.provider.account.save.executed',
+      'action.provider.account.save.refused',
+      'action.provider.account.save.replayed',
+      'action.provider.account.save.failed',
+      'action.provider.test.started',
+      'action.provider.test.executed',
+      'action.provider.test.refused',
+      'action.provider.test.replayed',
+      'action.provider.test.failed',
+      'action.provider.freeze.started',
+      'action.provider.freeze.executed',
+      'action.provider.freeze.refused',
+      'action.provider.freeze.replayed',
+      'action.provider.freeze.failed',
     ]);
     const templates = new Set<string>();
     const concats = new Set<string>();
@@ -577,7 +594,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(353); // +27 labelled codes captured since 326 pin (generic-label check below proves each is labelled) // +1 legacy.high_risk_refused +1 vendor.delete_started +8 registry failed/preview outcomes (2026-12-21 legacy closure, labelled) // +1 admin.storage_delete_started +1 admin.user_delete_started (pre-audits 2026-12-21, labelled) // +26 action-registry def/outcome codes action-registry outcome codes 2026-12-20 // +3 auth audit 2026-12-20 (user.logout/user.refresh_reuse_detected/user.password_changed, labelled) // +1 backup.restore_execute (audit binding 2026-12-20, labelled) // +1 expansion_center.account_saved (2026-12-18); // إعادة عدّ الجودة 272 (ternary متعدد الأسطر التقط 10 أكواد حقيقية؛ pin الـ270 كان ناقص 2) +9 gap-ops/emergency codes on the candidate since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above = 283; both ternary patterns extract the identical 283-code set from the merged tree // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* incl. permissions_import*_rejected captured by the multiline-ternary pattern (batchgaps, labelled in frontend) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
+    expect(codes.size).toBe(386); // 353 +3 migrated def literals +15 seeded outcomes (2026-12-22 account/test/freeze, labels verified in frontend) // +27 labelled codes captured since 326 pin (generic-label check below proves each is labelled) // +1 legacy.high_risk_refused +1 vendor.delete_started +8 registry failed/preview outcomes (2026-12-21 legacy closure, labelled) // +1 admin.storage_delete_started +1 admin.user_delete_started (pre-audits 2026-12-21, labelled) // +26 action-registry def/outcome codes action-registry outcome codes 2026-12-20 // +3 auth audit 2026-12-20 (user.logout/user.refresh_reuse_detected/user.password_changed, labelled) // +1 backup.restore_execute (audit binding 2026-12-20, labelled) // +1 expansion_center.account_saved (2026-12-18); // إعادة عدّ الجودة 272 (ternary متعدد الأسطر التقط 10 أكواد حقيقية؛ pin الـ270 كان ناقص 2) +9 gap-ops/emergency codes on the candidate since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above = 283; both ternary patterns extract the identical 283-code set from the merged tree // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* incl. permissions_import*_rejected captured by the multiline-ternary pattern (batchgaps, labelled in frontend) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل',
     );

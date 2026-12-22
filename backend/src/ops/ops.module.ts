@@ -3301,13 +3301,15 @@ export class OpsService {
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     fingerprint?: string,
   ) {
+    // Owner assertion BEFORE input validation: a scoped non-owner
+    // gets 403, never a 400 that confirms the route's requirements.
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
     if (!fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint)) {
       throw new BadRequestException(
         'اعمل معاينة لملف الصلاحيات الأول وراجع كل تغيير، وبعدين طبّق من شاشة المعاينة.',
       );
     }
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: bulk permission grant
     assertActivityNotFrozen(teamVendor);
     const actor = await this.users.findOne({ where: { id: user.id } });
