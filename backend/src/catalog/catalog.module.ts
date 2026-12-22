@@ -5991,8 +5991,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       for (const sql of [
         'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        // order_items/order_status_history "orderId" are uuid FK
+        // columns (fresh-schema-convergence.sql): bare id here.
+        // id::text made it uuid = text, Postgres refused the
+        // statement, and EVERY owner vendor delete 500'd and
+        // rolled back (Python FULL R31-R34/R11/F2/H6/I1 cluster).
+        'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',

@@ -195,6 +195,72 @@ def _step_up_access(tok):
             return resp["token"]
         return None
 
+
+_HOLD_OWNER_CACHE = {}
+
+def _release_awaiting_holds(token):
+    """Fixture hold management (2026-12-22): the product caps live
+    awaiting_payment_confirmation bookings at 5 per user
+    (MAX_AWAITING_BOOKINGS_PER_USER, createBooking +
+    createServiceBooking). The suite reuses shared accounts (seed
+    customer above all) across ~12k lines and 100+ booking creates;
+    unpaid holds from finished sections accumulate until every
+    later section 409s and the suite crashes on bk["id"] (F6, F7,
+    then I3 at 550 PASS). Patching a fresh user at each crash does
+    not scale, so the harness releases holds systemically: before
+    a booking create, if THIS account is at the cap, cancel its
+    OLDEST releasable awaiting holds until one slot is free.
+
+    Dependency audit (why oldest-first is safe here):
+    - Clash/overlap/availability checks all run inside the section
+      that created the blocking booking (newest holds), never
+      against a hold from an earlier section; exact bookedStartTimes
+      equality checks use scratch vendors/viewings, not shared holds.
+    - Later cross-section reads of old bookings (day_bk scope 403s,
+      R45 phone, R10 mine-list membership) assert identity/scope,
+      not awaiting status, and cancelled rows stay readable/listed.
+    - Money/follow-up state is never touched: holds with a pending
+      receipt, wallet credit applied, any paid amount, or
+      visitReason=followup (follow-up ordinal counting) are NOT
+      releasable; if nothing is releasable the create proceeds and
+      the product 409 surfaces honestly. No assertion is weakened
+      and the product cap itself is untouched (no suite check
+      asserts the cap; the F6/F7 fresh-user scratch bookings stay).
+    """
+    if not token:
+        return
+    uid = _HOLD_OWNER_CACHE.get(token)
+    if uid is None:
+        ms, me = call("GET", "/auth/me", token)
+        uid = me.get("id") if ms == 200 and isinstance(me, dict) else ""
+        _HOLD_OWNER_CACHE[token] = uid
+    if not uid:
+        return
+    ls, rows = call("GET", "/bookings", token)
+    if ls != 200 or not isinstance(rows, list):
+        return
+    holds = [b for b in rows if isinstance(b, dict)
+             and b.get("userId") == uid
+             and b.get("status") == "awaiting_payment_confirmation"]
+    if len(holds) < 5:
+        return
+    def _releasable(b):
+        return (b.get("receiptStatus") != "pending"
+                and not float(b.get("walletCreditApplied") or 0)
+                and not float(b.get("paidAmount") or 0)
+                and b.get("visitReason") != "followup")
+    holds.sort(key=lambda b: str(b.get("createdAt") or ""))
+    for b in list(holds):
+        if len(holds) < 5:
+            break
+        if not _releasable(b) or not b.get("id"):
+            continue
+        cs, _cb = call("POST", f"/bookings/{b['id']}/cancel", token)
+        if cs in (200, 201):
+            holds.remove(b)
+            print(f"NOTE harness: released oldest awaiting hold {b['id']} "
+                  f"(fixture cap management, {len(holds)} holds left)")
+
 def call(method, path, token=None, body=None, timeout=180):
     # Legacy vendor hard-delete contract (2026-12-21): DELETE
     # /vendors/:id requires {confirmText, previewHash} from
@@ -209,6 +275,8 @@ def call(method, path, token=None, body=None, timeout=180):
             body = {"confirmText": "احذف", "previewHash": _pv["previewHash"]}
     if token:
         token = _maybe_refresh_expiring(_resolve_access(token))
+    if method == "POST" and path in ("/bookings", "/bookings/service") and token:
+        _release_awaiting_holds(token)
     status, resp, headers = _call_once(method, path, token, body, timeout)
     _capture_refresh(resp, headers)
     if (path in ("/auth/login", "/auth/login-email") and isinstance(body, dict)
