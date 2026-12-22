@@ -42,26 +42,29 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
   function fakeDs(failOn: (sql: string, key: string) => boolean) {
     const store = new Map<string, number>();
     const calls: Array<{ sql: string; key: string }> = [];
-    const query = async (sql: string, params: unknown[]) => {
+    const query = (
+      sql: string,
+      params: unknown[],
+    ): Promise<Array<{ n: number }>> => {
       const key = String(params[0]);
       calls.push({ sql, key });
-      if (failOn(sql, key)) throw new Error('db boom');
+      if (failOn(sql, key)) return Promise.reject(new Error('db boom'));
       if (sql.includes('INSERT INTO app_config')) {
         const n = (store.get(key) ?? 0) + 1;
         store.set(key, n);
-        return [{ n }];
+        return Promise.resolve([{ n }]);
       }
       if (sql.includes('DELETE FROM app_config')) {
         store.delete(key);
-        return [];
+        return Promise.resolve([]);
       }
       if (sql.includes('UPDATE app_config')) {
         const isAddr = key.includes('mail-rate:distinct:');
         const n = Math.max(0, (store.get(key) ?? (isAddr ? 1 : 0)) - 1);
         store.set(key, n);
-        return [{ n }];
+        return Promise.resolve([{ n }]);
       }
-      return [];
+      return Promise.resolve([]);
     };
     return { ds: { query }, store, calls };
   }
@@ -73,8 +76,9 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
     );
     const svc = new MailerService(ds as never);
     await expect(
-      (svc as never as { reserveMailQuota(e: string): Promise<unknown> })
-        .reserveMailQuota('a@example.com'),
+      (
+        svc as never as { reserveMailQuota(e: string): Promise<unknown> }
+      ).reserveMailQuota('a@example.com'),
     ).rejects.toThrow();
     const hourKey = [...store.keys()].find((k) => k.includes('mail-rate:h:'));
     expect(store.get(hourKey as string)).toBe(0);
@@ -83,11 +87,12 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
   it('distinct slot is refcounted across concurrent same-address sends', async () => {
     const { ds, store } = fakeDs(() => false);
     const svc = new MailerService(ds as never);
-    const reserve = (
-      svc as never as {
-        reserveMailQuota(e: string): Promise<() => Promise<void>>;
-      }
-    ).reserveMailQuota.bind(svc);
+    // bind() returns any in the TS lib; a typed wrapper calling
+    // the method on svc preserves `this` without unsafe any.
+    const svcTyped = svc as never as {
+      reserveMailQuota(e: string): Promise<() => Promise<void>>;
+    };
+    const reserve = (e: string) => svcTyped.reserveMailQuota(e);
     const releaseA = await reserve('a@example.com');
     const releaseB = await reserve('a@example.com');
     const distinctKey = [...store.keys()].find((k) =>

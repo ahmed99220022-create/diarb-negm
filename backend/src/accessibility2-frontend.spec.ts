@@ -29,7 +29,9 @@ describe('A11Y2-1 toast floats above dnAsk from anywhere', () => {
     expect(html).toContain(
       '@media (min-height:561px){body.dn-ask-open #dnInlineBannerZone{position:fixed;z-index:515;',
     );
-    expect(html).toContain('.dn-ask-overlay{position:fixed;inset:0;z-index:500;');
+    expect(html).toContain(
+      '.dn-ask-overlay{position:fixed;inset:0;z-index:500;',
+    );
     // Stage7 union: screens-ux2 fixed-overlay default (z-420,
     // above the mobile dock) supersedes the in-flow default this
     // spec was written against; dnAsk still lifts it to 520.
@@ -125,11 +127,9 @@ describe('A11Y2-2 toast timers hold while dnAsk is open', () => {
         sandbox,
       );
       const expire = jest.fn();
-      (sandbox.dnToastTimer as (d: unknown, ms: number, fn: () => void) => void)(
-        el,
-        1000,
-        expire,
-      );
+      (
+        sandbox.dnToastTimer as (d: unknown, ms: number, fn: () => void) => void
+      )(el, 1000, expire);
       const hold = sandbox.dnHoldToastTimers as (on: boolean) => void;
       jest.advanceTimersByTime(300);
       listeners['focusin'](); // hover/focus pause at 700 remaining
@@ -149,14 +149,19 @@ describe('A11Y2-2 toast timers hold while dnAsk is open', () => {
 
   it('dnAskNow holds on first open and releases on last close', () => {
     const ask = slice('function dnAskNow(opts){', 'function dnConfirm(');
-    expect(ask).toContain('if(__dnAskOpenCount === 1) dnHoldToastTimers(true);');
+    expect(ask).toContain(
+      'if(__dnAskOpenCount === 1) dnHoldToastTimers(true);',
+    );
     expect(ask).toContain('dnHoldToastTimers(false);');
   });
 });
 
 describe('A11Y2-3 dnAsk background inert + live Escape + focus restore', () => {
   it('ask background includes splash, banner and modalZone (toastZone excluded: open16 undo reachable)', () => {
-    const bg = slice('function dnAskBackgroundEls(){', 'function dnFocusableIn(');
+    const bg = slice(
+      'function dnAskBackgroundEls(){',
+      'function dnFocusableIn(',
+    );
     expect(bg).toContain('#splash, #dnInlineBannerZone, #modalZone'); // stage7 union with open16
     expect(bg).toContain('header.topbar, main#app, footer.site');
     expect(bg).toContain('if(!on) dnRefreshBackgroundInert();');
@@ -178,12 +183,20 @@ describe('A11Y2-3 dnAsk background inert + live Escape + focus restore', () => {
 
   it('Escape/Tab are document-capture in dnAskNow, removed on finish', () => {
     const ask = slice('function dnAskNow(opts){', 'function dnConfirm(');
-    expect(ask).toContain("document.addEventListener('keydown', onDocKey, true);");
-    expect(ask).toContain("document.removeEventListener('keydown', onDocKey, true);");
+    expect(ask).toContain(
+      "document.addEventListener('keydown', onDocKey, true);",
+    );
+    expect(ask).toContain(
+      "document.removeEventListener('keydown', onDocKey, true);",
+    );
     expect(ask).toContain("if(ev.key === 'Escape')");
-    expect(ask).toContain('if(!overlay.contains(document.activeElement) && !(tz && tz.contains(document.activeElement)))');
+    expect(ask).toContain(
+      'if(!overlay.contains(document.activeElement) && !(tz && tz.contains(document.activeElement)))',
+    );
     expect(ask).toContain('dnSetAskBackgroundInert(true);');
-    expect(ask).toContain('if(__dnAskOpenCount === 0) dnSetAskBackgroundInert(false);');
+    expect(ask).toContain(
+      'if(__dnAskOpenCount === 0) dnSetAskBackgroundInert(false);',
+    );
   });
 
   it('focus restore falls back when the opener is gone', () => {

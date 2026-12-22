@@ -11,42 +11,46 @@ type Row = Record<string, unknown> & { id: string };
 function fakeRepo(rows: Row[]) {
   return {
     rows,
-    async findOne({ where }: { where: Record<string, unknown> }) {
-      return (
+    findOne({
+      where,
+    }: {
+      where: Record<string, unknown>;
+    }): Promise<Row | null> {
+      return Promise.resolve(
         rows.find((r) => Object.entries(where).every(([k, v]) => r[k] === v)) ??
-        null
+          null,
       );
     },
-    async find({ where }: { where?: Record<string, unknown> } = {}) {
-      if (!where) return [...rows];
-      return rows.filter((r) =>
-        Object.entries(where).every(([k, v]) => r[k] === v),
+    find({ where }: { where?: Record<string, unknown> } = {}): Promise<Row[]> {
+      if (!where) return Promise.resolve([...rows]);
+      return Promise.resolve(
+        rows.filter((r) => Object.entries(where).every(([k, v]) => r[k] === v)),
       );
     },
-    async update(
+    update(
       where: Record<string, unknown>,
       patch: Record<string, unknown>,
-    ) {
+    ): Promise<{ affected: number }> {
       const hit = rows.find((r) =>
         Object.entries(where).every(([k, v]) => r[k] === v),
       );
-      if (!hit) return { affected: 0 };
+      if (!hit) return Promise.resolve({ affected: 0 });
       Object.assign(hit, patch);
-      return { affected: 1 };
+      return Promise.resolve({ affected: 1 });
     },
     create(x: Record<string, unknown>) {
       return { id: `new-${rows.length + 1}`, ...x };
     },
-    async save(x: Row) {
+    save(x: Row): Promise<Row> {
       if (!rows.includes(x)) rows.push(x);
-      return x;
+      return Promise.resolve(x);
     },
-    async remove(xs: Row[]) {
+    remove(xs: Row[]): Promise<Row[]> {
       for (const x of xs) {
         const i = rows.indexOf(x);
         if (i >= 0) rows.splice(i, 1);
       }
-      return xs;
+      return Promise.resolve(xs);
     },
   };
 }
@@ -74,7 +78,9 @@ describe('stage5 money union: ad heal must not bypass the approval payment gate'
       {
         ads: fakeRepo(ads) as never,
         adPayments: fakeRepo(payments) as never,
-        vendors: fakeRepo([{ id: 'v1', nameAr: 'نشاط', categoryId: 'c1' }]) as never,
+        vendors: fakeRepo([
+          { id: 'v1', nameAr: 'نشاط', categoryId: 'c1' },
+        ]) as never,
         categories: fakeRepo([{ id: 'c1', slug: 'food' }]) as never,
       },
       { adId: 'ad1', status: 'approved', reviewerId: 'admin' },
@@ -103,7 +109,9 @@ describe('stage5 money union: ad heal must not bypass the approval payment gate'
       {
         ads: fakeRepo(ads) as never,
         adPayments: fakeRepo(payments) as never,
-        vendors: fakeRepo([{ id: 'v1', nameAr: 'نشاط', categoryId: 'c1' }]) as never,
+        vendors: fakeRepo([
+          { id: 'v1', nameAr: 'نشاط', categoryId: 'c1' },
+        ]) as never,
         categories: fakeRepo([{ id: 'c1', slug: 'food' }]) as never,
       },
       { adId: 'ad1', status: 'approved', reviewerId: 'admin' },
@@ -130,8 +138,11 @@ describe('stage5 money union: confinement lookup failure must not widen scope', 
   it('customerName report candidates fold whitespace like normName and are not silently capped', () => {
     const admin = src('admin/admin.module.ts');
     const seg = admin.slice(
-      admin.indexOf("if (opts.customerName?.trim())"),
-      admin.indexOf('const userById', admin.indexOf("if (opts.customerName?.trim())")),
+      admin.indexOf('if (opts.customerName?.trim())'),
+      admin.indexOf(
+        'const userById',
+        admin.indexOf('if (opts.customerName?.trim())'),
+      ),
     );
     // normName collapses \s+ to one space; the SQL prefilter must
     // be a superset of nameMatches or a double-spaced stored name

@@ -11,7 +11,12 @@ const row = {
   userId: 'user-1',
   role: 'staff',
   status: 'active',
-  permissions: ['orders.view', 'bookings.view', 'products.view', 'payments.view'],
+  permissions: [
+    'orders.view',
+    'bookings.view',
+    'products.view',
+    'payments.view',
+  ],
   permissionWindows: null,
   resourceScopes: {},
   emergencyDelegation: null,
@@ -25,7 +30,7 @@ function fakeDs(find: () => Promise<unknown[]>) {
 describe('OPEN16 P1-E — effective team permissions are never silently empty', () => {
   it('no toggle rows: the granted row permissions survive verbatim', async () => {
     const out = await effectiveTeamPermissionsWithToggles(
-      fakeDs(async () => []),
+      fakeDs(() => Promise.resolve([])),
       row,
     );
     expect(out).toEqual([
@@ -38,9 +43,7 @@ describe('OPEN16 P1-E — effective team permissions are never silently empty', 
 
   it('toggle read failure (not a proven missing table): fail closed to []', async () => {
     const out = await effectiveTeamPermissionsWithToggles(
-      fakeDs(async () => {
-        throw new Error('connection reset');
-      }),
+      fakeDs(() => Promise.reject(new Error('connection reset'))),
       row,
     );
     expect(out).toEqual([]);
