@@ -1090,9 +1090,7 @@ export class ServiceRequestsService {
           select: { id: true, date: true, timeHour: true },
           take: 100,
         });
-        if (
-          openLocked.filter((r) => !serviceRequestExpired(r)).length >= 10
-        ) {
+        if (openLocked.filter((r) => !serviceRequestExpired(r)).length >= 10) {
           throw new BadRequestException(
             'عندك 10 طلبات خدمة مفتوحة — اقفل أو ألغي طلبًا قبل ما تفتح جديد',
           );
