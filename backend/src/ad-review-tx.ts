@@ -156,10 +156,7 @@ async function healLedger(
             (e as { driverError?: { code?: string } }).driverError?.code ??
             (e as { code?: string }).code;
           if (txQuery) {
-            await txQuery.call(
-              mgr,
-              'ROLLBACK TO SAVEPOINT ad_ledger_heal',
-            );
+            await txQuery.call(mgr, 'ROLLBACK TO SAVEPOINT ad_ledger_heal');
             await txQuery.call(mgr, 'RELEASE SAVEPOINT ad_ledger_heal');
           }
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
