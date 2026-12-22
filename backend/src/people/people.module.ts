@@ -6105,6 +6105,36 @@ export class PeopleService {
     plan: SubscriptionPlan,
     em?: EntityManager | null,
   ) {
+    // Ensure-sweep 2026-12-22: count-then-insert with NO unique on
+    // plan_price_history.planId -- 20 concurrent ensures on a legacy
+    // plan seeded 20 duplicate open history rows (proven live,
+    // plan-price-history-ensure-race spec). The updatePlan door
+    // already holds the plan money lock, but the ensure itself must
+    // be safe for any caller/instance, so serialise per plan here
+    // too: advisory xact lock inside the caller's transaction (held
+    // to commit, so a waiting racer re-counts committed state), or
+    // the session ensure lock when there is no transaction. Distinct
+    // key from the plan money lock, so no deadlock against a caller
+    // holding `plan:<id>` on another connection, and no other path
+    // takes this key before the plan lock. Unit fakes without
+    // query/createQueryRunner keep the direct legacy path.
+    const lockKey = `plan-price-history.ensure:${plan.id}`;
+    if (em && typeof em.query === 'function') {
+      await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        lockKey,
+      ]);
+      return this.ensurePlanPriceHistoryInner(plan, em);
+    }
+    if (em) return this.ensurePlanPriceHistoryInner(plan, em);
+    return withEnsureAdvisoryLock(this.ds, lockKey, () =>
+      this.ensurePlanPriceHistoryInner(plan, null),
+    );
+  }
+
+  private async ensurePlanPriceHistoryInner(
+    plan: SubscriptionPlan,
+    em: EntityManager | null,
+  ) {
     const repo = this.moneyRepo(
       em ?? null,
       PlanPriceHistory,
