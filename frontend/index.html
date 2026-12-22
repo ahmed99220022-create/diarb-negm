@@ -2176,6 +2176,22 @@ function apiAttempt(path, method, body, attempt, opts){
       /* R4-D459: نجاح فعلي = فيه بيانات معروضة ممكن تبقى قديمة لو
          تحديث لاحق فشل بـ5xx؛ وأي نجاح جديد يخفي شارة القدم. */
       try{ window.__dnApiHadSuccess = true; if(typeof dnHideStaleBanner === 'function') dnHideStaleBanner(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+      try{ window.__dnApiHadSuccess = true; if(typeof dnHideStaleBanner === 'function') dnHideStaleBanner(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
+      /* adv8 P2-9 (classifieds8-proof): truncation of the public ads
+         scan is EXPLICIT end-to-end — GET /ads/active carries it in
+         the X-Ads-Scan-Truncated header (CORS-exposed server-side),
+         GET /ads/unified in the body. Record the latest verdict so
+         every ads surface can warn in place instead of silently
+         showing a partial list. Only these two paths touch the flag;
+         a later untruncated fetch clears it. */
+      try{
+        if(/^\/ads\/active(\?|$)/.test(path)){
+          var __tr = (res.headers && typeof res.headers.get === 'function') ? res.headers.get('X-Ads-Scan-Truncated') : null;
+          if(__tr !== null && __tr !== undefined) window.__dnAdsScanTruncated = (String(__tr).toLowerCase() === 'true');
+        } else if(/^\/ads\/unified(\?|$)/.test(path) && data && typeof data.scanTruncated === 'boolean'){
+          window.__dnAdsScanTruncated = data.scanTruncated;
+        }
+      }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
       return data;
     });
   }).catch(function(e){
@@ -32633,16 +32649,28 @@ function adClick(id){
   if(a.biz && bizOf(a.biz)) goBiz(a.biz);
   else toast('ده إعلان ممول من «'+(a.ownerName||'معلن')+'» — اتسجّلت مشاهدتك عند إدارة المنصة.');
 }
+/* adv8 P2-9: in-place bilingual warning when the server said the
+   public ads scan was truncated (header/body captured in
+   apiAttempt). Static text only — no user data, nothing to escape;
+   escU/egp paths elsewhere are untouched. */
+function dnAdsTruncatedHTML(){
+  try{ if(!(typeof window !== 'undefined' && window.__dnAdsScanTruncated)) return ''; }catch(e){ return ''; }
+  var en = (typeof dnLang === 'function' && dnLang() === 'en');
+  var msg = en
+    ? 'Some ads may not be shown right now — the list was cut short because there are very many ads. Try again in a little while or narrow the filters.'
+    : 'ممكن بعض الإعلانات ما تكونش ظاهرة دلوقتي — القائمة اتقطعت عشان عدد الإعلانات كبير جدًا. جرّب تاني بعد شوية أو ضيّق الفلاتر.';
+  return '<div class="notice notice-gold" role="status" data-dn-ads-truncated="1" style="margin:12px 0">' + (typeof icon === 'function' ? icon('info') : '') + '<span><b>' + (en ? 'Partial list: ' : 'قائمة غير كاملة: ') + '</b>' + msg + '</span></div>';
+}
 function adsHomeHTML(){
   var live = activeAds();
-  if(!live.length) return '';
+  if(!live.length) return dnAdsTruncatedHTML();
   var changed = false;
   live.forEach(function(a){ if(adCountImp(a)){ changed = true; trackSilent('adview', 'مشاهدة إعلان «'+a.title+'» في الرئيسية', 'المعلن: '+(bizOf(a.biz) ? bizOf(a.biz).name : (a.ownerName||''))); } });
   if(changed) saveState();
   /* فصل المجموعتين: العادية بوسم «إعلان» بس، والمدفوعة بوسم «ممول» */
   var free = live.filter(function(a){ return a.isFree; });
   var paid = live.filter(function(a){ return !a.isFree; });
-  var h = '';
+  var h = dnAdsTruncatedHTML();
   if(free.length){
     h += '<div class="sec-head"><h2>إعلانات</h2><span class="line"></span><p>إعلانات معتمدة من مالك المنصة</p></div>'
       + '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:16px">';
@@ -32664,14 +32692,14 @@ function adsCatHTML(catId){
      classified/estate/cars sections. Other sections keep their slot. */
   if(catId==='classified' || catId==='estate' || catId==='cars') return '';
   var live = activeAds().filter(function(a){ return a.cat===catId; });
-  if(!live.length) return '';
+  if(!live.length) return dnAdsTruncatedHTML();
   var changed = false;
   live.forEach(function(a){ if(adCountImp(a)){ changed = true; trackSilent('adview', 'مشاهدة إعلان «'+a.title+'» داخل قسم '+(catOf(catId)?catOf(catId).name:''), 'المعلن: '+(bizOf(a.biz) ? bizOf(a.biz).name : (a.ownerName||''))); } });
   if(changed) saveState();
   /* فصل المجموعتين داخل القسم أيضًا: عادية «إعلان» بس، ومدفوعة «ممول» */
   var free = live.filter(function(a){ return a.isFree; });
   var paid = live.filter(function(a){ return !a.isFree; });
-  var h = '';
+  var h = dnAdsTruncatedHTML();
   if(free.length){
     h += '<div class="sec-head"><h2>إعلانات في هذا القسم</h2><span class="line"></span></div>'
       + '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:16px">';
@@ -33305,7 +33333,7 @@ function listingsExtraHTML(kind){
   if(__lstFilter.area) pub = pub.filter(function(l){ return l.areaName === __lstFilter.area; });
   var mine = S.listings.filter(function(l){ return l.kind===kind && l.mine; });
   var types = (S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES); /* R35 F-Ads (D5/N36): estate uses the same full 26-type list — one merged section, not 5 types */
-  var h = '<div class="sec-head"><h2>'+(isEst?'إعلانات العقارات المنشورة':'الإعلانات المبوبة المنشورة')+'</h2><span class="demo-badge">إعلانات معتمدة من الإدارة</span><span class="line"></span><p>'+pub.length+' إعلان</p></div>'
+  var h = '<div class="sec-head"><h2>'+(isEst?'إعلانات العقارات المنشورة':'الإعلانات المبوبة المنشورة')+'</h2><span class="demo-badge">إعلانات معتمدة من الإدارة</span><span class="line"></span><p>'+pub.length+' إعلان</p></div>' + (typeof dnAdsTruncatedHTML === 'function' ? dnAdsTruncatedHTML() : '')
     + '<div class="card form-card" style="margin-bottom:12px"><div class="form-grid">'
     + '<div class="field"><label for="lst-filter-type-'+kind+'">فلترة حسب النوع</label><select id="lst-filter-type-'+kind+'" onchange="lstSetFilter(\''+escJs(kind)+'\',\'type\',this.value)"><option value="">كل الأنواع</option>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option value="'+esc(t)+'"'+(__lstFilter.type===t?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-filter-area-'+kind+'">فلترة حسب المنطقة</label><select id="lst-filter-area-'+kind+'" onchange="lstSetFilter(\''+escJs(kind)+'\',\'area\',this.value)"><option value="">كل المناطق</option>'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option value="'+esc(a)+'"'+(__lstFilter.area===a?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'

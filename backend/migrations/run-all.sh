@@ -238,6 +238,10 @@ FILES=(
   # unique index (CONCURRENTLY) + duplicate archive; RLS in-file.
   # Both AFTER 58AO/58AP (never reorder those) and BEFORE sweep 59.
   reliability7-20261221.sql
+  # Classifieds adv8 (2026-12-22): ad receiptNumberNorm column/index
+  # + one-open-report partial unique (no new table; RLS in-file),
+  # before the deny-all sweep.
+  classifieds8-20261222.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

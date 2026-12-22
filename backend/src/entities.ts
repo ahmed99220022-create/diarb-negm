@@ -3161,6 +3161,13 @@ export class CompanyTask {
 @Entity('user_reports')
 @Index(['status'])
 @Index(['createdAt'])
+// adv8 P2-6: one OPEN report per (reporter, kind, target) — DB
+// backstop behind the advisory-locked dedupe in createReport.
+// Migration: classifieds8-20261222.sql (dismisses later duplicates).
+@Index('UQ_reports_open_dup', ['reporterId', 'kind', 'targetId'], {
+  unique: true,
+  where: `"status" = 'new'`,
+})
 export class Report {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Display number, e.g. RP-101. adv5 admin P2-2: minted from a
@@ -3222,6 +3229,12 @@ export class NewsItem {
 @Entity('ad_campaigns')
 @Index(['vendorId'])
 @Index(['idempotencyKey'], { unique: true })
+// adv8 P1-1: normalised receipt reference, the dedup key (same rule
+// as PaymentReceipt.receiptNumberNorm). The SQL candidate query used
+// to fold only Arabic/fullwidth digits, so a Devanagari-digit receipt
+// evaded same-owner duplicate detection. Migration:
+// classifieds8-20261222.sql.
+@Index('IDX_ad_campaigns_receipt_norm', ['receiptNumberNorm'])
 export class AdCampaign {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
@@ -3284,6 +3297,10 @@ export class AdCampaign {
    *  an unverified self-asserted paid claim can never inflate
    *  revenue. Owner approval remains the only gate to visibility. */
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** adv8 P1-1 — normalizeReceiptRef(receiptNumber), written at
+   *  creation; NULL on legacy rows (dedup scans those in JS). */
+  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?:
+    string | null;
   @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
   @Column({ type: 'varchar', default: 'unpaid' })
   paymentStatus!: AdPaymentStatus;

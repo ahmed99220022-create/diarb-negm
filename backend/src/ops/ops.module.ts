@@ -374,6 +374,7 @@ function publicAd(
 ): Record<string, unknown> {
   const {
     receiptNumber: _rn,
+    receiptNumberNorm: _rnn,
     paymentMethod: _pm,
     receiptMethod: _rm,
     receiptAmount: _ra,
@@ -394,6 +395,7 @@ function publicAd(
     ...rest
   } = a as AdCampaign & Record<string, unknown>;
   void _rn;
+  void _rnn;
   void _pm;
   void _rm;
   void _ra;
@@ -5519,10 +5521,13 @@ export class OpsService {
   ): Promise<void> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    // adv7 P2-8: targeted candidate query — the SQL expression
-    // mirrors normalizeReceiptRef (Arabic-Indic/fullwidth digit
-    // folding, separator stripping, upper-case) so only rows that
-    // can match load; JS re-verifies the exact norm below.
+    // adv8 P1-1: candidates come from the stored normalised column
+    // (written at creation with the full JS folding — every Unicode
+    // Nd block + NFKC), NOT a SQL translate() that folded only
+    // Arabic/fullwidth digits and let exotic-digit receipts evade
+    // same-owner dedup. Legacy rows with receiptNumberNorm NULL are
+    // still scanned and JS-verified below, so no pre-column row is
+    // ever skipped; that set only shrinks.
     const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
     const rows =
       typeof repo.createQueryBuilder === 'function'
@@ -5531,13 +5536,13 @@ export class OpsService {
             .select([
               'a.id',
               'a.receiptNumber',
+              'a.receiptNumberNorm',
               'a.paymentMethod',
               'a.status',
               'a.createdById',
             ])
-            .where('a."receiptNumber" IS NOT NULL')
-            .andWhere(
-              `upper(regexp_replace(translate(a."receiptNumber", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹０１２３４５６７８９', '012345678901234567890123456789'), '[^A-Za-z0-9]', '', 'g')) = :norm`,
+            .where(
+              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL))',
               { norm },
             )
             .getMany()
@@ -5546,6 +5551,7 @@ export class OpsService {
             select: {
               id: true,
               receiptNumber: true,
+              receiptNumberNorm: true,
               paymentMethod: true,
               status: true,
               createdById: true,
@@ -6257,6 +6263,11 @@ export class OpsService {
                 : paid > 0
                   ? dto.receiptNumber?.trim() || null
                   : null,
+            // adv8 P1-1: stored dedup key, full JS folding.
+            receiptNumberNorm:
+              dto.paymentMethod?.trim() === 'card_gateway' || paid <= 0
+                ? null
+                : normalizeReceiptRef(dto.receiptNumber?.trim() || null),
             paymentMethod:
               dto.paymentMethod?.trim() === 'card_gateway'
                 ? 'card_gateway'
@@ -6447,7 +6458,8 @@ export class OpsService {
       });
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    const ids = mine.map((v) => v.id);
+    const ownIds = new Set(mine.map((v) => v.id));
+    const ids = [...ownIds];
     // Phase1A.2: scoped employee lists HIS vendor's ads.
     const effAds = await effectivePermissions(this.ds, user);
     if (
@@ -6482,11 +6494,41 @@ export class OpsService {
     // shared merged-ads activity, so vendor ownership alone would
     // hide them from him — include ads he submitted himself.
     where.push({ createdById: user.id });
-    return this.ads.find({
+    const rows = await this.ads.find({
       where,
       order: { createdAt: 'DESC' },
       take: pg.take,
       skip: pg.skip,
+    });
+    // adv8 P2-10: the list returned raw rows to team ads.view
+    // holders and scoped employees — receipt evidence, review
+    // notes and idempotency keys included — while getAd hides
+    // exactly that from non-owners. Full row only for the ad's
+    // creator or the owning vendor (the getAd rule); a team/scoped
+    // reader of someone else's ad gets the operational shape
+    // without payment evidence or internal review fields.
+    return rows.map((a) => {
+      if (a.createdById === user.id || ownIds.has(a.vendorId)) return a;
+      const {
+        receiptNumber: _rn,
+        receiptNumberNorm: _rnn,
+        idempotencyKey: _ik,
+        reviewNote: _note,
+        reviewedBy: _rb,
+        createdById: _cb,
+        paidAmount: _pa,
+        paidAt: _pat,
+        ...rest
+      } = a as AdCampaign & Record<string, unknown>;
+      void _rn;
+      void _rnn;
+      void _ik;
+      void _note;
+      void _rb;
+      void _cb;
+      void _pa;
+      void _pat;
+      return rest;
     });
   }
 
@@ -6850,20 +6892,41 @@ export class OpsService {
     // adv7 P2-3: candidate batches keep scanning until the page
     // is filled with SERVING ads or candidates run out — >2000
     // newer non-serving approved ads no longer starve older
-    // serving ones off page one. Bounded: 500/batch, 40 batches
-    // (20k candidates) per request; the SQL prefilter below is a
-    // strict superset of "serving" (paid-confirmed or listing),
-    // finishActiveAds still makes the exact decision per row.
+    // serving ones off page one. Bounded: 500/batch; the SQL
+    // prefilter below is a strict superset of "serving"
+    // (paid-confirmed or listing), finishActiveAds still makes the
+    // exact decision per row.
+    // adv8 P2-9: the old flat 20k candidate cap truncated silently
+    // (bare array, no signal). The cap now scales with the page
+    // (need + 20k candidates) and hitting it with the page unfilled
+    // is EXPLICIT: `scanTruncated` on the returned array (read by
+    // unifiedAds into its body) and the X-Ads-Scan-Truncated header
+    // on GET /ads/active. A filled page or exhausted candidates
+    // report scanTruncated=false.
     const need = pg.skip + pg.take;
     const BATCH = 500;
-    const MAX_BATCHES = 40;
+    const MAX_CANDIDATES = need + 20000;
+    const MAX_BATCHES = Math.ceil(MAX_CANDIDATES / BATCH);
     const collect = async (
-      fetchBatch: (offset: number) => Promise<AdCampaign[]>,
+      fetchBatch: (offset: number, take: number) => Promise<AdCampaign[]>,
     ) => {
       const collected: ReturnType<typeof publicAd>[] = [];
+      let scanned = 0;
+      let exhausted = false;
       for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
-        const rows = await fetchBatch(b * BATCH);
-        if (!rows.length) break;
+        // classifieds8-proof: the last batch is clipped to the
+        // remaining cap — ceil(MAX/BATCH) full batches overshot
+        // candidateScanCap by up to BATCH-1 rows, so a scan that
+        // stopped at cap+400 reported scanTruncated=false and a
+        // cap it had not honoured.
+        const take = Math.min(BATCH, MAX_CANDIDATES - scanned);
+        if (take <= 0) break;
+        const rows = await fetchBatch(scanned, take);
+        if (!rows.length) {
+          exhausted = true;
+          break;
+        }
+        scanned += rows.length;
         const serving = await this.finishActiveAds(rows, {
           sectionId,
           zone,
@@ -6876,17 +6939,25 @@ export class OpsService {
           collectAll: true,
         });
         collected.push(...(serving as typeof collected));
-        if (rows.length < BATCH) break;
+        if (rows.length < take) {
+          exhausted = true;
+          break;
+        }
       }
-      return collected.slice(pg.skip, pg.skip + pg.take);
+      const scanTruncated = !exhausted && collected.length < need;
+      return Object.assign(collected.slice(pg.skip, pg.skip + pg.take), {
+        scanTruncated,
+        candidateScanCap: MAX_CANDIDATES,
+        candidatesScanned: scanned,
+      });
     };
     if (typeof this.ads.createQueryBuilder !== 'function') {
       // Unit-fake path: same batching over find().
-      return collect((offset) =>
+      return collect((offset, take) =>
         this.ads.find({
           where: { status: 'approved' },
           order: { createdAt: 'DESC' },
-          take: BATCH,
+          take,
           skip: offset,
         } as never),
       );
@@ -6950,8 +7021,8 @@ export class OpsService {
         .orderBy('a."createdAt"', 'DESC')
         .addOrderBy('a.id', 'DESC');
     };
-    return collect((offset) =>
-      baseQb().take(BATCH).skip(offset).getMany(),
+    return collect((offset, take) =>
+      baseQb().take(take).skip(offset).getMany(),
     );
   }
   private async finishActiveAds(
@@ -7236,6 +7307,11 @@ export class OpsService {
       sectionNameAr: 'الإعلانات المبوبة',
       mergedFrom: ['إعلانات أهالي ديرب', 'سوق ديرب المستعمل'],
       count: ads.length,
+      // adv8 P2-9: explicit truncation signal in the body.
+      scanTruncated:
+        (ads as { scanTruncated?: boolean }).scanTruncated ?? false,
+      candidateScanCap:
+        (ads as { candidateScanCap?: number }).candidateScanCap ?? null,
       ads,
     };
   }
@@ -11122,7 +11198,7 @@ export class AdsController {
   }
   @UseGuards(OptionalJwtGuard)
   @Get('active')
-  active(
+  async active(
     @CurrentUser() u: AuthedUser,
     @Query('sectionId') sectionId?: string,
     @Query('zone') zone?: string,
@@ -11131,12 +11207,23 @@ export class AdsController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
     @Query('page') page?: string,
+    @Res({ passthrough: true }) res?: Response,
   ) {
-    return this.svc.activeAds(sectionId, zone, type, area, u, {
+    const ads = await this.svc.activeAds(sectionId, zone, type, area, u, {
       limit,
       offset,
       page,
     });
+    // adv8 P2-9: array body shape is the frontend contract, so the
+    // truncation signal travels in a header (unified carries it in
+    // the body too).
+    res?.setHeader(
+      'X-Ads-Scan-Truncated',
+      String(
+        (ads as { scanTruncated?: boolean }).scanTruncated ?? false,
+      ),
+    );
+    return ads;
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('ads.manage')

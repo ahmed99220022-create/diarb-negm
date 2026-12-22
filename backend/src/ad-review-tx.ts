@@ -40,7 +40,8 @@ export interface AdReviewTxResult {
   banOwnerSkippedNoIdentity: boolean;
 }
 
-type Mgr = Pick<EntityManager, 'getRepository'>;
+type Mgr = Pick<EntityManager, 'getRepository'> &
+  Partial<Pick<EntityManager, 'query' | 'queryRunner'>>;
 
 /** Merged classifieds identity: name AND classifieds category —
  *  the same rule ops.isMergedAdsActivity applies (a same-named
@@ -86,13 +87,12 @@ async function healLedger(
   let changed = false;
   if (LEDGER_BEARING.includes(status)) {
     const rows = await payments.find({ where: { adId: ad.id } });
+    const cardVerified =
+      ad.paymentMethod === 'card_gateway' && ad.paymentStatus === 'verified';
     const paid =
       ad.paidAmount != null &&
       Number(ad.paidAmount) > 0 &&
-      (!!ad.receiptNumber ||
-        (ad.paymentMethod === 'card_gateway' &&
-          ad.paymentStatus === 'verified') ||
-        rows.length > 0);
+      (!!ad.receiptNumber || cardVerified || rows.length > 0);
     // Insert only on approval: rejected→stopped must not resurrect
     // revenue; stopped keeps whatever approval recorded.
     if (status === 'approved' && paid && !rows.length) {
@@ -126,10 +126,12 @@ async function healLedger(
           .values(row)
           .orIgnore()
           .execute();
+        rows.push({ adId: ad.id } as AdPayment);
         if (res.identifiers?.length) changed = true;
       } else
         try {
           await payments.save(payments.create(row));
+          rows.push({ adId: ad.id } as AdPayment);
           changed = true;
         } catch (e) {
           // UQ_ad_payments_ad_id: a concurrent writer recorded the
@@ -138,9 +140,16 @@ async function healLedger(
             (e as { driverError?: { code?: string } }).driverError?.code ??
             (e as { code?: string }).code;
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
+          rows.push({ adId: ad.id } as AdPayment);
         }
     }
-    if (paid && ad.paymentStatus !== 'verified') {
+    // adv8 P2-2(a): 'verified' must never claim confirmed payment
+    // with no ledger row behind it (rejected→stopped used to set
+    // verified while inserting nothing — confirmed on screen, zero
+    // revenue recorded). Verify only when a ledger row exists (or
+    // was just inserted above); a stopped ad with paid evidence but
+    // no row keeps 'receipt_submitted' until re-approval books it.
+    if (paid && rows.length > 0 && ad.paymentStatus !== 'verified') {
       await ads.update({ id: ad.id, status }, { paymentStatus: 'verified' });
       ad.paymentStatus = 'verified';
       changed = true;
@@ -151,7 +160,18 @@ async function healLedger(
       await payments.remove(rows);
       changed = true;
     }
-    if (ad.paymentStatus === 'verified') {
+    // adv8 P2-2(b): a card_gateway ad has NO manual receipt number —
+    // downgrading verified→receipt_submitted on reject/ban erased
+    // the only proof the money was collected, and reviewAd's
+    // cardVerified gate then refused re-approval forever. The card
+    // settlement stays 'verified' (money collected; the ledger row
+    // above is what reverses revenue), so re-approval can book it.
+    // Manual-receipt ads keep the downgrade: their receiptNumber is
+    // the re-approval evidence.
+    if (
+      ad.paymentStatus === 'verified' &&
+      ad.paymentMethod !== 'card_gateway'
+    ) {
       await ads.update(
         { id: ad.id, status },
         { paymentStatus: 'receipt_submitted' },
@@ -239,37 +259,67 @@ export async function applyAdReviewInTx(
       // banning "siblings" would ban every resident (adv7 P1-2).
       banOwnerSkippedNoIdentity = true;
     } else {
-      const sibs = await ads.find({ where });
-      for (const sib of sibs) {
-        if (
-          sib.id === ad.id ||
-          sib.status === 'banned' ||
-          sib.status === 'rejected'
-        ) {
-          // Already-banned siblings still heal (a report-ban before
-          // this fix left their ledger rows behind).
-          if (sib.id !== ad.id && sib.status === 'banned') {
-            healed = (await healLedger(mgr, sib, 'banned')) || healed;
-          }
-          continue;
+      // adv8 P2-8: siblings are processed in bounded keyset batches
+      // (200 by id) instead of loading every ad the advertiser ever
+      // posted into one transaction. Status changes do not move a
+      // row out of the sibling set, and the id cursor is stable
+      // under concurrent inserts. Unit fakes without a query
+      // builder keep the single find() path.
+      const SIB_BATCH = 200;
+      const siblingBatches = async function* (): AsyncGenerator<AdCampaign[]> {
+        if (typeof ads.createQueryBuilder !== 'function') {
+          yield await ads.find({ where });
+          return;
         }
-        const sibPrev = sib.status;
-        const sibNote =
-          opts.siblingNote ?? opts.note ?? 'banned with the advertiser';
-        const sibClaim = await ads.update(
-          { id: sib.id, status: sibPrev },
-          {
-            status: 'banned',
-            reviewedBy: opts.reviewerId,
-            reviewNote: sibNote,
-          },
-        );
-        if (!sibClaim.affected) continue;
-        sib.status = 'banned';
-        sib.reviewedBy = opts.reviewerId;
-        sib.reviewNote = sibNote;
-        await healLedger(mgr, sib, 'banned');
-        bannedSiblings.push({ id: sib.id, vendorId: sib.vendorId });
+        let lastId: string | null = null;
+        for (;;) {
+          const qb = ads.createQueryBuilder('a');
+          if ('createdById' in where)
+            qb.where('a."createdById" = :k', { k: where.createdById });
+          else qb.where('a."vendorId" = :k', { k: where.vendorId });
+          if (lastId) qb.andWhere('a.id > :lastId', { lastId });
+          const batch = await qb
+            .orderBy('a.id', 'ASC')
+            .take(SIB_BATCH)
+            .getMany();
+          if (!batch.length) return;
+          yield batch;
+          if (batch.length < SIB_BATCH) return;
+          lastId = batch[batch.length - 1].id;
+        }
+      };
+      for await (const sibs of siblingBatches()) {
+        for (const sib of sibs) {
+          if (
+            sib.id === ad.id ||
+            sib.status === 'banned' ||
+            sib.status === 'rejected'
+          ) {
+            // Already-banned siblings still heal (a report-ban before
+            // this fix left their ledger rows behind).
+            if (sib.id !== ad.id && sib.status === 'banned') {
+              healed = (await healLedger(mgr, sib, 'banned')) || healed;
+            }
+            continue;
+          }
+          const sibPrev = sib.status;
+          const sibNote =
+            opts.siblingNote ?? opts.note ?? 'banned with the advertiser';
+          const sibClaim = await ads.update(
+            { id: sib.id, status: sibPrev },
+            {
+              status: 'banned',
+              reviewedBy: opts.reviewerId,
+              reviewNote: sibNote,
+            },
+          );
+          if (!sibClaim.affected) continue;
+          sib.status = 'banned';
+          sib.reviewedBy = opts.reviewerId;
+          sib.reviewNote = sibNote;
+          await healLedger(mgr, sib, 'banned');
+          bannedSiblings.push({ id: sib.id, vendorId: sib.vendorId });
+        }
       }
     }
   }
