@@ -42,3 +42,63 @@ npm warn install-scripts   @embedded-postgres/linux-x64@19.0.0-beta.20 (postinst
 npm warn install-scripts
 npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
 --- STEP pg-npm exit=0 duration_s=2 ---
+evidence push exit=0 at 2026-12-22T01:32:52Z
+--- STEP pg-embedded start 2026-12-22T01:32:52Z ---
+The files belonging to this database system will be owned by user "node".
+
+This user must also own the server process.
+
+The database cluster will be initialized with this locale configuration:
+  locale provider:   libc
+  LC_COLLATE:  C.UTF-8
+  LC_CTYPE:    C.UTF-8
+  LC_MESSAGES: en_US.utf8
+  LC_MONETARY: C.UTF-8
+  LC_NUMERIC:  C.UTF-8
+  LC_TIME:     C.UTF-8
+
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are enabled.
+
+creating directory /tmp/bk8pg-data ... ok
+
+creating subdirectories ... 
+ok
+selecting dynamic shared memory implementation ... posix
+selecting default "max_connections" ... 
+100
+selecting default "shared_buffers" ... 
+128MB
+selecting default time zone ... 
+Etc/UTC
+creating configuration files ... 
+ok
+running bootstrap script ... 
+ok
+
+performing post-bootstrap initialization ... 
+ok
+syncing data to disk ... 
+ok
+
+Success. You can now start the database server using:
+
+    '/workspaces/diarb-negm/backend/node_modules/@embedded-postgres/linux-x64/native/bin/pg_ctl' -D /tmp/bk8pg-data -l logfile start
+
+
+2026-12-22 01:32:53.668 UTC [1154] LOG:  starting PostgreSQL 19.0 on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 7.5.0-3ubuntu1~18.04) 7.5.0, 64-bit
+
+2026-12-22 01:32:53.669 UTC [1154] LOG:  listening on IPv6 address "::1", port 5538
+
+2026-12-22 01:32:53.669 UTC [1154] LOG:  listening on IPv4 address "127.0.0.1", port 5538
+
+2026-12-22 01:32:53.670 UTC [1154] LOG:  listening on Unix socket "/tmp/.s.PGSQL.5538"
+
+2026-12-22 01:32:53.673 UTC [1159] LOG:  database system was shut down at 2026-12-22 01:32:53 UTC
+
+2026-12-22 01:32:53.675 UTC [1154] LOG:  database system is ready to accept connections
+
+embedded pg up on 5538
+pg pid=1122
