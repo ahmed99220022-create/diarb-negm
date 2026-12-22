@@ -2904,6 +2904,7 @@ type ApiRow = {
   name: string;
   nameAr: string | null;
   nameEn: string | null;
+  net: number;
   newsVisible: boolean;
   no: string;
   noTopUp: boolean;
@@ -3222,6 +3223,77 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(conf.body.paymentStatus).toBe('paid');
     return order.body;
   }
+  // Settlement calc v2 (b1e3399f): a settlement pays out ONLY
+  // platform-collected money (settled card), never vendor-collected
+  // vodafone_cash. The card gateway is OFF, so seed ONE settled
+  // card checkout session directly in the TEST db (synthetic
+  // stand-in for the gateway webhook; settlementStatus='settled'
+  // is the ground truth computeSettlement reads for platform-held
+  // money; gateway stays OFF, no checkout/provider/card data).
+  // R64 runs against the SECOND API ($API_BASE_FAIL, own DB):
+  // run-e2e.sh names that DB ${E2E_DB_NAME}_fail — target it (or
+  // $E2E_DB_NAME_FAIL when set), and require the source order row
+  // to exist there so seeding the wrong DB fails loudly.
+  async function seedSettledCardSessionB(
+    orderId: string,
+    customerId: string,
+    amountEgp: number,
+  ) {
+    type PgClient = {
+      connect(): Promise<void>;
+      end(): Promise<void>;
+      query(
+        text: string,
+        params?: unknown[],
+      ): Promise<{ rowCount: number | null }>;
+    };
+    const { Client } = (await import('pg')) as unknown as {
+      Client: new (config: {
+        host?: string;
+        port?: number;
+        user?: string;
+        database?: string;
+      }) => PgClient;
+    };
+    const client = new Client({
+      host: process.env.E2E_DB_HOST || '127.0.0.1',
+      port: Number(process.env.E2E_DB_PORT || '5517'),
+      user: process.env.E2E_DB_USER || 'diarbnegm',
+      database:
+        process.env.E2E_DB_NAME_FAIL ||
+        (process.env.E2E_DB_NAME
+          ? `${process.env.E2E_DB_NAME}_fail`
+          : 'diarbnegm_ci_e2e_fail'),
+    });
+    await client.connect();
+    try {
+      const src = await client.query('SELECT id FROM orders WHERE id = $1', [
+        orderId,
+      ]);
+      expect(src.rowCount).toBe(1);
+      const stamp = `R64-STL-${Date.now()}`;
+      const r = await client.query(
+        `INSERT INTO card_gateway_checkout_sessions
+           ("userId", purpose, "referenceId", "amountMinor", currency,
+            status, provider, "providerSessionId", "idempotencyKey",
+            "requestHash", metadata, "paidAt", "settlementStatus",
+            "settledAt")
+         VALUES ($1, 'order', $2, $3, 'EGP', 'paid', 'synthetic-e2e',
+                 $4, $5, $6, '{}'::jsonb, NOW(), 'settled', NOW())`,
+        [
+          customerId,
+          orderId,
+          Math.round(amountEgp * 100),
+          `synthetic-session-${stamp}`,
+          `synthetic-idem-${stamp}`,
+          'a'.repeat(64),
+        ],
+      );
+      expect(r.rowCount).toBe(1);
+    } finally {
+      await client.end();
+    }
+  }
   async function auditRows(admin: string) {
     const log = await reqB('GET', '/admin/audit-log', admin);
     expect(log.status).toBe(200);
@@ -3509,29 +3581,78 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(delSub.status).toBe(200);
     expect(delSub.body.deleted).toBe(true);
     // Settlement: review-status deletable, paid is history (409).
-    // RC-F1: net is server-recomputed, so seed a real paid order
-    // (product 50) before creating settlements for this vendor.
+    // RC-F1 + calc v2 (b1e3399f): net is server-recomputed and a
+    // settlement pays out ONLY platform-collected money (settled
+    // card) on an earned (delivered) order — vendor-collected
+    // vodafone_cash alone nets 0. So: a real paid order (product
+    // 50) via APIs, delivered, a negative pin, then ONE settled
+    // card session seeded synthetic in the test db (gateway OFF —
+    // see seedSettledCardSessionB).
     const { productId: stlProductId } = {
       productId: asRows(
         (await reqB('GET', `/vendors/${vendorId}/products`, admin)).body,
       )[0].id,
     };
     const stlCustomer = await freshCustomerB();
-    await paidOrder(stlCustomer.token, owner.token, vendorId, stlProductId);
+    const stlOrder = await paidOrder(
+      stlCustomer.token,
+      owner.token,
+      vendorId,
+      stlProductId,
+    );
+    const stlAmount = Number(stlOrder.total);
+    expect(stlAmount).toBeGreaterThan(0);
+    const stlDelivered = await reqB(
+      'PATCH',
+      `/orders/${stlOrder.id}/status`,
+      admin,
+      { status: 'delivered', force: true },
+    );
+    expect([200, 201]).toContain(stlDelivered.status);
+    expect(stlDelivered.body.status).toBe('delivered');
+    // Cairo current/previous month (fixed 2026-12/2026-11 labels
+    // were a date bomb; periods are labels only — no date cutoff).
+    const cairoMonth = (offset: number) => {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Cairo',
+        year: 'numeric',
+        month: '2-digit',
+      }).formatToParts(new Date());
+      const y = Number(parts.find((p) => p.type === 'year')?.value);
+      const m = Number(parts.find((p) => p.type === 'month')?.value);
+      const d = new Date(Date.UTC(y, m - 1 + offset, 1));
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    };
+    // Direction pin: no platform-held money yet — create is an
+    // honest 400 with net 0, never a second payout of the
+    // vendor's own vodafone_cash sales.
+    const refused = await reqB('POST', '/settlements', admin, {
+      vendorId,
+      period: cairoMonth(0),
+    });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.message)).toContain('محصّل لدى المنصة');
+    expect(String(refused.body.message)).toContain('الصافي المحسوب 0');
+    await seedSettledCardSessionB(stlOrder.id, stlCustomer.id, stlAmount);
     const st1 = await reqB('POST', '/settlements', admin, {
       vendorId,
-      period: '2026-12',
+      period: cairoMonth(0),
     });
     expect([200, 201]).toContain(st1.status);
+    expect(Number(st1.body.net)).toBe(stlAmount);
     const st1Id = st1.body.id;
     expect((await reqB('DELETE', `/settlements/${st1Id}`, admin)).status).toBe(
       200,
     );
+    // Deleting the review settlement releases its reserve, so the
+    // same platform-held amount settles again for the prior month
+    // with the same pinned net.
     const st2 = await reqB('POST', '/settlements', admin, {
       vendorId,
-      period: '2026-11',
+      period: cairoMonth(-1),
     });
     expect([200, 201]).toContain(st2.status);
+    expect(Number(st2.body.net)).toBe(stlAmount);
     const st2Id = st2.body.id;
     const paid = await reqB('POST', `/settlements/${st2Id}/mark-paid`, admin);
     expect([200, 201]).toContain(paid.status);

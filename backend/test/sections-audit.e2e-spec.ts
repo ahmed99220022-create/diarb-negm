@@ -7,6 +7,14 @@
 //  S2 reports windows count outings bookings in their own bucket
 //  S3 settlement create + mark-paid notify the vendor owner
 //  S4 badge violation notifies the vendor owner
+// Settlement (calc v2, b1e3399f): pays out ONLY platform-collected
+// money (settled card), never vendor-collected instapay — creating
+// one with no platform-held money is an honest 400 (net 0), pinned
+// in S3. The card gateway is OFF, so the settled card session for
+// the completed paid booking is seeded directly in the TEST db
+// (synthetic stand-in for the gateway webhook; gateway stays OFF,
+// no provider/card data). The booking itself is created/paid/
+// completed via real APIs.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -34,7 +42,9 @@ interface ApiRow {
   id?: string;
   idempotentReplay?: boolean;
   items?: ApiRow[];
+  message?: string;
   nameAr?: string;
+  net?: number | string;
   notifications?: ApiRow[];
   status?: string;
   title?: string | null;
@@ -61,7 +71,8 @@ const API_FIELD_KINDS: Record<string, string[]> = {
     'svc',
     'tables',
   ],
-  numeric: ['totalPrice'],
+  message: ['message'],
+  numeric: ['totalPrice', 'net'],
   record: ['all', 'windows'],
   rows: ['items', 'notifications'],
   sections: ['sections'],
@@ -226,6 +237,76 @@ function futureDate(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+// pg ships no types in this repo; this is the slice of its client
+// API the spec actually uses (same shape as the budget siblings).
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+
+// Seed ONE settled card checkout session in the TEST db only,
+// simulating the gateway webhook having settled this booking's
+// money to the platform (settlementStatus='settled' is the ground
+// truth computeSettlement reads for platform-held money). Gateway
+// stays OFF: no checkout, no provider call, no card data. The
+// source booking row must exist in the target DB — seeding into
+// the wrong database fails loudly instead of settling nothing.
+async function seedSettledCardSession(
+  bookingId: string,
+  customerId: string,
+  amountEgp: number,
+  tag: string,
+) {
+  const { Client } = (await import('pg')) as unknown as {
+    Client: PgClientCtor;
+  };
+  const client = new Client({
+    host: process.env.E2E_DB_HOST || '127.0.0.1',
+    port: Number(process.env.E2E_DB_PORT || '5517'),
+    user: process.env.E2E_DB_USER || 'diarbnegm',
+    database: process.env.E2E_DB_NAME || 'diarbnegm_sections',
+  });
+  await client.connect();
+  try {
+    const src = await client.query('SELECT id FROM bookings WHERE id = $1', [
+      bookingId,
+    ]);
+    expect(src.rowCount).toBe(1);
+    const stamp = `${tag}-${Date.now()}`;
+    const r = await client.query(
+      `INSERT INTO card_gateway_checkout_sessions
+         ("userId", purpose, "referenceId", "amountMinor", currency,
+          status, provider, "providerSessionId", "idempotencyKey",
+          "requestHash", metadata, "paidAt", "settlementStatus",
+          "settledAt")
+       VALUES ($1, 'booking', $2, $3, 'EGP', 'paid', 'synthetic-e2e',
+               $4, $5, $6, '{}'::jsonb, NOW(), 'settled', NOW())`,
+      [
+        customerId,
+        bookingId,
+        Math.round(amountEgp * 100),
+        `synthetic-session-${stamp}`,
+        `synthetic-idem-${stamp}`,
+        'a'.repeat(64),
+      ],
+    );
+    expect(r.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
 describe('sections audit fixes', () => {
   let customer: string;
   let owner: string;
@@ -291,8 +372,10 @@ describe('sections audit fixes', () => {
   });
 
   it('S3: settlement create + mark-paid notify the vendor owner', async () => {
-    // RC-F1: net is server-recomputed — seed a real paid booking
-    // for this vendor first, then create with no amounts at all.
+    // A real paid booking for this vendor via APIs, completed by
+    // the vendor owner (earned gate: bookings settle only once
+    // completed), then create with no amounts at all — the net is
+    // server-recomputed (RC-F1).
     const bk = await req('POST', '/bookings', customer, {
       resourceId: resource.id,
       date: futureDate(23),
@@ -301,10 +384,12 @@ describe('sections audit fixes', () => {
       paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(bk.status);
+    const amount = Number(bk.body.totalPrice);
+    expect(amount).toBeGreaterThan(0);
     const rc = await req('POST', `/bookings/${bk.body.id}/receipt`, customer, {
       method: 'instapay',
       receiptNumber: `S3-STL-${Date.now()}`,
-      amount: Number(bk.body.totalPrice),
+      amount,
     });
     expect([200, 201]).toContain(rc.status);
     const cf = await req(
@@ -314,12 +399,50 @@ describe('sections audit fixes', () => {
       {},
     );
     expect([200, 201]).toContain(cf.status);
-    const period = '2099-01-' + Date.now().toString(36);
+    const done = await req(
+      'POST',
+      `/bookings/${bk.body.id}/complete`,
+      outingsOwner,
+      {},
+    );
+    expect([200, 201]).toContain(done.status);
+    expect(done.body.status).toBe('completed');
+    // Cairo current month (the old 2099 label was a future-period
+    // date bomb; the period is a label only — no date cutoff).
+    const period = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date());
+    // Calc v2 direction pin: the instapay money is vendor-collected
+    // — the platform holds nothing, so create is an honest 400
+    // with net 0, never a second payout of the vendor's own money.
+    const refused = await req('POST', '/settlements', owner, {
+      vendorId: resource.vendorId,
+      period,
+    });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.message)).toContain('محصّل لدى المنصة');
+    expect(String(refused.body.message)).toContain('الصافي المحسوب 0');
+    // ONE settled card session seeded synthetic in the test db
+    // (gateway OFF — see seedSettledCardSession) makes the booking
+    // amount platform-held; create then succeeds over real HTTP
+    // with the net pinned to exactly that amount.
+    const me = await req('GET', '/auth/me', customer);
+    expect(me.status).toBe(200);
+    expect(me.body.id).toBeTruthy();
+    await seedSettledCardSession(
+      String(bk.body.id),
+      String(me.body.id),
+      amount,
+      'S3',
+    );
     const created = await req('POST', '/settlements', owner, {
       vendorId: resource.vendorId,
       period,
     });
     expect([200, 201]).toContain(created.status);
+    expect(Number(created.body.net)).toBe(amount);
     let titles = await bellTitles(outingsOwner);
     expect(titles.some((t) => t.includes('تسوية جديدة'))).toBe(true);
     const paid = await req(

@@ -6,6 +6,14 @@
 // settlements create/list work; viewing.view team/scoped list works
 // for own vendor only; owner finance total = A + B, scoped = A;
 // profession+gender titles.
+// Settlement (calc v2, b1e3399f): pays out ONLY platform-collected
+// money (settled card), never vendor-collected COD/vodafone_cash —
+// creating one with no platform-held money is an honest 400 (net 0),
+// pinned in the settlement test. The card gateway is OFF, so the
+// settled card session for the delivered paid order is seeded
+// directly in the TEST db (synthetic stand-in for the gateway
+// webhook; gateway stays OFF, no provider/card data). The order
+// itself is created/paid/delivered via real APIs.
 import { lettersOnlyName } from './letters-name';
 
 /**
@@ -18,16 +26,20 @@ interface ApiBody {
   code: string;
   gross: number;
   id: string;
+  message: string;
+  net: number;
   orderId: string;
   orderNumber: string;
   orders: number;
   ownerTitle: string | null;
+  paymentStatus: string;
   phone: string;
   productId: string;
   scope: string;
   slug: string;
   status: string;
   tempPassword: string;
+  total: number;
   token: string;
   totals: ApiBody;
   users: ApiBody[] | null;
@@ -81,6 +93,76 @@ async function customer(name: string, gender?: string) {
     token: v.body.token,
     name: lettersOnlyName(name),
   };
+}
+
+// pg ships no types in this repo; this is the slice of its client
+// API the spec actually uses (same shape as the budget siblings).
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+
+// Seed ONE settled card checkout session in the TEST db only,
+// simulating the gateway webhook having settled this order's money
+// to the platform (settlementStatus='settled' is the ground truth
+// computeSettlement reads for platform-held money). Gateway stays
+// OFF: no checkout, no provider call, no card data. The source
+// order row must exist in the target DB — seeding into the wrong
+// database fails loudly instead of silently settling nothing.
+async function seedSettledCardSession(
+  orderId: string,
+  customerId: string,
+  amountEgp: number,
+  tag: string,
+) {
+  const { Client } = (await import('pg')) as unknown as {
+    Client: PgClientCtor;
+  };
+  const client = new Client({
+    host: process.env.E2E_DB_HOST || '127.0.0.1',
+    port: Number(process.env.E2E_DB_PORT || '5517'),
+    user: process.env.E2E_DB_USER || 'diarbnegm',
+    database: process.env.E2E_DB_NAME || 'diarbnegm_phase4',
+  });
+  await client.connect();
+  try {
+    const src = await client.query('SELECT id FROM orders WHERE id = $1', [
+      orderId,
+    ]);
+    expect(src.rowCount).toBe(1);
+    const stamp = `${tag}-${Date.now()}`;
+    const r = await client.query(
+      `INSERT INTO card_gateway_checkout_sessions
+         ("userId", purpose, "referenceId", "amountMinor", currency,
+          status, provider, "providerSessionId", "idempotencyKey",
+          "requestHash", metadata, "paidAt", "settlementStatus",
+          "settledAt")
+       VALUES ($1, 'order', $2, $3, 'EGP', 'paid', 'synthetic-e2e',
+               $4, $5, $6, '{}'::jsonb, NOW(), 'settled', NOW())`,
+      [
+        customerId,
+        orderId,
+        Math.round(amountEgp * 100),
+        `synthetic-session-${stamp}`,
+        `synthetic-idem-${stamp}`,
+        'a'.repeat(64),
+      ],
+    );
+    expect(r.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
 }
 
 describe('phase4 perm/isolation + reports', () => {
@@ -346,13 +428,77 @@ describe('phase4 perm/isolation + reports', () => {
   });
 
   it('own-scope settlements create/list work, other vendor 403', async () => {
-    const period = `p4-${Date.now() % 100000}`;
-    // RC-F1: server recomputes (A: COD delivered 2x100 paid).
+    // Cairo current month (a fixed label is a date bomb; the period
+    // is a label only here — no periodStart/periodEnd cutoff).
+    const period = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date());
+    // Calc v2 direction pin: A's sales so far are vendor-collected
+    // (COD delivered 2x100 in beforeAll) — the platform holds
+    // nothing, so even the own-scope create is an honest 400 with
+    // net 0, never a payout of the vendor's own cash a second time.
+    const refused = await req('POST', '/settlements', scoped.token, {
+      vendorId: A.vendorId,
+      period,
+    });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.message)).toContain('محصّل لدى المنصة');
+    expect(String(refused.body.message)).toContain('الصافي المحسوب 0');
+    // A real paid order for A via APIs (vodafone_cash pickup 1x100),
+    // delivered by the vendor (earned gate), then ONE settled card
+    // session seeded synthetic in the test db (gateway OFF — see
+    // seedSettledCardSession) makes its 100 platform-held.
+    const pd = await req(
+      'PATCH',
+      `/vendors/${A.vendorId}/payment-details`,
+      A.token,
+      {
+        paymentDetails: {
+          wallets: { vodafone: '01001234567' },
+          walletNames: { vodafone: 'محمد أحمد علي حسن' },
+        },
+        enabledPaymentMethods: ['cash_on_delivery', 'vodafone_cash'],
+      },
+    );
+    expect(pd.status).toBe(200);
+    const o = await req('POST', '/orders', cust.token, {
+      vendorId: A.vendorId,
+      items: [{ productId: A.productId, quantity: 1 }],
+      paymentMethod: 'vodafone_cash',
+      deliveryType: 'pickup',
+    });
+    expect([200, 201]).toContain(o.status);
+    const amount = Number(o.body.total);
+    expect(amount).toBe(100);
+    const sub = await req('POST', `/orders/${o.body.id}/receipt`, cust.token, {
+      method: 'vodafone_cash',
+      receiptNumber: `P4-STL-${Date.now()}`,
+      amount,
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req(
+      'POST',
+      `/orders/${o.body.id}/confirm-payment`,
+      A.token,
+    );
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.paymentStatus).toBe('paid');
+    const del = await req('PATCH', `/orders/${o.body.id}/status`, A.token, {
+      status: 'delivered',
+    });
+    expect(del.status).toBe(200);
+    expect(del.body.status).toBe('delivered');
+    await seedSettledCardSession(o.body.id, cust.id, amount, 'P4');
+    // Own-scope create now succeeds over real HTTP with the net
+    // pinned to exactly the platform-held 100.
     const own = await req('POST', '/settlements', scoped.token, {
       vendorId: A.vendorId,
       period,
     });
     expect([200, 201]).toContain(own.status);
+    expect(Number(own.body.net)).toBe(100);
     expect(
       (
         await req('POST', '/settlements', scoped.token, {
