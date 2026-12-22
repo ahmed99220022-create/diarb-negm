@@ -1,0 +1,33 @@
+=== bk8 proof evidence v2 2026-12-22T01:32:33Z ===
+host=codespaces-957ae1 nproc=4
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       1.2Gi       233Mi        58Mi        14Gi        14Gi
+5a244a082e7f2218c316152acfb2b6ccc4d54554
+codespace-bk8-proof-20261222
+Downloading and installing node v24.24.0...
+Downloading https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz...
+######################################                                     52.2%######################################################################### 100.0%
+Computing checksum with sha256sum
+Checksums matched!
+Now using node v24.24.0 (npm v11.21.3)
+Creating default alias: default -> 24 (-> v24.24.0 *)
+Now using node v24.24.0 (npm v11.21.3)
+v24.24.0
+11.21.3
+--- STEP npm-ci start 2026-12-22T01:32:36Z ---
+npm warn deprecated node-abort-controller@3.1.1: This package is no longer needed on supported Node.js versions. Node.js 16+ includes AbortController and AbortSignal as built-in globals. All Node.js versions requiring this polyfill are end-of-life. Use the built-in globals instead.
+npm warn deprecated glob@10.5.0: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+npm warn deprecated eslint@9.39.5: This version is no longer supported. Please see https://eslint.org/version-support for other options.
+
+added 755 packages in 11s
+npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   @parcel/watcher@2.6.0 (install: node scripts/build-from-source.js)
+npm warn install-scripts   bcrypt@6.0.0 (install: node-gyp-build)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+npm notice
+npm notice New major version of npm available! 11.21.3 -> 12.2.3
+npm notice Changelog: https://github.com/npm/cli/releases/tag/v12.2.3
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+--- STEP npm-ci exit=0 duration_s=11 ---
