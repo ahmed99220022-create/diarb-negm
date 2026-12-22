@@ -1,0 +1,116 @@
+name: authz124 reproof disposable 20261222
+on:
+  push:
+    branches: [disposable/authz124-reproof2-20261222]
+permissions:
+  contents: read
+env:
+  OWNER_PASSWORD: Synthetic-Owner-Pass-124!
+  SEED_DEFAULT_PASSWORD: Synthetic-Seed-Pass-124!
+  JWT_SECRET: synthetic-jwt-secret-authz124-disposable-only-0123456789
+  DB_PASSWORD: synthetic-db-pass-124
+  PGPASSWORD: synthetic-db-pass-124
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: Synthetic-Legacy-Pass-124!
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+  TRANSLATION_DB_HOST: 127.0.0.1
+  TRANSLATION_DB_PORT: '55432'
+  TRANSLATION_DB_USER: diarbnegm
+jobs:
+  reproof:
+    name: ESLint first + authz124 matrix/employee/activation/vendor-team
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: synthetic-db-pass-124
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      postgres-translation:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: synthetic-db-pass-124
+          POSTGRES_DB: postgres
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install (ignore-scripts)
+        working-directory: backend
+        run: npm ci --ignore-scripts
+      - name: '1 ESLint FIRST - changed backend files'
+        working-directory: backend
+        run: |
+          set +e
+          npx eslint src/authz-decisions-124.spec.ts src/ops/ops.module.ts src/people/people.module.ts src/rbac.ts src/role-permissions.ts test/authz-decisions-124.e2e-spec.ts 2>&1 | tee /tmp/eslint-changed.log
+          echo "ESLINT_CHANGED=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
+          grep -c . /tmp/eslint-changed.log || true
+      - name: '2 ESLint full (npm run lint)'
+        if: always()
+        working-directory: backend
+        run: |
+          set +e
+          npm run lint > /tmp/eslint-full.log 2>&1
+          echo "ESLINT_FULL=$?" >> "$GITHUB_ENV"
+          tail -40 /tmp/eslint-full.log
+      - name: Build
+        if: always()
+        working-directory: backend
+        run: |
+          set +e
+          npm rebuild bcrypt @parcel/watcher && npm run build
+          echo "BUILD=$?" >> "$GITHUB_ENV"
+      - name: '3 Unit matrix authz-decisions-124 (expect 7/7)'
+        if: always()
+        working-directory: backend
+        run: |
+          set +e
+          TZ=Africa/Cairo ./node_modules/.bin/jest src/authz-decisions-124.spec.ts --runInBand 2>&1 | tee /tmp/unit-matrix.log
+          echo "UNIT_MATRIX=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
+          grep -E '^(Test Suites|Tests):' /tmp/unit-matrix.log || true
+      - name: Ensure psql + VAPID
+        if: always()
+        run: |
+          command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+          cd backend
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"; priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: '4 E2E authz124(7)+employee-commission(7)+vendor-activation(27)+vendor-team-permissions'
+        if: always()
+        env:
+          ONLY_SUITE: authz-decisions-124,employee-commission,vendor-activation,vendor-team-permissions
+        run: |
+          set +e
+          bash .github/ci/run-e2e.sh 0 1
+          echo "E2E=$?" >> "$GITHUB_ENV"
+          echo '--- results TSV ---'; cat /tmp/dn-ci-logs/results-shard0.tsv 2>/dev/null || ls -la /tmp/dn-ci-logs || true
+          echo '--- summary ---'; cat /tmp/dn-ci-logs/e2e-summary-shard0.txt 2>/dev/null | tail -30 || true
+      - name: Verdict
+        if: always()
+        run: |
+          echo "ESLINT_CHANGED=$ESLINT_CHANGED ESLINT_FULL=$ESLINT_FULL BUILD=$BUILD UNIT_MATRIX=$UNIT_MATRIX E2E=$E2E"
+          test "$ESLINT_CHANGED" = 0 && test "$ESLINT_FULL" = 0 && test "$BUILD" = 0 && test "$UNIT_MATRIX" = 0 && test "$E2E" = 0
