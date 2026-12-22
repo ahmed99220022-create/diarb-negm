@@ -408,6 +408,8 @@ import {
   startAlignedToGrid,
   intervalInsideWorkingWindow,
   serviceBookingCapacity,
+  isSalonPoolBooking,
+  isSalonPoolHold,
   salonTotalPrice,
   customerMayReschedule,
   WAITLIST_HOLD_MINUTES,
@@ -13287,6 +13289,7 @@ export class CommerceService {
         : serviceBookingCapacity({
             salonCaps: salonRes.map((x) => resourceCapacity(x)),
           });
+      const salonIds = new Set(salonRes.map((x) => x.id));
       const live: Array<Booking & { startMin: number; endMin: number }> = [];
       for (const off of [-1, 0, 1]) {
         const rows = await bookingsRepo.find({
@@ -13299,6 +13302,18 @@ export class CommerceService {
         live.push(
           ...rows
             .filter((x) => x.id !== b.id)
+            // Stage5 audit P2: count only the pool the cap describes
+            // (lesson pool / salon pool); a doctor/table booking of
+            // the same vendor must not block this confirmation. With
+            // neither pool, the cap is the vendor-level service
+            // concurrency and every live booking counts (documented).
+            .filter((x) =>
+              lessonRes
+                ? x.resourceType === 'lesson' || x.resourceId === lessonRes.id
+                : salonRes.length
+                  ? isSalonPoolBooking(x, salonIds)
+                  : true,
+            )
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
       }
@@ -21199,12 +21214,14 @@ export class CommerceService {
     const salonPoolRows: Array<Booking & { startMin: number; endMin: number }> =
       [];
     let salonPoolCap: { half: number; hour: number } | null = null;
+    let salonPoolIds = new Set<string>();
     if (r.type === 'salon' || r.assignedUserId) {
       const salonRes = await this.resources.find({
         where: { vendorId: r.vendorId, type: 'salon', isActive: true },
         order: { id: 'ASC' },
       });
       const salonIds = new Set(salonRes.map((x) => x.id));
+      salonPoolIds = salonIds;
       const sameStaffIds = r.assignedUserId
         ? (
             await this.resources.find({
@@ -21238,7 +21255,7 @@ export class CommerceService {
           }
           if (
             r.type === 'salon' &&
-            (!b.resourceId || salonIds.has(b.resourceId)) &&
+            isSalonPoolBooking(b, salonIds) &&
             !isStaleAwaitingBooking(b)
           ) {
             salonPoolRows.push({ ...b, ...bookingInterval(b, off) });
@@ -21365,7 +21382,10 @@ export class CommerceService {
     ];
     const salonPoolLive =
       salonPoolCap && r.type === 'salon'
-        ? [...salonPoolRows, ...generalHolds]
+        ? [
+            ...salonPoolRows,
+            ...generalHolds.filter((h) => isSalonPoolHold(h, salonPoolIds)),
+          ]
         : null;
     const salonHourFull = (h: number): boolean =>
       !capacityAllows(liveBooked, h * 60, h * 60 + 60, cap.half, cap.hour) ||
@@ -26832,6 +26852,7 @@ export class CommerceService {
         // عند صالون كرسيين لا يغلق الكرسيين.
         let salonPoolShifted: LiveBookingInterval[] = [];
         let salonPoolCap: { half: number; hour: number } | null = null;
+        let salonPoolIds = new Set<string>();
         if (r.type === 'salon' || r.assignedUserId) {
           const sameStaffIds = r.assignedUserId
             ? (
@@ -26857,6 +26878,7 @@ export class CommerceService {
                 })
               : [];
           const salonIds = new Set(salonRes.map((x) => x.id));
+          salonPoolIds = salonIds;
           if (salonRes.length) {
             salonPoolCap = {
               half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
@@ -26878,10 +26900,7 @@ export class CommerceService {
               if (b.resourceId === r.id) continue;
               if (!!b.resourceId && sameStaffIds.includes(b.resourceId))
                 liveShifted.push({ ...b, ...bookingInterval(b, off) });
-              if (
-                r.type === 'salon' &&
-                (!b.resourceId || salonIds.has(b.resourceId))
-              )
+              if (r.type === 'salon' && isSalonPoolBooking(b, salonIds))
                 salonPoolShifted.push({ ...b, ...bookingInterval(b, off) });
             }
           }
@@ -26896,7 +26915,10 @@ export class CommerceService {
           tx,
         );
         liveShifted.push(...generalHolds.filter((h) => h.resourceId === r.id));
-        if (salonPoolCap) salonPoolShifted.push(...generalHolds);
+        if (salonPoolCap)
+        salonPoolShifted.push(
+          ...generalHolds.filter((h) => isSalonPoolHold(h, salonPoolIds)),
+        );
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
@@ -28283,19 +28305,41 @@ export class CommerceService {
           tx,
         );
         const salonIds = new Set(allSalonResources.map((x) => x.id));
+        // Stage5 audit P2: the counted set must match the cap —
+        // lesson cap counts the lesson pool, salon-pool cap counts
+        // pool members, and only the no-pool general service cap
+        // counts every live booking of the vendor (vendor-level
+        // concurrency, documented in salon-booking.ts).
+        const lessonIds = new Set(lessonResources.map((x) => x.id));
         const capLive = chosenSalon
           ? [
               ...live.filter((b) => b.resourceId === chosenSalon.id),
               ...generalHolds.filter((h) => h.resourceId === chosenSalon.id),
             ]
-          : [...live, ...generalHolds];
+          : isLesson
+            ? [
+                ...live.filter(
+                  (b) =>
+                    b.resourceType === 'lesson' ||
+                    (!!b.resourceId && lessonIds.has(b.resourceId)),
+                ),
+                ...generalHolds.filter(
+                  (h) => !h.resourceId || lessonIds.has(h.resourceId),
+                ),
+              ]
+            : allSalonResources.length
+              ? [
+                  ...live.filter((b) => isSalonPoolBooking(b, salonIds)),
+                  ...generalHolds.filter((h) =>
+                    isSalonPoolHold(h, salonIds),
+                  ),
+                ]
+              : [...live, ...generalHolds];
         const poolLive =
           chosenSalon && salonPoolCap
             ? [
-                ...live.filter(
-                  (b) => !b.resourceId || salonIds.has(b.resourceId),
-                ),
-                ...generalHolds,
+                ...live.filter((b) => isSalonPoolBooking(b, salonIds)),
+                ...generalHolds.filter((h) => isSalonPoolHold(h, salonIds)),
               ]
             : null;
         if (
@@ -30682,6 +30726,21 @@ export class CommerceService {
       if (r.isActive === false) {
         throw new BadRequestException('المورد ده مش نشط دلوقتي');
       }
+      // Stage5 audit P2: a table reschedule re-checks party size
+      // against the CURRENT seats (creation rule, same default cap)
+      // — the vendor may have shrunk the table after booking, and
+      // moving the booking must not re-seat more guests than fit.
+      // The original slot itself is untouched; only the move is
+      // refused, with the numbers, so the customer can pick a
+      // bigger table / fewer guests via the vendor.
+      if (r.type === 'table' && b.guests != null) {
+        const seatCap = r.seats ?? 30;
+        if (b.guests > seatCap) {
+          throw new ConflictException(
+            `عدد الأفراد في الحجز (${b.guests}) أكبر من سعة الطاولة الحالية (${seatCap} مقعد) — ماينفعش نقل الحجز، تواصل مع النشاط لتعديل العدد أو اختيار طاولة أكبر`,
+          );
+        }
+      }
       // نفس قواعد الإنشاء بالظبط تحت القفل (تدقيق الحجوزات
       // الأخير): القاعة فترة واحدة (بلا عدّ البايت)، التأجير
       // يوم كامل، الملعب منع مزدوج، وغيرها سعة التاجر — كان
@@ -30747,12 +30806,14 @@ export class CommerceService {
       // reschedule too, not this chair one-for-one.
       let salonPoolShifted: LiveBookingInterval[] = [];
       let salonPoolCap: { half: number; hour: number } | null = null;
+      let salonPoolIds = new Set<string>();
       if (r.type === 'salon') {
         const salonRes = await tx.find(BookableResource, {
           where: { vendorId: r.vendorId, type: 'salon', isActive: true },
           order: { id: 'ASC' },
         });
         const salonIds = new Set(salonRes.map((x) => x.id));
+        salonPoolIds = salonIds;
         if (salonRes.length) {
           salonPoolCap = {
             half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
@@ -30774,7 +30835,7 @@ export class CommerceService {
                 (x) =>
                   x.id !== b.id &&
                   x.resourceId !== r!.id &&
-                  (!x.resourceId || salonIds.has(x.resourceId)),
+                  isSalonPoolBooking(x, salonIds),
               )
               .map((x) => ({ ...x, ...bookingInterval(x, off) })),
           );
@@ -30796,7 +30857,10 @@ export class CommerceService {
       );
       const _rid = r.id;
       liveShifted.push(...generalHolds.filter((h) => h.resourceId === _rid));
-      if (salonPoolCap) salonPoolShifted.push(...generalHolds);
+      if (salonPoolCap)
+        salonPoolShifted.push(
+          ...generalHolds.filter((h) => isSalonPoolHold(h, salonPoolIds)),
+        );
       const startMin = minutesOf(newStart);
       let endMin = startMin + durationMins;
       if (endMin <= startMin) endMin += 1440;
@@ -30897,7 +30961,15 @@ export class CommerceService {
         live.push(
           ...rows
             .filter((x) => x.id !== b.id && !excludeIds?.has(x.id))
-            .filter((x) => !isSalonPool || !x.resourceId || salonIds.has(x.resourceId))
+            .filter((x) =>
+              isSalonPool
+                ? isSalonPoolBooking(x, salonIds)
+                : _isLesson
+                  ? x.resourceType === 'lesson' ||
+                    (!!x.resourceId &&
+                      lessonActive.some((lr) => lr.id === x.resourceId))
+                  : true,
+            )
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
       }
@@ -30908,8 +30980,13 @@ export class CommerceService {
         tx,
       );
       live.push(
-        ...(generalHolds.filter(
-          (h) => !isSalonPool || !h.resourceId || salonIds.has(h.resourceId),
+        ...(generalHolds.filter((h) =>
+          isSalonPool
+            ? isSalonPoolHold(h, salonIds)
+            : _isLesson
+              ? !h.resourceId ||
+                lessonActive.some((lr) => lr.id === h.resourceId)
+              : true,
         ) as unknown as typeof live),
       );
       const startMin = minutesOf(newStart);
@@ -34726,6 +34803,26 @@ export class CommerceService {
     if (d.deliveryCodeLockedAt) return null;
     if (deliveryCodeActive(d))
       return { code: d.deliveryCode as string, fresh: false };
+    // Stage5 audit P2: expiry must not restore the attempt budget.
+    // A code that expired after wrong guesses is re-issued with the
+    // SAME counter, so the budget is only ever reset by the admin
+    // unlock (which zeroes it before calling here) or by voiding
+    // the job's code fields on release/cancel. A legacy row already
+    // at/over budget without a lock stamp is locked now instead of
+    // being re-issued into a dead code the unlock path cannot see.
+    const prevAttempts = d.deliveryCodeAttempts ?? 0;
+    if (prevAttempts >= DELIVERY_CODE_MAX_ATTEMPTS) {
+      await this.deliveries.update(
+        {
+          id: d.id,
+          deliveryCode: d.deliveryCode ?? IsNull(),
+          deliveryCodeLockedAt: IsNull(),
+          deliveryCodeAttempts: prevAttempts,
+        },
+        { deliveryCode: null, deliveryCodeLockedAt: new Date() },
+      );
+      return null;
+    }
     const now = new Date();
     const code = makeDeliveryCode();
     // مطالبة ذرية على قيمة الكود السابقة + غياب القفل: إصداران
@@ -34738,12 +34835,13 @@ export class CommerceService {
         id: d.id,
         deliveryCode: prevCode ?? IsNull(),
         deliveryCodeLockedAt: IsNull(),
+        deliveryCodeAttempts: prevAttempts,
       },
       {
         deliveryCode: code,
         deliveryCodeIssuedAt: now,
         deliveryCodeExpiresAt: deliveryCodeExpiryFrom(now),
-        deliveryCodeAttempts: 0,
+        deliveryCodeAttempts: prevAttempts,
         deliveryCodeUsedAt: null,
         deliveryCodeLockedAt: null,
       },
@@ -34758,7 +34856,7 @@ export class CommerceService {
     d.deliveryCode = code;
     d.deliveryCodeIssuedAt = now;
     d.deliveryCodeExpiresAt = deliveryCodeExpiryFrom(now);
-    d.deliveryCodeAttempts = 0;
+    d.deliveryCodeAttempts = prevAttempts;
     d.deliveryCodeUsedAt = null;
     d.deliveryCodeLockedAt = null;
     const { groupOrders } = await this.deliveryVendors(d);

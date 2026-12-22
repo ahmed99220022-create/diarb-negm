@@ -184,6 +184,36 @@ export function intervalInsideWorkingWindow(
 /** سعة حجز خدمة بلا مورد (P0-1): مجموع سعات موارد الصالون عند
  *  النشاط إن وُجدت (كل كرسي بسعته)، وإلا مخزون الخدمة المعلن
  *  (stock = عدد الفرق/الكراسي المتزامنة، الافتراضي 1). */
+/** Stage5 audit P2 (salon pool semantics): a booking occupies the
+ *  salon POOL only when it sits on one of the vendor's salon chairs
+ *  or is an unassigned service booking (no resource, no typed
+ *  resource snapshot — that is exactly how a no-chair salon service
+ *  is stored). A typed no-resource booking (lesson) or a booking on
+ *  another resource type (doctor/table/field) never closes chairs.
+ *  The remaining ambiguity is deliberate and documented: an untyped
+ *  no-resource service at a vendor who also has chairs is treated
+ *  as salon work, because the row carries nothing that could
+ *  distinguish it from one. */
+export function isSalonPoolBooking(
+  b: { resourceId?: string | null; resourceType?: string | null },
+  salonIds: ReadonlySet<string> | readonly string[],
+): boolean {
+  const ids = salonIds instanceof Set ? salonIds : new Set(salonIds);
+  if (b.resourceId) return ids.has(b.resourceId);
+  return !b.resourceType || b.resourceType === 'salon';
+}
+
+/** Waitlist holds carry only a resourceId: a hold on a non-salon
+ *  resource (doctor/table) is not a salon-pool seat; an unassigned
+ *  hold is. */
+export function isSalonPoolHold(
+  h: { resourceId?: string | null },
+  salonIds: ReadonlySet<string> | readonly string[],
+): boolean {
+  const ids = salonIds instanceof Set ? salonIds : new Set(salonIds);
+  return !h.resourceId || ids.has(h.resourceId);
+}
+
 export function serviceBookingCapacity(input: {
   salonCaps?: Array<{ half: number; hour: number }>;
   productStock?: number | null;

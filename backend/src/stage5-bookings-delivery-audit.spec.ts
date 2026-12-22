@@ -4,6 +4,7 @@
 // (no isolated PG in this slice) and is never counted as success.
 import * as fs from 'fs';
 import * as path from 'path';
+import { isSalonPoolBooking, isSalonPoolHold } from './salon-booking';
 
 const commerce = () =>
   fs.readFileSync(
@@ -73,5 +74,67 @@ describe('P2 moved bookings re-arm both reminders', () => {
     const regroup = seg(s, 'async regroupEmergencyPatients(', 16000);
     expect(regroup).toContain('b.reminderSentAt = null');
     expect(regroup).toContain('b.paymentReminderSentAt = null');
+  });
+});
+
+describe('P2 salon pool counts only pool members (proof slice)', () => {
+  const chairs = new Set(['chair-1', 'chair-2']);
+  it('chair and unassigned untyped service bookings are pool members', () => {
+    expect(
+      isSalonPoolBooking({ resourceId: 'chair-1', resourceType: 'salon' }, chairs),
+    ).toBe(true);
+    expect(isSalonPoolBooking({ resourceId: null, resourceType: null }, chairs)).toBe(
+      true,
+    );
+    expect(
+      isSalonPoolBooking({ resourceId: null, resourceType: 'salon' }, chairs),
+    ).toBe(true);
+  });
+  it('typed no-resource and other-resource bookings never close chairs', () => {
+    expect(
+      isSalonPoolBooking({ resourceId: null, resourceType: 'lesson' }, chairs),
+    ).toBe(false);
+    expect(
+      isSalonPoolBooking({ resourceId: null, resourceType: 'doctor' }, chairs),
+    ).toBe(false);
+    expect(
+      isSalonPoolBooking({ resourceId: 'doc-1', resourceType: 'doctor' }, chairs),
+    ).toBe(false);
+    expect(
+      isSalonPoolBooking({ resourceId: 'table-1', resourceType: 'table' }, chairs),
+    ).toBe(false);
+  });
+  it('holds: unassigned/chair count, other-resource holds do not', () => {
+    expect(isSalonPoolHold({ resourceId: null }, chairs)).toBe(true);
+    expect(isSalonPoolHold({ resourceId: 'chair-2' }, chairs)).toBe(true);
+    expect(isSalonPoolHold({ resourceId: 'doc-1' }, chairs)).toBe(false);
+  });
+  it('every pool counting site uses the predicate', () => {
+    const s = commerce();
+    // availability, createBooking, createService cap+pool,
+    // reschedule chair, reschedule no-resource, receipt recheck.
+    expect(s.split('isSalonPoolBooking(').length - 1).toBeGreaterThanOrEqual(7);
+    expect(s.split('isSalonPoolHold(').length - 1).toBeGreaterThanOrEqual(6);
+    expect(s).not.toContain('!b.resourceId || salonIds.has(b.resourceId)');
+    expect(s).not.toContain('!x.resourceId || salonIds.has(x.resourceId)');
+  });
+});
+
+describe('P2 expired delivery code does not restore attempt budget', () => {
+  it('re-issue preserves the counter under CAS; unlock is the only reset', () => {
+    const s = seg(commerce(), 'private async issueDeliveryCode(', 6000);
+    expect(s).toContain('const prevAttempts = d.deliveryCodeAttempts ?? 0');
+    expect(s).toContain('deliveryCodeAttempts: prevAttempts');
+    expect(s).not.toContain('deliveryCodeAttempts: 0');
+    expect(s).toContain('prevAttempts >= DELIVERY_CODE_MAX_ATTEMPTS');
+  });
+});
+
+describe('P2 table reschedule re-checks guests against current seats', () => {
+  it('applyRescheduleInTx refuses guests > seats (creation default cap)', () => {
+    const s = seg(commerce(), 'private async applyRescheduleInTx(', 9000);
+    expect(s).toContain("r.type === 'table' && b.guests != null");
+    expect(s).toContain('const seatCap = r.seats ?? 30');
+    expect(s).toContain('أكبر من سعة الطاولة الحالية');
   });
 });
