@@ -29,7 +29,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          ./node_modules/.bin/tsc --noEmit > /tmp/tsc.txt 2>&1; echo "tsc exit: $?"
+          ./node_modules/.bin/tsc --noEmit > /tmp/tsc.txt 2>&1 || echo "tsc exit: $?"
           echo "tsc errors total: $(grep -c 'error TS' /tmp/tsc.txt || true)"
           echo "tsc errors in touched files:"; grep -E '^(src/jobs/jobs|src/service-requests/service-requests|src/jobs-svcreq-)' /tmp/tsc.txt || echo none
       - name: Frontend static wiring check (not dynamic browser)
