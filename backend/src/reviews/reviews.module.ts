@@ -66,7 +66,9 @@ import {
   notifyVendorTeamWithPermShared,
   stampNotificationEventKey,
 } from '../company-notify';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser } from '../common';
+import { isOrderReviewParty } from '../presenter-allowlist';
+import { isPlatformOwnerIdentity } from '../platform-owner';
 import { userToggleAllowed } from '../grant-duration';
 import type { AuthedUser } from '../common';
 import {
@@ -745,12 +747,40 @@ export class ReviewsService {
     };
   }
 
-  /** «اطلب أي حاجة» — قراءة تقييمات طلب مفتوح واحد (عامة، بلا
-   *  توكن — زي قائمة تقييمات التاجر): تقييم المندوب بعد التسليم. */
-  async listOrderReviews(orderId: string) {
+  /** «اطلب أي حاجة» — قراءة تقييمات طلب مفتوح واحد: تقييم
+   *  المندوب بعد التسليم. Stage6 residual note 3: party-only
+   *  (order customer / rated courier / platform owner), NOT
+   *  public like the vendor storefront list — the row names the
+   *  customer in full next to one specific order, and a public
+   *  200/404 was an existence oracle for open-request orders.
+   *  Off-party/guest/unknown viewer gets the exact unknown-order
+   *  404. The courier's public ratingAvg aggregate is unaffected. */
+  async listOrderReviews(orderId: string, viewerId?: string | null) {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const order = await this.orders.findOne({ where: { id: orderId } });
     if (!order || !order.isOpenRequest)
+      throw new NotFoundException('الطلب غير موجود');
+    const delivery = await this.deliveries.findOne({
+      where: { orderId: order.id },
+      order: { createdAt: 'DESC' },
+    });
+    const courierRow = delivery?.courierId
+      ? await this.ds
+          .getRepository(Courier)
+          .findOne({ where: { id: delivery.courierId } })
+          .catch(() => null)
+      : null;
+    const viewer = viewerId
+      ? await this.users.findOne({ where: { id: viewerId } })
+      : null;
+    if (
+      !isOrderReviewParty(
+        viewerId,
+        order.userId,
+        courierRow?.userId,
+        isPlatformOwnerIdentity(viewer),
+      )
+    )
       throw new NotFoundException('الطلب غير موجود');
     const rows = await this.reviews.find({
       where: { orderId },
@@ -1019,11 +1049,15 @@ export class ReviewsService {
 export class ReviewsController {
   constructor(private svc: ReviewsService) {}
 
-  /** Public read — guests see the same reviews as everyone else.
-   *  400 without vendorId/orderId, 404 for an unknown vendor/order.
-   *  ?orderId= يقرأ تقييم المندوب عن طلب «اطلب أي حاجة» مفتوح. */
+  /** Vendor reviews are a public storefront read; ?orderId= (the
+   *  courier review of one open-request order) is party-only —
+   *  OptionalJwtGuard resolves the viewer when a token rides
+   *  along, guests/strangers get the unknown-order 404.
+   *  400 without vendorId/orderId, 404 for an unknown vendor/order. */
+  @UseGuards(OptionalJwtGuard)
   @Get()
   list(
+    @CurrentUser() u?: AuthedUser,
     @Query('vendorId') vendorId?: string,
     @Query('orderId') orderId?: string,
     @Query('limit') limit?: string,
@@ -1031,7 +1065,7 @@ export class ReviewsController {
     @Query('page') page?: string,
   ) {
     if (orderId && typeof orderId === 'string')
-      return this.svc.listOrderReviews(orderId);
+      return this.svc.listOrderReviews(orderId, u?.id ?? null);
     if (!vendorId || typeof vendorId !== 'string')
       throw new BadRequestException('حدّد النشاط في الطلب الأول');
     return this.svc.listReviews(vendorId, { limit, offset, page });

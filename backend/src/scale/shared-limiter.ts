@@ -21,7 +21,11 @@
 // a slot reserved in Redis before the outage simply expires with its
 // window (bounded by the window length).
 import { createHash } from 'crypto';
-import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import {
+  pruneRateLimitMap,
+  rateLimitMapAdmits,
+  RATE_LIMIT_MAP_CAP,
+} from '../rate-limit-window';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 import { redactLogString } from '../observability';
@@ -64,6 +68,7 @@ interface Entry {
 export class InProcessSharedLimiter implements SharedLimiter {
   private entries = new Map<string, Entry>();
   private claims = new Map<string, number>();
+  private lastClaimSweepAt = Number.NEGATIVE_INFINITY;
   constructor(private now: () => number = () => Date.now()) {}
 
   private expired(e: Entry): boolean {
@@ -76,10 +81,24 @@ export class InProcessSharedLimiter implements SharedLimiter {
   reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
     return settled(() => {
       const now = this.now();
-      pruneRateLimitMap(this.entries, (e) => this.expired(e));
+      pruneRateLimitMap(
+        this.entries,
+        (e) => this.expired(e),
+        RATE_LIMIT_MAP_CAP,
+        false,
+        now,
+      );
       // M4: a NEW key at cap is refused rather than evicting an active
       // lockout (rotating identifiers must not reset someone else's).
-      if (!rateLimitMapAdmits(this.entries, key, (e) => this.expired(e)))
+      if (
+        !rateLimitMapAdmits(
+          this.entries,
+          key,
+          (e) => this.expired(e),
+          RATE_LIMIT_MAP_CAP,
+          now,
+        )
+      )
         return false;
       const rec = this.entries.get(key);
       if (!rec || now - rec.firstAt >= windowMs) {
@@ -119,9 +138,17 @@ export class InProcessSharedLimiter implements SharedLimiter {
       const now = this.now();
       const until = this.claims.get(key);
       if (until !== undefined && now < until) return false;
-      if (until === undefined && this.claims.size >= 10_000) {
-        for (const [k, v] of this.claims) if (now >= v) this.claims.delete(k);
-        if (this.claims.size >= 10_000) return false; // fail closed at cap
+      if (until === undefined && this.claims.size >= RATE_LIMIT_MAP_CAP) {
+        // Stage6 residual note 5: sweep at most once a second —
+        // the old code rescanned all 10k claims on every call at
+        // cap. Throttled = bounded fail-closed refusal, then the
+        // expired claims recycle on the next allowed sweep.
+        if (now - this.lastClaimSweepAt >= 1000) {
+          this.lastClaimSweepAt = now;
+          for (const [k, v] of this.claims)
+            if (now >= v) this.claims.delete(k);
+        }
+        if (this.claims.size >= RATE_LIMIT_MAP_CAP) return false;
       }
       this.claims.set(key, now + ttlMs);
       return true;
@@ -203,8 +230,20 @@ export class RedisSharedLimiter implements SharedLimiter {
       return res === 1;
     } catch {
       const ok = await this.fallback.reserve(key, limit, windowMs);
-      if (ok) this.fallbackKeys.add(key);
-      return ok;
+      if (!ok) return false;
+      // Stage6 residual note 5: fallbackKeys never expire, so an
+      // outage with rotating keys grew the set without bound.
+      // At the cap a NEW outage key fails closed (slot handed
+      // back); tracked keys keep working.
+      if (
+        !this.fallbackKeys.has(key) &&
+        this.fallbackKeys.size >= RATE_LIMIT_MAP_CAP
+      ) {
+        await this.fallback.release(key);
+        return false;
+      }
+      this.fallbackKeys.add(key);
+      return true;
     }
   }
   async release(key: string): Promise<void> {
@@ -327,8 +366,17 @@ export class DbSharedLimiter implements SharedLimiter {
     } catch (e) {
       this.fail(e);
       const ok = await this.fallback.reserve(key, limit, windowMs);
-      if (ok) this.fallbackKeys.add(key);
-      return ok;
+      if (!ok) return false;
+      // Same fallbackKeys bound as the Redis limiter (note 5).
+      if (
+        !this.fallbackKeys.has(key) &&
+        this.fallbackKeys.size >= RATE_LIMIT_MAP_CAP
+      ) {
+        await this.fallback.release(key);
+        return false;
+      }
+      this.fallbackKeys.add(key);
+      return true;
     }
   }
   async release(key: string): Promise<void> {

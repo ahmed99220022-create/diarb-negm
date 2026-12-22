@@ -462,7 +462,9 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     });
     expect(refund.status).toBe(400);
 
-    // تقييم المندوب بعد التسليم عبر orderId — ظاهر للجميع.
+    // تقييم المندوب بعد التسليم عبر orderId — لأطراف الطلب بس
+    // (stage6 residual note 3): الضيف/الغريب ياخد 404 زي طلب
+    // مش موجود، والعميل صاحب الطلب يقرأ تقييمه.
     const { status: s1, body: r1 } = await req(
       'POST',
       '/reviews',
@@ -477,9 +479,12 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     expect(r1.created).toBe(true);
     expect(r1.courierId).toBe(courierA.courierId);
     expect(r1.review.stars).toBe(5);
+    const { status: gs } = await req('GET', `/reviews?orderId=${order.id}`);
+    expect(gs).toBe(404);
     const { status: ls, body: list } = await req(
       'GET',
       `/reviews?orderId=${order.id}`,
+      customer.token,
     );
     expect(ls).toBe(200);
     expect(list.reviews).toHaveLength(1);
@@ -497,7 +502,11 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     );
     expect(s2).toBe(200);
     expect(r2.created).toBe(false);
-    const { body: list2 } = await req('GET', `/reviews?orderId=${order.id}`);
+    const { body: list2 } = await req(
+      'GET',
+      `/reviews?orderId=${order.id}`,
+      customer.token,
+    );
     expect(list2.reviews).toHaveLength(1);
     expect(list2.reviews[0].stars).toBe(4);
   }, 120000);

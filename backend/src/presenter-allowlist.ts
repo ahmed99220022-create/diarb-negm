@@ -49,6 +49,26 @@ export function isOrderPartyViewer(viewer: PresenterViewer): boolean {
 export function isBookingPartyViewer(viewer: PresenterViewer): boolean {
   return viewer === 'customer' || viewer === 'vendor' || viewer === 'owner';
 }
+/** Stage6 residual note 3 (2026-12-22): an open-request order's
+ *  courier review is party data, not storefront data — it names
+ *  the customer in full next to one specific order. Parties: the
+ *  order's customer (the author), the rated courier, and the
+ *  platform owner (identity decided by the caller from the DB
+ *  row). Guest/unknown/stranger/second-admin: no. Fail-closed on
+ *  empty ids — an empty viewer id never equals an empty party id. */
+export function isOrderReviewParty(
+  viewerId: string | null | undefined,
+  orderUserId: string | null | undefined,
+  courierUserId: string | null | undefined,
+  isPlatformOwner: boolean,
+): boolean {
+  if (isPlatformOwner) return true;
+  if (!viewerId) return false;
+  return (
+    (!!orderUserId && viewerId === orderUserId) ||
+    (!!courierUserId && viewerId === courierUserId)
+  );
+}
 
 /** Copy only `fields` that exist on `obj`. Never spreads the rest. */
 export function pickFields<T extends object>(

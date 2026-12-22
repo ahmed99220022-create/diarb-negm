@@ -54,18 +54,29 @@ const lastSweepAt = new WeakMap<Map<string, unknown>, number>();
 const SWEEP_INTERVAL_MS = 1000;
 
 /** Drop expired entries (only when above cap, at most once a
- *  second per map unless forced). Unexpired entries are never
- *  evicted — see the module header. */
+ *  second per map). Unexpired entries are never evicted — see the
+ *  module header.
+ *  Stage6 residual note 5: `force` bypasses the size guard (at
+ *  EXACTLY cap the old size<=cap no-op meant admits() never swept
+ *  and new keys were refused forever after the map first filled),
+ *  but force does NOT bypass the once-a-second throttle — the old
+ *  forced sweep rescanned the whole map on every new-key request
+ *  at cap, CPU amplification on the flood surface. A throttled
+ *  sweep refuses the new key fail-closed for at most a second. */
 export function pruneRateLimitMap<V>(
   map: Map<string, V>,
   isExpired: (value: V) => boolean,
   cap: number = RATE_LIMIT_MAP_CAP,
   force = false,
+  now: number = Date.now(),
 ): void {
-  if (map.size <= cap) return;
-  const now = Date.now();
+  if (!force && map.size <= cap) return;
   const key = map as Map<string, unknown>;
-  if (!force && now - (lastSweepAt.get(key) ?? 0) < SWEEP_INTERVAL_MS) return;
+  if (
+    now - (lastSweepAt.get(key) ?? Number.NEGATIVE_INFINITY) <
+    SWEEP_INTERVAL_MS
+  )
+    return;
   lastSweepAt.set(key, now);
   for (const [k, value] of map) {
     if (isExpired(value)) map.delete(k);
@@ -73,17 +84,18 @@ export function pruneRateLimitMap<V>(
 }
 
 /** May `key` be recorded in `map`? Existing keys always may.
- *  A new key is admitted only below cap (after a forced expired
- *  sweep) — at cap the caller fails closed for the NEW key
- *  instead of evicting an active limit. */
+ *  A new key is admitted only below cap (after an expired sweep,
+ *  throttled to once a second per map) — at cap the caller fails
+ *  closed for the NEW key instead of evicting an active limit. */
 export function rateLimitMapAdmits<V>(
   map: Map<string, V>,
   key: string,
   isExpired: (value: V) => boolean,
   cap: number = RATE_LIMIT_MAP_CAP,
+  now: number = Date.now(),
 ): boolean {
   if (map.has(key) || map.size < cap) return true;
-  pruneRateLimitMap(map, isExpired, cap, true);
+  pruneRateLimitMap(map, isExpired, cap, true, now);
   return map.size < cap;
 }
 
@@ -105,7 +117,15 @@ export class FixedWindowLimiter {
     string,
     { count: number; prevCount: number; resetAt: number; windowMs: number }
   >();
-  private lastSweepAt = 0;
+  // Stage6 residual note 5: periodic (60s, below-cap) and
+  // capacity (at-cap) sweeps keep SEPARATE timestamps — sharing
+  // one let a periodic sweep (drops only 2-window-idle buckets)
+  // block capacity recycling of merely-expired buckets ~1s.
+  private lastPeriodicSweepAt = Number.NEGATIVE_INFINITY;
+  private lastCapacitySweepAt = Number.NEGATIVE_INFINITY;
+  /** Earliest recycle moment for a capacity-refused new key,
+   *  computed during the capacity sweep (no per-reject rescan). */
+  private capacityRetryAt = 0;
 
   constructor(private cap: number = 50_000) {}
 
@@ -124,8 +144,8 @@ export class FixedWindowLimiter {
     // Periodic sweep (throttled): buckets idle for 2+ windows are
     // dropped even below cap, so the map does not retain entries
     // forever under the ceiling.
-    if (now - this.lastSweepAt >= 60_000 && this.buckets.size > 0) {
-      this.lastSweepAt = now;
+    if (now - this.lastPeriodicSweepAt >= 60_000 && this.buckets.size > 0) {
+      this.lastPeriodicSweepAt = now;
       for (const [k, v] of this.buckets) {
         if (now >= v.resetAt + v.windowMs) this.buckets.delete(k);
       }
@@ -145,16 +165,33 @@ export class FixedWindowLimiter {
     }
     if (!bucket) {
       if (this.buckets.size >= this.cap) {
-        if (now - this.lastSweepAt >= 1000) {
-          this.lastSweepAt = now;
+        if (now - this.lastCapacitySweepAt >= 1000) {
+          this.lastCapacitySweepAt = now;
+          let earliest = Number.POSITIVE_INFINITY;
           for (const [k, v] of this.buckets) {
             // At cap, expired-window buckets (incl. sliding tail)
             // are sacrificed so new keys recycle after a window.
             if (now >= v.resetAt) this.buckets.delete(k);
+            else if (v.resetAt < earliest) earliest = v.resetAt;
           }
+          // A refused new key can recycle at the earliest bucket
+          // end, but not before the next sweep is allowed.
+          this.capacityRetryAt =
+            earliest === Number.POSITIVE_INFINITY
+              ? 0
+              : Math.max(earliest, now + 1000);
         }
         if (this.buckets.size >= this.cap)
-          return { allowed: false, retryAfterMs: windowMs };
+          return {
+            allowed: false,
+            // Real recycle time, not a blind full window; the
+            // windowMs fallback covers a refusal before any
+            // capacity sweep has run.
+            retryAfterMs:
+              this.capacityRetryAt > now
+                ? this.capacityRetryAt - now
+                : windowMs,
+          };
       }
       bucket = { count: 0, prevCount: 0, resetAt: now + windowMs, windowMs };
       this.buckets.set(key, bucket);
