@@ -85,7 +85,15 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
     expect(catalog).toContain(
       'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id',
     );
-    expect(catalog).not.toContain('"orderId"::text IN (SELECT id::text FROM orders');
+    // uuid=uuid tables must not regress to ::text (index loss);
+    // varchar deliveries/payment_confirmations keep symmetric
+    // ::text below, so scope the ban to the two uuid tables.
+    expect(catalog).not.toContain(
+      'DELETE FROM order_items WHERE "orderId"::text',
+    );
+    expect(catalog).not.toContain(
+      'DELETE FROM order_status_history WHERE "orderId"::text',
+    );
     expect(catalog).toContain(
       'DELETE FROM deliveries WHERE "orderId"::text IN (SELECT id::text',
     );
