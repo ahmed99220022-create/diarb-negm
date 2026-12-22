@@ -6430,21 +6430,24 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       query?: (q: string, p?: unknown[]) => Promise<unknown>;
     };
     if (typeof dsAny.query === 'function') {
-      const scope = vendorId ? 'AND "vendorId" = $1::uuid' : '';
-      const params = vendorId ? [vendorId] : [];
+      // gap-security: vendor scope is a bound nullable parameter,
+      // never an interpolated SQL fragment.
+      const params = [vendorId ?? null];
       await dsAny.query(
         `UPDATE ai_product_image_variants
             SET state = 'expired', "imageData" = NULL, "updatedAt" = now()
           WHERE state = 'preview'
             AND (("expiresAt" IS NOT NULL AND "expiresAt" < now())
-                 OR "createdAt" < now() - interval '7 days') ${scope}`,
+                 OR "createdAt" < now() - interval '7 days')
+            AND ($1::uuid IS NULL OR "vendorId" = $1::uuid)`,
         params,
       );
       await dsAny.query(
         `UPDATE ai_product_image_variants
             SET state = 'failed', "imageData" = NULL, "updatedAt" = now()
           WHERE state = 'generating'
-            AND "createdAt" < now() - interval '10 minutes' ${scope}`,
+            AND "createdAt" < now() - interval '10 minutes'
+            AND ($1::uuid IS NULL OR "vendorId" = $1::uuid)`,
         params,
       );
       if (!vendorId) await this.aiImageReclaimOrphans();

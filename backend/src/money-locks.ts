@@ -169,7 +169,17 @@ export async function auditRowsByDetail(
         getMany: () => Promise<AuditLike[]>;
       };
       qb.where('a.action = :action', { action });
-      qb.andWhere(`a.details ->> '${detailKey}' = :v`, { v: detailValue });
+      // gap-security: the detail key is a bound parameter, never
+      // interpolated (a future caller passing request data as the
+      // key must not become SQL). 'marker' keeps its literal form
+      // so the expression index on (details ->> 'marker') matches.
+      if (detailKey === 'marker')
+        qb.andWhere("a.details ->> 'marker' = :v", { v: detailValue });
+      else
+        qb.andWhere('a.details ->> :k = :v', {
+          k: detailKey,
+          v: detailValue,
+        });
       return await qb.getMany();
     } catch {
       /* fall through to the scan (fake QB shapes) */
