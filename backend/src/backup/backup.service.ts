@@ -59,6 +59,7 @@ import {
 import { envBool } from '../env-bool';
 import { isProductionLike } from '../prod-env';
 import { buildRlsDenyPostureSql } from '../rls';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import {
   backupAutomationStatus,
   dispatchBackupAlert,
@@ -597,7 +598,10 @@ export class BackupService {
    *  هجرات في مسار الإقلاع (درس rls.ts)، والهجرة SQL توثيق موازٍ. */
   ensureSchema(): Promise<void> {
     if (!this.schemaReady) {
-      this.schemaReady = (async () => {
+      this.schemaReady = withEnsureAdvisoryLock(
+        this.ds,
+        'platform_backups.ensure',
+        async () => {
         const exists = await this.ds.query<RegclassRow[]>(
           `SELECT to_regclass('public.platform_backups') AS b,
                   to_regclass('public.platform_backup_chunks') AS c`,
@@ -640,7 +644,8 @@ export class BackupService {
             'platform_backup_chunks',
           ]),
         );
-      })().catch((e) => {
+        },
+      ).catch((e) => {
         this.schemaReady = null;
         throw e;
       });

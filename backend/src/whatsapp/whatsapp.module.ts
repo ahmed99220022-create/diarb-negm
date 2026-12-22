@@ -51,6 +51,7 @@ import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
 import { maskPrivateForPush } from '../push/private-mask';
 import { redactLogString } from '../observability';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { effectiveAccountStatus } from '../grant-duration';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -257,12 +258,18 @@ export class WhatsappService {
     s: WhatsappSettings,
   ): Promise<WhatsappSettings> {
     if (s.verifyToken && s.verifyToken.trim()) return s;
-    const next = {
-      ...s,
-      verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
-    };
-    await this.writeSettings(next);
-    return next;
+    // Sweep 2026-12-22: two first-uses each generated a token; the
+    // loser's returned token was already overwritten in settings.
+    return withEnsureAdvisoryLock(this.ds, 'whatsapp-verify-token.ensure', async () => {
+      const fresh = await this.readSettings();
+      if (fresh.verifyToken && fresh.verifyToken.trim()) return fresh;
+      const next = {
+        ...fresh,
+        verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
+      };
+      await this.writeSettings(next);
+      return next;
+    });
   }
 
   private async log(
