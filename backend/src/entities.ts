@@ -1907,6 +1907,16 @@ export class Booking {
   @Column({ type: 'int', nullable: true }) durationMinutes?: number | null;
   /** تذكير قبل الموعد (P2-1): ختم الإرسال مرة واحدة (CAS). */
   @Column({ type: 'timestamptz', nullable: true }) reminderSentAt?: Date | null;
+  /** ADV7 P2-8: payment-deadline reminder stamp (CAS, once) —
+   *  separate from reminderSentAt so it never eats the appointment
+   *  reminder. Migration: bookings-adv7-columns.sql. */
+  @Column({ type: 'timestamptz', nullable: true })
+  paymentReminderSentAt?: Date | null;
+  /** ADV7 P2-7: extra service product ids chosen with this booking
+   *  (sorted); null = legacy row created before storage existed.
+   *  Migration: bookings-adv7-columns.sql. */
+  @Column({ type: 'jsonb', nullable: true })
+  extraProductIds?: string[] | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
   depositPaid!: number;
@@ -3151,6 +3161,13 @@ export class CompanyTask {
 @Entity('user_reports')
 @Index(['status'])
 @Index(['createdAt'])
+// adv8 P2-6: one OPEN report per (reporter, kind, target) — DB
+// backstop behind the advisory-locked dedupe in createReport.
+// Migration: classifieds8-20261222.sql (dismisses later duplicates).
+@Index('UQ_reports_open_dup', ['reporterId', 'kind', 'targetId'], {
+  unique: true,
+  where: `"status" = 'new'`,
+})
 export class Report {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Display number, e.g. RP-101. adv5 admin P2-2: minted from a
@@ -3212,6 +3229,12 @@ export class NewsItem {
 @Entity('ad_campaigns')
 @Index(['vendorId'])
 @Index(['idempotencyKey'], { unique: true })
+// adv8 P1-1: normalised receipt reference, the dedup key (same rule
+// as PaymentReceipt.receiptNumberNorm). The SQL candidate query used
+// to fold only Arabic/fullwidth digits, so a Devanagari-digit receipt
+// evaded same-owner duplicate detection. Migration:
+// classifieds8-20261222.sql.
+@Index('IDX_ad_campaigns_receipt_norm', ['receiptNumberNorm'])
 export class AdCampaign {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Explicit demo/seed marker (coverage-seed P0/P1): demo cleanup may only delete rows carrying this flag (plus owner constraint) — never by name/phone alone. Default false = real data. Migration: coverage-seed-demo-flag.sql. */
@@ -3274,6 +3297,10 @@ export class AdCampaign {
    *  an unverified self-asserted paid claim can never inflate
    *  revenue. Owner approval remains the only gate to visibility. */
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** adv8 P1-1 — normalizeReceiptRef(receiptNumber), written at
+   *  creation; NULL on legacy rows (dedup scans those in JS). */
+  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?:
+    string | null;
   @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
   @Column({ type: 'varchar', default: 'unpaid' })
   paymentStatus!: AdPaymentStatus;
@@ -4127,7 +4154,15 @@ export const TRANSPORT_REQUEST_TYPES: string[] = [
   'نقل أثاث',
 ];
 export type ServiceRequestStatus =
-  'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
+  | 'open'
+  | 'accepted'
+  | 'assigned'
+  | 'confirmed'
+  | 'done'
+  | 'cancelled'
+  // ADV7 P2-S1: lazy expiry of an unanswered open request whose
+  // date/hour passed (never counted against the open cap again).
+  | 'expired';
 /** Legal status moves. The customer may cancel his own open request
  *  and confirm it (offer chosen, bookingId attached); a matching
  *  vendor may accept/assign it; the owner may move it anywhere
@@ -4136,12 +4171,13 @@ export const SERVICE_REQUEST_TRANSITIONS: Record<
   ServiceRequestStatus,
   ServiceRequestStatus[]
 > = {
-  open: ['accepted', 'assigned', 'confirmed', 'cancelled'],
+  open: ['accepted', 'assigned', 'confirmed', 'cancelled', 'expired'],
   accepted: ['assigned', 'confirmed', 'done', 'cancelled'],
   assigned: ['confirmed', 'done', 'cancelled'],
   confirmed: ['done', 'cancelled'],
   done: [],
   cancelled: [],
+  expired: [],
 };
 
 @Entity('service_requests')
@@ -4330,6 +4366,17 @@ export class PartialOffer {
 @Index('IDX_wallet_ledger_booking_reversal', ['bookingId', 'refundRequestId'], {
   where: `"kind" = 'spend_reversal' AND "bookingId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
 })
+// Semantic2 P2-1 + Money-adv7 P2-6 (stage4 union): a
+// spend_reversal links to the EXACT wallet_spend it reverses and
+// that link is DB-unique, so one spend can never be reversed twice
+// even by a future path that forgets the wallet lock, while N
+// legitimate spends on one parent+request still get N reversals.
+// Legacy reversals: NULL link. Migration twins (58AO semantic2
+// uuid+kind CHECK first, 58AP money-adv7 idempotent after it).
+@Index('UQ_wallet_ledger_reverses_entry', ['reversesEntryId'], {
+  unique: true,
+  where: `"kind" = 'spend_reversal' AND "reversesEntryId" IS NOT NULL`,
+})
 export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -4353,6 +4400,11 @@ export class WalletLedgerEntry {
   /** Wallet-extra P2-4: booking a wallet_spend/reversal belongs to
    *  (orderId stays null for booking spends). */
   @Column({ type: 'varchar', nullable: true }) bookingId?: string | null;
+  /** Semantic2 P2-1 + Money-adv7 P2-6: on a spend_reversal, the
+   *  uuid of the exact wallet_spend entry it reverses (unique
+   *  partial index above). Null on every other kind and on legacy
+   *  reversals. uuid (semantic2) wins over money7 varchar. */
+  @Column({ type: 'uuid', nullable: true }) reversesEntryId?: string | null;
   @Column({ type: 'varchar' }) kind!:
     | 'refund_credit'
     | 'wallet_spend'
@@ -5381,6 +5433,8 @@ export class BookingWaitlist {
   @Column({ type: 'date' }) date!: string;
   @Column({ type: 'varchar', length: 255 }) startTime!: string;
   @Column({ type: 'int', default: 60 }) durationMinutes!: number;
+  // ADV8 P2-X1: party size for a table wait (null for other types).
+  @Column({ type: 'int', nullable: true }) guests?: number | null;
   @Column({ type: 'varchar', length: 255, default: 'waiting' }) status!:
     'waiting' | 'notified' | 'cancelled' | 'expired';
   @Column({ type: 'timestamptz', nullable: true }) notifiedAt?: Date | null;
@@ -5402,11 +5456,15 @@ export class BookingWaitlist {
 @Index(['employeeId'])
 export class VendorRecruiterHistory {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column() vendorId!: string;
-  @Column({ type: 'varchar', nullable: true }) employeeId?: string | null;
+  // Adv7-backup P2-3: uuid exactly as the creating migration
+  // (coverage-service-20261221.sql) — varchar(255) here made a
+  // synchronize-built DB's backup signature differ from a
+  // migration-built DB's for the same table.
+  @Column({ type: 'uuid' }) vendorId!: string;
+  @Column({ type: 'uuid', nullable: true }) employeeId?: string | null;
   @Column({ type: 'timestamptz' }) effectiveFrom!: Date;
   @Column({ type: 'timestamptz', nullable: true }) effectiveTo?: Date | null;
-  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @Column({ type: 'uuid', nullable: true }) createdById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -5417,7 +5475,10 @@ export class VendorRecruiterHistory {
  *  RLS enabled in the creating migration. */
 @Entity('scheduler_fencing_tokens')
 export class SchedulerFencingToken {
-  @PrimaryColumn() name!: string;
+  // Adv7-backup P2-3: explicit varchar(255); the migration's
+  // unbounded varchar vs synchronize varchar(255) split is
+  // covered by restore type-widening/value checks both ways.
+  @PrimaryColumn({ type: 'varchar', length: 255 }) name!: string;
   @Column({ type: 'bigint', default: 0 }) token!: string;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -5522,6 +5583,4 @@ export const ALL_ENTITIES = [
   BookingWaitlist,
   VendorRecruiterHistory,
   SchedulerFencingToken,
-
 ];
-

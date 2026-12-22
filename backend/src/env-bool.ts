@@ -63,6 +63,10 @@ export const BACKUP_BOOL_ENV_VARS = [
   'BACKUP_OFFSITE_REQUIRED',
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
   'BACKUP_OFFSITE_RETENTION_ENABLED',
+  // Adv8-backup P1-2: offsite deletion gate (default OFF,
+  // pending Hassan/Ahmed approval) — boot-validated like the
+  // other backup switches so a typo cannot silently flip it.
+  'BACKUP_OFFSITE_DELETE_ENABLED',
   'BACKUP_RETENTION_TIERS_ENABLED',
   'BACKUP_ALERT_WEBHOOK_ENABLED',
 ] as const;
@@ -88,6 +92,7 @@ export const OPS_BOOL_ENV_VARS = [
   'SCHEDULER_ENABLED',
   'SEED',
   'MAIL_SECURE',
+  'OPS_ALERT_WEBHOOK_ENABLED',
 ] as const;
 
 /** Ops switch with fallback; invalid throws naming the variable. */
@@ -107,6 +112,12 @@ export function opsBool(
 
 /** Coverage-seed S1/S2: demo seed + boot heals run ONLY on explicit
  *  SEED=true (default off; production boot refuses SEED=true). */
-export function seedHealEnabled(env: Record<string,string|undefined> = process.env): boolean {
-  try { return opsBool(env, 'SEED', false); } catch { return false; }
+export function seedHealEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  try {
+    return opsBool(env, 'SEED', false);
+  } catch {
+    return false;
+  }
 }

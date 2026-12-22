@@ -16,6 +16,7 @@
 // No new table is created (no RLS-in-own-migration case); the
 // function/trigger live beside audit_log itself.
 import type { DataSource } from 'typeorm';
+import { withEnsureAdvisoryLock } from './ensure-lock';
 
 export const AUDIT_APPEND_ONLY_SQL = `
 CREATE OR REPLACE FUNCTION public.audit_log_append_only()
@@ -49,6 +50,14 @@ export interface AuditAppendOnlyResult {
  *  the RLS boot gate: serving with a mutable audit log is worse
  *  than not serving. */
 export async function enforceAuditAppendOnly(
+  ds: DataSource,
+): Promise<AuditAppendOnlyResult> {
+  return withEnsureAdvisoryLock(ds, 'boot-ddl.ensure', () =>
+    enforceAuditAppendOnlyInner(ds),
+  );
+}
+
+async function enforceAuditAppendOnlyInner(
   ds: DataSource,
 ): Promise<AuditAppendOnlyResult> {
   await ds.query(AUDIT_APPEND_ONLY_SQL);

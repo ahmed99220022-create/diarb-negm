@@ -15,6 +15,7 @@
 // Delivery fees follow Ahmed's fixed schedule (city 15 / near villages 25 /
 // far villages 35 / hamlet 45 EGP) — see CITY_CONFIG in the frontend.
 import { DataSource, In } from 'typeorm';
+import { withEnsureAdvisoryLock } from './ensure-lock';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
@@ -145,6 +146,14 @@ export const DEFAULT_DEPARTMENTS = [
   'الموارد البشرية',
 ];
 export async function seedDefaultDepartments(ds: DataSource) {
+  // Sweep 2026-12-22: count-then-insert with no unique on nameAr —
+  // concurrent boots (synchronize-on / gate-off) duplicated all 13.
+  return withEnsureAdvisoryLock(ds, 'departments.ensure', () =>
+    seedDefaultDepartmentsInner(ds),
+  );
+}
+
+async function seedDefaultDepartmentsInner(ds: DataSource) {
   const deps = ds.getRepository(Department);
   if (await deps.count())
     return { seeded: false, reason: 'departments already exist' };
@@ -619,6 +628,8 @@ export async function healCategories(
 }
 
 export const SEED_COMPLETED_KEY = 'seed_completed_v1';
+// gap-security: table identifiers are quoted, never raw-interpolated.
+const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 /** Coverage-seed S4: seed is atomic (one transaction — a failure
  *  rolls every row back, so a retry on empty users resumes cleanly)
  *  and completion is marked; a non-empty DB without the marker is
@@ -627,16 +638,37 @@ export const SEED_COMPLETED_KEY = 'seed_completed_v1';
  *  account excepted: it is the real platform owner). */
 export async function seed(ds: DataSource) {
   const cfg = ds.getRepository(AppConfig);
-  const marker = await cfg.findOne({ where: { key: SEED_COMPLETED_KEY } }).catch(() => null);
+  const marker = await cfg
+    .findOne({ where: { key: SEED_COMPLETED_KEY } })
+    .catch(() => null);
   const userCount = await ds.getRepository(User).count();
   if (userCount > 0) {
-    return { seeded: false, reason: marker ? 'users already exist (seed completed)' : 'users already exist without seed-completion marker (partial or foreign data — not re-seeding)' };
+    return {
+      seeded: false,
+      reason: marker
+        ? 'users already exist (seed completed)'
+        : 'users already exist without seed-completion marker (partial or foreign data — not re-seeding)',
+    };
   }
-  const demoTables = ['vendors','products','bookable_resources','orders','bookings','news_items','ad_campaigns','jobs'] as const;
+  const demoTables = [
+    'vendors',
+    'products',
+    'bookable_resources',
+    'orders',
+    'bookings',
+    'news_items',
+    'ad_campaigns',
+    'jobs',
+  ] as const;
   const beforeIds = new Map<string, string[]>();
   for (const t of demoTables) {
-    const rows = await ds.query<{ id: string }[]>(`SELECT id FROM "${t}"`).catch(() => []);
-    beforeIds.set(t, rows.map((r) => r.id));
+    const rows = await ds
+      .query<{ id: string }[]>(`SELECT id FROM ${quoteIdent(t)}`)
+      .catch((): { id: string }[] => []);
+    beforeIds.set(
+      t,
+      rows.map((r) => r.id),
+    );
   }
   return ds.transaction(async (tx) => {
     await tx.query(`SELECT pg_advisory_xact_lock(hashtext('dn-seed'))`);
@@ -647,11 +679,23 @@ export async function seed(ds: DataSource) {
       // stays unflagged (real account).
       for (const t of demoTables) {
         const before = beforeIds.get(t) ?? [];
-        if (before.length) await tx.query(`UPDATE "${t}" SET "isDemo" = true WHERE id <> ALL($1::uuid[])`, [before]);
-        else await tx.query(`UPDATE "${t}" SET "isDemo" = true`);
+        if (before.length)
+          await tx.query(
+            `UPDATE ${quoteIdent(t)} SET "isDemo" = true WHERE id <> ALL($1::uuid[])`,
+            [before],
+          );
+        else await tx.query(`UPDATE ${quoteIdent(t)} SET "isDemo" = true`);
       }
-      await tx.query(`UPDATE users SET "isDemo" = true WHERE email IS DISTINCT FROM 'ahmed99220022@gmail.com'`);
-      await tx.getRepository(AppConfig).save(tx.getRepository(AppConfig).create({ key: SEED_COMPLETED_KEY, value: { at: new Date().toISOString() }, description: 'Seed completion marker (coverage-seed S4)' }));
+      await tx.query(
+        `UPDATE users SET "isDemo" = true WHERE email IS DISTINCT FROM 'ahmed99220022@gmail.com'`,
+      );
+      await tx.getRepository(AppConfig).save(
+        tx.getRepository(AppConfig).create({
+          key: SEED_COMPLETED_KEY,
+          value: { at: new Date().toISOString() },
+          description: 'Seed completion marker (coverage-seed S4)',
+        }),
+      );
     }
     return result;
   });
@@ -709,8 +753,13 @@ async function seedInner(ds: DataSource) {
       default: crypto.randomBytes(12).toString('base64url'),
     };
   }
-  if ((ownerPassword && ownerPassword.length < 12) || (defaultPassword && defaultPassword.length < 12)) {
-    throw new Error('Seed passwords must be at least 12 characters (OWNER_PASSWORD / SEED_DEFAULT_PASSWORD)');
+  if (
+    (ownerPassword && ownerPassword.length < 12) ||
+    (defaultPassword && defaultPassword.length < 12)
+  ) {
+    throw new Error(
+      'Seed passwords must be at least 12 characters (OWNER_PASSWORD / SEED_DEFAULT_PASSWORD)',
+    );
   }
   const ownerPw = ownerPassword ?? generatedPasswords!.owner;
   const seedPw = defaultPassword ?? generatedPasswords!.default;
@@ -2662,11 +2711,25 @@ export async function applyOwnerPassword(ds: DataSource) {
   // CHANGED env value is a rotation.
   const cfg = ds.getRepository(AppConfig);
   const fp = crypto.createHash('sha256').update(pw).digest('hex');
-  const fpRow = await cfg.findOne({ where: { key: 'owner_password_env_fingerprint' } }).catch(() => null);
+  const fpRow = await cfg
+    .findOne({ where: { key: 'owner_password_env_fingerprint' } })
+    .catch(() => null);
   const storedFp = (fpRow?.value as { fp?: string } | null)?.fp;
-  if (storedFp === fp) return { applied: false, reason: 'OWNER_PASSWORD env unchanged since last apply (in-app change preserved)' };
+  if (storedFp === fp)
+    return {
+      applied: false,
+      reason:
+        'OWNER_PASSWORD env unchanged since last apply (in-app change preserved)',
+    };
   if (await bcrypt.compare(pw, owner.passwordHash)) {
-    await cfg.save(cfg.create({ ...(fpRow ? { id: fpRow.id } : {}), key: 'owner_password_env_fingerprint', value: { fp }, description: 'Last applied OWNER_PASSWORD fingerprint (hash only)' }));
+    await cfg.save(
+      cfg.create({
+        ...(fpRow ? { id: fpRow.id } : {}),
+        key: 'owner_password_env_fingerprint',
+        value: { fp },
+        description: 'Last applied OWNER_PASSWORD fingerprint (hash only)',
+      }),
+    );
     return { applied: false, reason: 'OWNER_PASSWORD unchanged' };
   }
   if (isProductionLike() && pw.length < 12) {
@@ -2679,7 +2742,14 @@ export async function applyOwnerPassword(ds: DataSource) {
   owner.mustChangePassword = false;
   owner.tokenVersion = (owner.tokenVersion ?? 0) + 1;
   await users.save(owner);
-  await cfg.save(cfg.create({ ...(fpRow ? { id: fpRow.id } : {}), key: 'owner_password_env_fingerprint', value: { fp }, description: 'Last applied OWNER_PASSWORD fingerprint (hash only)' }));
+  await cfg.save(
+    cfg.create({
+      ...(fpRow ? { id: fpRow.id } : {}),
+      key: 'owner_password_env_fingerprint',
+      value: { fp },
+      description: 'Last applied OWNER_PASSWORD fingerprint (hash only)',
+    }),
+  );
   return { applied: true, ownerId: owner.id };
 }
 

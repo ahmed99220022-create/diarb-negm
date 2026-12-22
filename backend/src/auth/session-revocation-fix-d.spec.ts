@@ -107,7 +107,7 @@ describe('Fix D §7: updateRole SSE resync', () => {
     await (AdminService.prototype.updateRole as unknown as UpdateRole).call(
       w.fakeThis,
       ROLE_ID,
-      { permissions: ['b'] },
+      { permissions: ['orders.view'] },
       admin,
     );
     const where = w.usersFind.mock.calls[0][0].where;
@@ -171,20 +171,25 @@ describe('Fix D §7: company-courier SSE resync', () => {
           Promise.resolve(
             fn({
               query: () => Promise.resolve([]),
-              findOne: () =>
-                Promise.resolve({
-                  id: 't-1',
+              findOne: (e: { name?: string }) =>
+                Promise.resolve(
+                  e?.name === 'Courier'
+                    ? courier
+                    : {
+                        id: 't-1',
                   vendorId: 'v-1',
                   userId: EMP,
                   role: 'courier',
                   permissions: [],
                   permissionWindows: [],
-                  status: 'active',
-                  expiresAt: null,
-                }),
+                        status: 'active',
+                        expiresAt: null,
+                      },
+                ),
               create: (_e: unknown, dto: Record<string, unknown>) => ({
                 ...dto,
               }),
+              delete: () => Promise.resolve({ affected: 1 }),
               save: (r: Record<string, unknown>) =>
                 Promise.resolve({ id: 't-1', ...r }),
             }),
@@ -703,7 +708,9 @@ describe('Fix D §10: login racing revoke cannot resurrect', () => {
                 ? 'tx:sessions'
                 : sql.includes('logout_nonces')
                   ? 'tx:nonces'
-                  : 'tx:tv',
+                  : sql.includes('push_subscriptions')
+                    ? 'tx:push'
+                    : 'tx:tv',
             );
             return Promise.resolve(
               sql.includes('auth_sessions') ? [{ id: EMP_SID }] : [],
@@ -723,6 +730,7 @@ describe('Fix D §10: login racing revoke cannot resurrect', () => {
       'tx:sessions',
       'tx:tv',
       'tx:nonces',
+      'tx:push', // notify-extra P1-3
       'tx-commit',
       'sse:session',
       'sse:user',

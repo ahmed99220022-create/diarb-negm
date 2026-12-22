@@ -64,8 +64,8 @@ BEGIN
       ('job_applications', 'status', '"status" IS NULL OR "status" IN (''review'',''accepted'',''rejected'')', 'CK_cov_job_applications_status'),
       ('payment_receipts', 'status', '"status" IS NULL OR "status" IN (''pending'',''confirmed'',''rejected'')', 'CK_cov_payment_receipts_status'),
       ('refund_requests', 'status', '"status" IS NULL OR "status" IN (''pending'',''approved'',''rejected'',''cash_pending_admin'',''settled_cash'',''settled_wallet'',''disputed'',''settled_customer'')', 'CK_cov_refund_requests_status'),
-      ('viewing_requests', 'status', '"status" IS NULL OR "status" IN (''pending'',''confirmed'',''cancelled'',''rejected'')', 'CK_cov_viewing_requests_status'),
-      ('service_requests', 'status', '"status" IS NULL OR "status" IN (''open'',''accepted'',''assigned'',''confirmed'',''done'',''cancelled'')', 'CK_cov_service_requests_status'),
+      ('viewing_requests', 'status', '"status" IS NULL OR "status" IN (''pending'',''confirmed'',''cancelled'',''rejected'',''expired'')', 'CK_cov_viewing_requests_status'),
+      ('service_requests', 'status', '"status" IS NULL OR "status" IN (''open'',''accepted'',''assigned'',''confirmed'',''done'',''cancelled'',''expired'')', 'CK_cov_service_requests_status'), -- adv8 P1-1: sections7 lazy expiry
       ('service_request_quotes', 'status', '"status" IS NULL OR "status" IN (''open'',''chosen'',''withdrawn'')', 'CK_cov_service_request_quotes_status'),
       ('partial_offers', 'status', '"status" IS NULL OR "status" IN (''pending'',''accepted'',''rejected'',''void'')', 'CK_cov_partial_offers_status'),
       ('commission_statements', 'status', '"status" IS NULL OR "status" IN (''pending'',''partial'',''paid'')', 'CK_cov_commission_statements_status'),
@@ -88,11 +88,46 @@ BEGIN
                     WHERE table_schema = 'public'
                       AND table_name = ck.tbl
                       AND column_name = ck.col)
-       AND NOT EXISTS (SELECT 1 FROM pg_constraint
-                        WHERE conname = ck.conname)
     THEN
-      EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (%s) NOT VALID',
-                     ck.tbl, ck.conname, ck.expr);
+      -- Stage5 independent DB audit P1: existence by name is NOT
+      -- convergence. A DB that applied this file before a status
+      -- value was added (e.g. service_requests 'expired', stage5)
+      -- kept the OLD constraint forever — the checksum token +
+      -- re-run changed nothing and writes of the new value failed
+      -- the CHECK. Compare the literal set of the live definition
+      -- with the literal set of the wanted expression; on any
+      -- drift (value added OR removed) drop + re-add NOT VALID
+      -- inside this file's transaction (the VALIDATE block below
+      -- re-validates). Literal-set equality is exact for these
+      -- status/format expressions, whose only literals are the
+      -- allowed values.
+      DECLARE
+        existing_def text;
+        want_lits text[];
+        have_lits text[];
+      BEGIN
+        SELECT pg_get_constraintdef(oid) INTO existing_def
+          FROM pg_constraint
+         WHERE conname = ck.conname
+           AND conrelid = ('public.' || ck.tbl)::regclass;
+        IF existing_def IS NOT NULL THEN
+          SELECT COALESCE(array_agg(m[1] ORDER BY m[1]), ARRAY[]::text[])
+            INTO want_lits
+            FROM regexp_matches(ck.expr, '''([^'']*)''', 'g') AS m;
+          SELECT COALESCE(array_agg(m[1] ORDER BY m[1]), ARRAY[]::text[])
+            INTO have_lits
+            FROM regexp_matches(existing_def, '''([^'']*)''', 'g') AS m;
+          IF want_lits IS DISTINCT FROM have_lits THEN
+            EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT %I',
+                           ck.tbl, ck.conname);
+            existing_def := NULL;
+          END IF;
+        END IF;
+        IF existing_def IS NULL THEN
+          EXECUTE format('ALTER TABLE public.%I ADD CONSTRAINT %I CHECK (%s) NOT VALID',
+                         ck.tbl, ck.conname, ck.expr);
+        END IF;
+      END;
     END IF;
   END LOOP;
 END $$;

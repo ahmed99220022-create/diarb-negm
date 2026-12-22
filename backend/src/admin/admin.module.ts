@@ -2,10 +2,7 @@
 // Ahmed (super_admin) manages roles/permissions here — the `roles` table is
 // the single source of truth the PermissionsGuard enforces (see rbac.ts).
 // Also: users, delivery fees, app config, audit log, reports.
-import {
-  AdminUserProfileBodyDto,
-  ConfirmTextBodyDto,
-} from '../body-dtos';
+import { AdminUserProfileBodyDto, ConfirmTextBodyDto } from '../body-dtos';
 import {
   Module,
   Injectable,
@@ -31,6 +28,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import {
   redactLogString,
   redactAuditDetails,
@@ -72,6 +70,7 @@ import {
 import { suspensionNoticeFor } from '../account-suspension';
 import { parseGrantExpiry, grantExpiryLabelAr } from '../grant-duration';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
+import { returningRows } from '../returning-rows';
 import {
   sessionPolicyExpired,
   refreshIdleMs,
@@ -86,6 +85,7 @@ import {
   isRealDateStr,
 } from '../input-limits';
 import { parsePagination } from '../pagination';
+import { pickFields } from '../presenter-allowlist';
 import {
   RoleEntity,
   User,
@@ -239,6 +239,8 @@ import {
   reportFiltersEcho,
   resolveCategoryId,
   assertScalarReportFilters,
+  normName,
+  nameMatches,
 } from '../report-filters';
 import type {
   ReportFilterOpts,
@@ -298,6 +300,10 @@ export class GrantDto {
 }
 export class AssignRoleDto {
   @IsOptional() @IsString() @MaxLength(128) customRoleId?: string | null;
+  /** P2 mutations run2: wrong-field trap — `roleId` used to be
+   *  silently whitelisted away and the call "succeeded" assigning
+   *  nothing. Declared only so the service can reject it loudly. */
+  @IsOptional() roleId?: unknown;
   @IsOptional() @IsString() @MaxLength(128) scopeVendorId?: string | null;
   /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء إسناد الدور
    *  (ISO) — بعده الدور يقف لوحده. فاضي/غائب = دائم. مع سحب
@@ -425,6 +431,14 @@ export function isOwnerOnlyConfigKey(key: string): boolean {
     key.startsWith('notif-pref:') ||
     key.startsWith('wa-rate:') ||
     key.startsWith('wa-claim:') ||
+    // Notify7 P2-4/P2-10/P2-3: Excel import batch/idempotency/
+    // preview records, WhatsApp durable metrics and mail rate
+    // counters are server internals — a delegated admin.config
+    // must not read product names/ids from them nor poison an
+    // idempotency record to block a vendor's import.
+    key.startsWith('product-import-') ||
+    key.startsWith('wa-metrics:') ||
+    key.startsWith('mail-rate:') ||
     key.startsWith('hosting.')
   );
 }
@@ -605,7 +619,25 @@ export class AdminService {
    *  14/14) never equals the tick count (4/8/4/3). */
   private presentRole(r: RoleEntity) {
     return {
-      ...r,
+      // Depths P2-3: explicit allowlist, no entity spread.
+      ...pickFields(r, [
+        'id',
+        'name',
+        'nameEn',
+        'nameAr',
+        'permissions',
+        'description',
+        'descriptionEn',
+        'descriptionAr',
+        'createdAt',
+        'updatedAt',
+      ]),
+      ...((r as unknown as Record<string, unknown>).translationStaleFields
+        ? {
+            translationStaleFields: (r as unknown as Record<string, unknown>)
+              .translationStaleFields,
+          }
+        : {}),
       permissionsMap: rolePermissionsToMap(r.permissions ?? []),
       matrixTickCount: roleMatrixTickCount(r.permissions ?? []),
     };
@@ -765,7 +797,11 @@ export class AdminService {
     await this.ensureVendorReceptionistRole();
     await this.ensureStaffRoles();
     const rows = await this.roles.find({ order: { createdAt: 'ASC' } });
-    return rows.map((r) => this.presentRole(r));
+    // i18n8 stale-rest: roles are read only by admin.roles full
+    // readers — manual text kept + stale marker, never masked
+    // away from the manager who must fix it.
+    const filled = await fillRowsWithStaleMask(this.ds, 'roles', rows, true);
+    return filled.map((r) => this.presentRole(r));
   }
   /** ChatGPT roles plan (2026-12-15): the 8 principal roles + every
    *  template (platform presets and vendor-team employee templates)
@@ -1043,6 +1079,10 @@ export class AdminService {
     return this.roles.findOne({ where: { name: identifier } });
   }
   async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
+    if (dto.roleId !== undefined)
+      throw new BadRequestException(
+        'الحقل الصحيح لإسناد الدور هو customRoleId مش roleId — الطلب اترفض ومفيش حاجة اتسندت',
+      );
     // Tier-1 step-up (Phase2 track B): fresh password proof required.
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     // R35 (D-66) — assigning/revoking a staff role is Ahmed-alone:
@@ -1590,9 +1630,7 @@ export class AdminService {
         'u."emailVerified" IS NOT TRUE AND u."phoneVerified" IS NOT TRUE',
       );
     if (opts.pending === 'false')
-      qb.andWhere(
-        '(u."emailVerified" IS TRUE OR u."phoneVerified" IS TRUE)',
-      );
+      qb.andWhere('(u."emailVerified" IS TRUE OR u."phoneVerified" IS TRUE)');
     const list = await qb
       .orderBy('u.createdAt', 'DESC')
       .take(pg.take)
@@ -1644,7 +1682,7 @@ export class AdminService {
           .orWhere(`${norm('u.email')} ILIKE ${normLike}`, { q: like })
           .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like })
           .orWhere(
-            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id::text AND ${norm('v.phone')} ILIKE ${normLike})`,
+            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id AND ${norm('v.phone')} ILIKE ${normLike})`,
             { q: like },
           );
       }),
@@ -3846,8 +3884,11 @@ export class AdminService {
   }
 
   // ---- delivery fees (fixed per place) ----
-  listFees() {
-    return this.fees.find({ order: { placeName: 'ASC' } });
+  async listFees() {
+    const rows = await this.fees.find({ order: { placeName: 'ASC' } });
+    // Admin/full reader keeps manual placeNameEn + stale marker
+    // (public/checkout reads mask it in commerce).
+    return fillRowsWithStaleMask(this.ds, 'delivery_fees', rows, true);
   }
   /** Fee/matrix writes are money config a delegate
    *  (admin.delivery_fees) may now exercise — every write leaves an
@@ -3958,11 +3999,8 @@ export class AdminService {
   async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
     // ADV5-GEO P2-9: direct service calls bypass the DTO pipe.
     dto.placeName = (dto.placeName ?? '').trim();
-    if (!dto.placeName)
-      throw new BadRequestException('اسم المكان مطلوب');
-    if (
-      !['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType)
-    )
+    if (!dto.placeName) throw new BadRequestException('اسم المكان مطلوب');
+    if (!['center', 'near', 'far', 'hamlet', 'village'].includes(dto.placeType))
       throw new BadRequestException('نوع المكان غير معروف');
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 decimal(10,2) ceiling
     if (dto.etaMin != null)
@@ -4092,8 +4130,7 @@ export class AdminService {
     const before = this.feeSnapshot(f);
     if (dto.placeName !== undefined) {
       dto.placeName = dto.placeName.trim();
-      if (!dto.placeName)
-        throw new BadRequestException('اسم المكان مطلوب');
+      if (!dto.placeName) throw new BadRequestException('اسم المكان مطلوب');
       // ADV5-GEO P2-9: renaming onto an existing place collided
       // with the unique index as a bare 500.
       if (dto.placeName !== f.placeName) {
@@ -5004,8 +5041,7 @@ export class AdminService {
           );
         for (const kw of list as string[]) {
           const k = kw.trim();
-          if (seenKeywords.has(k))
-            bad(`كلمة «${k}» مكررة في أكتر من منطقة`);
+          if (seenKeywords.has(k)) bad(`كلمة «${k}» مكررة في أكتر من منطقة`);
           seenKeywords.add(k);
         }
       }
@@ -5507,13 +5543,15 @@ export class AdminService {
     if (sessionId) {
       if (!UUID_RE.test(sessionId))
         throw new NotFoundException('الجلسة غير موجودة');
-      const rows = await this.ds.query<Array<{ id: string }>>(
-        `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
+      const rows = returningRows<{ id: string }>(
+        await this.ds.query(
+          `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
           WHERE id = $1 AND "userId" = $2 AND "revokedAt" IS NULL
           RETURNING id`,
-        [sessionId, id],
+          [sessionId, id],
+        ),
       );
-      transitioned = Array.isArray(rows) && rows.length === 1;
+      transitioned = rows.length === 1;
       try {
         this.realtime?.closeSession(id, sessionId, 'admin-revoke');
       } catch {
@@ -5787,11 +5825,12 @@ export class AdminService {
         if (kind === 'booking') sql += ' AND FALSE';
         else {
           params.push(f.courierIds);
-          const orderIdExpr = kind === 'order' ? 'o.id::text' : 'rr."orderId"';
+          const orderIdExpr =
+            kind === 'order' ? 'o.id::text' : 'rr."orderId"::text';
           // adv-extra P1-2: a cancelled delivery never attributes —
           // reassignment (cancelled A, delivered B) is B's order,
           // matching finance courierByOrderId.
-          sql += ` AND EXISTS (SELECT 1 FROM deliveries d8 WHERE d8.status <> 'cancelled' AND d8."courierId"::text = ANY($${params.length}::text[]) AND (d8."orderId" = ${orderIdExpr} OR d8."groupOrderIds" @> jsonb_build_array(${orderIdExpr})))`;
+          sql += ` AND EXISTS (SELECT 1 FROM deliveries d8 WHERE d8.status <> 'cancelled' AND d8."courierId"::text = ANY($${params.length}::text[]) AND (d8."orderId"::text = ${orderIdExpr} OR d8."groupOrderIds" @> jsonb_build_array(${orderIdExpr})))`;
         }
       }
       if (f.timeFrom) {
@@ -5847,10 +5886,10 @@ export class AdminService {
       this.ds.query<{ cat: string | null; rtype: string | null; n: number }[]>(
         `SELECT COALESCE(r."categoryId", v."categoryId", pv."categoryId") AS cat, r."type" AS rtype, COUNT(*)::int AS n
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
+         LEFT JOIN products p ON p.id::text = b."productId"::text
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            AND ($7::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $7::text)
@@ -5861,7 +5900,7 @@ export class AdminService {
       this.ds.query<{ orders_total: number; orders_cancelled: number }[]>(
         `SELECT COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders_total,
                 COUNT(*) FILTER (WHERE o.status = 'cancelled')::int AS orders_cancelled
-         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
            AND ($7::text IS NULL OR o."vendorId" = $7::text)
            ${rangeTail(orderDay, 'o."vendorId"')}${nHeadOrd}`,
@@ -5948,10 +5987,10 @@ export class AdminService {
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
                 COALESCE(SUM(${ORDER_COMMISSION_SQL}) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds
-         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
-         LEFT JOIN categories oc ON oc.id::text = v."categoryId"
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
+         LEFT JOIN categories oc ON oc.id::text = v."categoryId"::text
          ${orderTermsJoinSql}
-         ${refundJoinSql('"orderId" = o.id::text')}
+         ${refundJoinSql('"orderId"::text = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdVend}
          GROUP BY o."vendorId", cat`,
@@ -5987,12 +6026,12 @@ export class AdminService {
                 COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
+         LEFT JOIN products p ON p.id::text = b."productId"::text
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          ${bookingTermsJoinSql}
-         ${refundJoinSql('"bookingId" = b.id::text')}
+         ${refundJoinSql('"bookingId"::text = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, r."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookVend}
@@ -6008,8 +6047,8 @@ export class AdminService {
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled' AND v."categoryId" = $7::text)::int AS rx
-         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
-         ${refundJoinSql('"orderId" = o.id::text')}
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
+         ${refundJoinSql('"orderId"::text = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdDay}
          GROUP BY d ORDER BY d`,
@@ -6025,11 +6064,11 @@ export class AdminService {
                 COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
-         ${refundJoinSql('"bookingId" = b.id::text')}
+         LEFT JOIN products p ON p.id::text = b."productId"::text
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
+         ${refundJoinSql('"bookingId"::text = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookDay}
@@ -6041,7 +6080,7 @@ export class AdminService {
                 SUM(GREATEST(0, COALESCE(ls.s, 0)))::float AS remaining
          FROM refund_requests rr
          LEFT JOIN (SELECT "refundRequestId", SUM(amount) AS s FROM wallet_ledger WHERE "refundRequestId" IS NOT NULL GROUP BY "refundRequestId") ls
-           ON ls."refundRequestId" = rr.id::text
+           ON ls."refundRequestId"::text = rr.id::text
          WHERE rr.status IN ('approved', 'cash_pending_admin', 'disputed')${nRefOwed}
          GROUP BY rr."vendorId", d`,
         pRefOwed,
@@ -6078,19 +6117,19 @@ export class AdminService {
         // vendorAccount sales/returns). Booking count n counts the
         // booking once, on its first part.
         `SELECT d, kind, SUM(n)::int AS n, SUM(revenue)::float AS revenue FROM (
-           SELECT ((COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
-           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           SELECT ((COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
            WHERE (o."paymentStatus" = 'paid' OR (o."paymentStatus" = 'pending_cod' AND o.status = 'delivered'))
              AND COALESCE(o."paymentModeSnapshot", '') NOT IN ('split_cash', 'split_online')
              AND o.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
-             AND ($1::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
-             AND ($2::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND ($1::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrd}
            GROUP BY d
            UNION ALL
-           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(GREATEST(0, (o."amountDueNow" - COALESCE(o."walletCreditApplied", 0)) - LEAST(o."amountDueNow" - COALESCE(o."walletCreditApplied", 0), COALESCE((SELECT SUM(rr.amount) FROM refund_requests rr WHERE rr."orderId" = o.id::text AND rr.status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed')), 0)))), 0)::float AS revenue
-           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(GREATEST(0, (o."amountDueNow" - COALESCE(o."walletCreditApplied", 0)) - LEAST(o."amountDueNow" - COALESCE(o."walletCreditApplied", 0), COALESCE((SELECT SUM(rr.amount) FROM refund_requests rr WHERE rr."orderId"::text = o.id::text AND rr.status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed')), 0)))), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
            WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
              AND o."paymentStatus" IN ('paid', 'partially_paid')
              AND COALESCE(o."amountDueNow", 0) > 0
@@ -6101,25 +6140,25 @@ export class AdminService {
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrdDep}
            GROUP BY d
            UNION ALL
-           SELECT ((COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, 0::int AS n, COALESCE(SUM(GREATEST(COALESCE(o."balanceDue", 0), COALESCE((SELECT MAX(rr."originalTotal") FROM refund_requests rr WHERE rr."orderId" = o.id::text AND rr."createdAt" >= COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt")), 0) - o."amountDueNow", 0)), 0)::float AS revenue
-           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+           SELECT ((COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, 0::int AS n, COALESCE(SUM(GREATEST(COALESCE(o."balanceDue", 0), COALESCE((SELECT MAX(rr."originalTotal") FROM refund_requests rr WHERE rr."orderId"::text = o.id::text AND rr."createdAt" >= COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt")), 0) - o."amountDueNow", 0)), 0)::float AS revenue
+           FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"::text
            WHERE o."paymentModeSnapshot" IN ('split_cash', 'split_online')
              AND o."paymentStatus" IN ('paid', 'partially_paid')
              AND ((o."paymentModeSnapshot" = 'split_cash' AND o.status = 'delivered') OR o."balancePaidAt" IS NOT NULL)
              AND o.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
-             AND ($1::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
-             AND ($2::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND ($1::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."balancePaidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId"::text = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrdBal}
            GROUP BY d
            UNION ALL
            SELECT ((COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, COUNT(*)::int AS n,
                   COALESCE(SUM(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidOnlineAmount" WHEN COALESCE(b."paidAmount", 0) > 0 THEN b."paidAmount" ELSE b."totalPrice" END), 0)::float AS revenue
            FROM bookings b
-           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-           LEFT JOIN products p ON p.id::text = b."productId"
-           LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
+           LEFT JOIN products p ON p.id::text = b."productId"::text
+           LEFT JOIN vendors pv ON pv.id = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
              AND ($1::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
@@ -6130,10 +6169,10 @@ export class AdminService {
            SELECT ((COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, 0::int AS n,
                   COALESCE(SUM(b."paidAmount" - b."paidOnlineAmount"), 0)::float AS revenue
            FROM bookings b
-           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-           LEFT JOIN products p ON p.id::text = b."productId"
-           LEFT JOIN vendors pv ON pv.id::text = p."vendorId"
+           LEFT JOIN products p ON p.id::text = b."productId"::text
+           LEFT JOIN vendors pv ON pv.id = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND COALESCE(b."paidOnlineAmount", 0) > 0 AND COALESCE(b."paidAmount", 0) > COALESCE(b."paidOnlineAmount", 0)
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
@@ -6212,11 +6251,7 @@ export class AdminService {
         revenueModel: true,
       },
     });
-    const users = await this.users.find({
-      select: { id: true, fullName: true, gender: true },
-    });
     const venById = new Map(vendors.map((v) => [v.id, v]));
-    const userById = new Map(users.map((u) => [u.id, u]));
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
     const catSlug = new Map(cats.map((c) => [c.id, c.slug]));
     const globalPct = await this.globalCommissionPercent();
@@ -6227,14 +6262,88 @@ export class AdminService {
     // Phase8-A: vendorName/activity/customer/courier/company/time.
     // DB loads OUTSIDE the parse-error catch (audit finding 3): a DB
     // failure must surface as 500, not a misleading 400 "invalid time".
+    // adv7 P2-6: couriers/companies/users were loaded WHOLE on
+    // every report + export. Now: couriers/companies only when a
+    // courier/company filter is active; users only vendor owners
+    // (row titles + vendorName search) plus the exact customer /
+    // courier-name / customer-name candidates the filters need.
+    const courierFilterActive = !!(
+      opts.courierId?.trim() ||
+      opts.courierName?.trim() ||
+      opts.companyId?.trim() ||
+      opts.companyName?.trim() ||
+      opts.company?.trim()
+    );
+    const companyFilterActive = !!(
+      opts.companyId?.trim() ||
+      opts.companyName?.trim() ||
+      opts.company?.trim()
+    );
     const [couriers, companies] = await Promise.all([
-      this.ds.getRepository(Courier).find({
-        select: { id: true, userId: true, company: true, companyId: true },
-      }),
-      this.ds.getRepository(DeliveryCompany).find({
-        select: { id: true, name: true },
-      }),
+      courierFilterActive
+        ? this.ds.getRepository(Courier).find({
+            select: { id: true, userId: true, company: true, companyId: true },
+          })
+        : Promise.resolve([] as Courier[]),
+      companyFilterActive
+        ? this.ds.getRepository(DeliveryCompany).find({
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as DeliveryCompany[]),
     ]);
+    const wantedUserIds = new Set<string>(
+      vendors.map((v) => v.ownerId).filter(Boolean),
+    );
+    if (opts.customerId?.trim()) wantedUserIds.add(opts.customerId.trim());
+    if (opts.courierName?.trim())
+      for (const c of couriers) if (c.userId) wantedUserIds.add(c.userId);
+    let users = wantedUserIds.size
+      ? await this.users.find({
+          where: [...wantedUserIds].map((id) => ({ id })),
+          select: { id: true, fullName: true, gender: true },
+        })
+      : [];
+    if (opts.customerName?.trim()) {
+      // Folded-name candidates in SQL (same folding as normName),
+      // exact match re-verified by resolveReportFilters.
+      // adv8 P2-4: SQL now also collapses whitespace runs like
+      // normName (a stored double-space name was unfindable), and
+      // candidates are scanned in ordered batches keeping only
+      // exact JS matches — the old unordered take(5000) silently
+      // dropped the intended customer behind a common name.
+      const needle = normName(opts.customerName);
+      if (needle && typeof this.users.createQueryBuilder === 'function') {
+        const seen = new Set(users.map((u) => u.id));
+        const BATCH = 5000;
+        for (let offset = 0; ; offset += BATCH) {
+          const cands = await this.users
+            .createQueryBuilder('u')
+            .select(['u.id', 'u.fullName', 'u.gender'])
+            .where(
+              `translate(lower(regexp_replace(regexp_replace(COALESCE(u."fullName", ''), '[ً-ٰٟـ]', '', 'g'), '\\s+', ' ', 'g')), 'إأآةىؤئ', 'اااهيوي') LIKE :needle`,
+              { needle: `%${needle.replace(/[%_\\]/g, '\\$&')}%` },
+            )
+            .orderBy('u.id', 'ASC')
+            .take(BATCH)
+            .skip(offset)
+            .getMany();
+          for (const c of cands) {
+            if (!seen.has(c.id) && nameMatches(c.fullName, opts.customerName)) {
+              seen.add(c.id);
+              users.push(c);
+            }
+          }
+          if (cands.length < BATCH) break;
+        }
+      } else if (needle) {
+        const all = await this.users.find({
+          select: { id: true, fullName: true, gender: true },
+        });
+        const seen = new Set(users.map((u) => u.id));
+        users = [...users, ...all.filter((u) => !seen.has(u.id))];
+      }
+    }
+    const userById = new Map(users.map((u) => [u.id, u]));
     let narrow: ResolvedReportFilters;
     try {
       narrow = resolveReportFilters(opts, {
@@ -6996,18 +7105,25 @@ export class AdminService {
     // counters now scope to his active team activities, exactly
     // like a scopeVendorId employee; unscoped platform staff (no
     // team rows) keep the platform counters their grant implies.
-    let scope: string[] | null = eff.scopeVendorId
-      ? [eff.scopeVendorId]
-      : null;
+    let scope: string[] | null = eff.scopeVendorId ? [eff.scopeVendorId] : null;
     if (!scope && u.role !== 'admin') {
+      // adv8 P2-3: confinement fails CLOSED — a team-query error
+      // used to read as "no team rows" = platform-wide counters.
       const team = await this.ds
         .getRepository(VendorTeamMember)
-        .find({ where: { userId: caller.id } })
-        .catch(() => []);
+        .find({ where: { userId: caller.id } });
       const active = team
         .filter((m) => teamMembershipActive(m))
         .map((m) => m.vendorId);
-      if (active.length) scope = [...new Set(active)];
+      if (team.length) scope = [...new Set(active)];
+    }
+    if (scope && !scope.length) {
+      return {
+        users: null,
+        orders: vis.orders ? 0 : null,
+        ordersCancelled: vis.orders ? 0 : null,
+        bookings: vis.bookings ? 0 : null,
+      };
     }
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
       vis.users && !scope ? this.users.count() : Promise.resolve(null),
@@ -7030,7 +7146,7 @@ export class AdminService {
             this.ds
               .query<{ n: number }[]>(
                 `SELECT COUNT(*)::int AS n FROM bookings b
-                 LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+                 LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
                  WHERE b.status <> 'cancelled'
                    AND COALESCE(b."vendorId", r."vendorId") = ANY($1::text[])`,
                 [scope],
@@ -7049,7 +7165,31 @@ export class AdminService {
   async duesSummaryViaPeople(caller?: AuthedUser) {
     if (!caller) return this.people.duesSummary();
     const eff = await effectivePermissions(this.ds, caller);
-    return this.people.duesSummary(eff.scopeVendorId ?? null);
+    if (eff.scopeVendorId)
+      return this.people.duesSummary(eff.scopeVendorId);
+    // adv7 P2-7 — documented decision (same rule dashboardCounters
+    // already applies): a non-admin whose confinement is vendor-
+    // team membership reads dues for HIS activities only; an
+    // unscoped platform delegate (no team rows) keeps the
+    // platform summary his admin.reports grant implies, and the
+    // platform admin always reads all.
+    const me = await this.users.findOne({ where: { id: caller.id } });
+    // adv8 P2-3: unknown caller / team-query failure must never
+    // fall through to the platform-wide dues summary.
+    if (!me)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (me.role !== 'admin') {
+      const team = await this.ds
+        .getRepository(VendorTeamMember)
+        .find({ where: { userId: caller.id } });
+      const active = [
+        ...new Set(
+          team.filter((m) => teamMembershipActive(m)).map((m) => m.vendorId),
+        ),
+      ];
+      if (team.length) return this.people.duesSummary(active);
+    }
+    return this.people.duesSummary(null);
   }
 
   /** Fix round 15 (R-16) — resolve a `category` filter value to a

@@ -185,6 +185,10 @@ describe('CUS-014 forgot/reset password', () => {
       users: {
         findOne: () => Promise<AuthUser | null>;
         save: (u: AuthUser) => Promise<AuthUser>;
+        update: (
+          w: { id: string },
+          patch: Partial<AuthUser>,
+        ) => Promise<{ affected: number }>;
       };
       otps: {
         findOne: () => Promise<AuthOtp | null>;
@@ -204,6 +208,10 @@ describe('CUS-014 forgot/reset password', () => {
     svc.users = {
       findOne: () => Promise.resolve(user),
       save: (u: AuthUser) => Promise.resolve(u),
+      update: (_w: { id: string }, patch: Partial<AuthUser>) => {
+        if (user) Object.assign(user, patch);
+        return Promise.resolve({ affected: user ? 1 : 0 });
+      },
     };
     svc.otps = {
       findOne: () => Promise.resolve(otp),

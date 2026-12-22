@@ -150,7 +150,12 @@ type Svc = {
   createCancelRefund: (input: RefundInput) => Promise<Row>;
   requestRefund: (
     user: { id: string; role: string },
-    dto: { bookingId?: string; orderId?: string; defective?: boolean },
+    dto: {
+      bookingId?: string;
+      orderId?: string;
+      defective?: boolean;
+      reason?: string;
+    },
   ) => Promise<Row>;
   cancelBooking: (
     id: string,
@@ -237,19 +242,16 @@ describe('1) الباقي المستحق بعد استرداد جزئي/رفض �
     ).toBe(0);
   });
   it('إعادة تسعير روشتة بعد اختيار الدفع تحدّث العربون والباقي', () => {
-    // Split vendor, fixed deposit 50: 100 -> 200 keeps deposit 50,
-    // balance grows 50 -> 150 (receipt expected stays the deposit).
+    // Orders-extra P1-4: Rx is pharmacy-only, prepaid in full — a
+    // split_cash snapshot reprices to the FULL new price, never a
+    // deposit+balance plan.
     expect(
       repriceRxPaymentPlan(
         { paymentMethod: 'instapay', paymentModeSnapshot: 'split_cash' },
         { depositAmount: 50 },
         200,
       ),
-    ).toEqual({
-      amountDueNow: 50,
-      balanceDue: 150,
-      balanceMethod: 'cash_on_delivery',
-    });
+    ).toEqual({ amountDueNow: 200, balanceDue: 0, balanceMethod: null });
     // Online-full / legacy prepaid: due-now follows the new price
     // (was: stuck at the old 100, settling 200 in full for 100).
     expect(
@@ -370,6 +372,11 @@ describe('2) قفل المحفظة ضد double-spend', () => {
     const saved: Row[] = [];
     const tx: Em = {
       query: (sql: string, params: unknown[] = []) => {
+        // Wallet-extra P2-6: per-request remaining via GROUP BY.
+        if (sql.includes('GROUP BY')) {
+          seq.push('read-ledger');
+          return Promise.resolve([{ refundRequestId: 'r1', bal: '100.00' }]);
+        }
         // Phase4 D-3: balance comes from SQL SUM inside the same tx.
         if (sql.includes('SUM(amount)')) {
           seq.push('sum-balance');
@@ -697,7 +704,7 @@ describe('4) استرداد حجز partially_paid مرتبط بالإلغاء', 
     };
     const out = await svc.requestRefund(
       { id: UUID, role: 'customer' },
-      { bookingId: UUID },
+      { bookingId: UUID, reason: 'ظروف طارئة' },
     );
     expect(cancelledWith!.id).toBe(UUID);
     expect(out.amount).toBe(50);
@@ -725,7 +732,7 @@ describe('4) استرداد حجز partially_paid مرتبط بالإلغاء', 
     };
     const out = await svc.requestRefund(
       { id: UUID, role: 'customer' },
-      { bookingId: UUID },
+      { bookingId: UUID, reason: 'ظروف طارئة' },
     );
     expect(created!.comp.amount).toBe(0);
     expect(out.status).toBe('rejected');
@@ -817,7 +824,7 @@ describe('6) طلب استرداد مكرر بعد حسم المال = 409 لا 
       ],
     );
     await expect(
-      svc.requestRefund(user, { orderId: UUID }),
+      svc.requestRefund(user, { orderId: UUID, reason: 'الطلب اتلغى' }),
     ).rejects.toMatchObject({ status: 409 });
   });
 
@@ -841,7 +848,11 @@ describe('6) طلب استرداد مكرر بعد حسم المال = 409 لا 
       ],
     );
     await expect(
-      svc.requestRefund(user, { orderId: UUID, defective: true }),
+      svc.requestRefund(user, {
+        orderId: UUID,
+        defective: true,
+        reason: 'منتج معيب',
+      }),
     ).rejects.toMatchObject({ status: 409 });
   });
 
@@ -873,6 +884,7 @@ describe('6) طلب استرداد مكرر بعد حسم المال = 409 لا 
     const out = await svc.requestRefund(user, {
       orderId: UUID,
       defective: true,
+      reason: 'منتج معيب',
     });
     expect(out.id).toBe('new');
   });

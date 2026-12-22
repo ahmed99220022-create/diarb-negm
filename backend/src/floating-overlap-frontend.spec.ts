@@ -27,23 +27,25 @@ describe('floating search/assistant overlap', () => {
     expect(base).toContain('bottom:var(--dn-fab-bottom)');
     expect(base).toContain('min-height:48px');
     expect(html).toContain(
-      '@media (max-width:900px){\n        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}',
+      '@media (max-width:900px){\n    .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}',
     );
     expect(html).toContain("fab.setAttribute('aria-label'");
     expect(html).not.toContain(
       'position:fixed;bottom:0;left:0;right:0;z-index:99998',
     );
   });
-  it('all toasts are inline in page flow, never a fixed overlay over content', () => {
+  it('toast zone is a fixed overlay (screens-ux2), lifted above modals', () => {
     // toast zone sits in flow between header and main, before #app
     const zone = html.indexOf('id="toastZone"');
     const main = html.indexOf('<main class="wrap" id="app"');
     expect(zone).toBeGreaterThan(-1);
     expect(zone).toBeLessThan(main);
-    expect(html).toMatch(/\.toast-zone\{position:static;/);
-    expect(html).not.toMatch(
-      /\.toast-zone\{[^}]*(position:fixed|position:absolute)/,
-    );
+    // stage7 union: screens-ux2 fixed overlay default z-420 (pre-existing on stage6; toast-blocks-clicks OPEN P2)
+    expect(html).toMatch(/\.toast-zone\{position:fixed;z-index:420;/);
+    // modal-context lift raises it further (sheet page-open /
+    // dnAsk dn-ask-open, A11Y2-1) above overlay 500
+    expect(html).toContain('body.page-open .toast-zone{position:fixed;z-index:520;');
+    expect(html).toContain('body.dn-ask-open .toast-zone{position:fixed;z-index:520;');
     expect(html).toContain('.toast-zone:empty{display:none}');
     // stale/offline/queue/api banners also inline, appended to the banner zone
     expect(html).not.toContain('position:fixed;bottom:var(--dn-fab-clearance)');
@@ -68,7 +70,7 @@ describe('floating search/assistant overlap', () => {
       html.split('.asst-fab .asst-fab-label{display:none}').length - 1,
     ).toBe(1);
     expect(html).toContain(
-      '@media (max-width:900px){\n        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}\n        .asst-fab .asst-fab-label{display:none}',
+      '@media (max-width:900px){\n    .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}\n    .asst-fab .asst-fab-label{display:none}',
     );
   });
   it('GPS toast is dismissible, deduped and height-capped above the dock', () => {

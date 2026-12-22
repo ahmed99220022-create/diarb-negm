@@ -576,6 +576,8 @@ describe('5) sweepStaleOrders CAS stamp', () => {
     };
     let qbCalls = 0;
     svc.orders = {
+      // Orders-extra P2-11: Rx pricing-history lookup.
+      manager: { query: () => Promise.resolve([]) },
       createQueryBuilder: () => (++qbCalls === 1 ? candidatesQb : stampQb),
       save: jest.fn((x: Row) => Promise.resolve(x)),
     };

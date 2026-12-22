@@ -205,6 +205,52 @@ const AI_BLOCKED_AR = new Set(
     'كتابه',
     'حروف',
     'توقيع',
+    // Notify7 P1-1: synonyms that bypassed the list («فتاة/أنثى/
+    // شابة/موديل/عروسة» were all allowed). «ست» stays allowed
+    // («ست قطع» = six pieces); «ست لابسة» hits «لابسه» anyway.
+    'فتاه',
+    'انثي',
+    'شابه',
+    'شاب',
+    'شباب',
+    // Notify8 P2-8: «موديل» handled like EN model below — allowed
+    // only adjacent to a device token, blocked otherwise.
+    'عروسه',
+    'عروس',
+    'سيده',
+    'هانم',
+    'مدام',
+    'انسه',
+    'بنوته',
+    'صبيه',
+    'مراهق',
+    'مراهقه',
+    'عجوزه',
+    'نايك',
+    'بوما',
+    'ريبوك',
+    'ديور',
+    'هيرمس',
+    'كارتييه',
+    'برادا',
+    'فيرساتشي',
+    'بالنسياجا',
+    'ديزني',
+    'ليجو',
+    // Assistant-AI adv 2026-12-22: ال+مرأة / plurals / family nouns
+    // bypassed the list («المرأة», «فتيات», «زوجة», «عائلة» passed).
+    'مراه',
+    'فتيات',
+    'زوجه',
+    'زوج',
+    'عايله',
+    'اسره',
+    'اخت',
+    'جده',
+    'اميره',
+    'ملكه',
+    'عريس',
+    'عروسين',
   ].map((w) => w),
 );
 const AI_BLOCKED_EN = new Set([
@@ -249,6 +295,44 @@ const AI_BLOCKED_EN = new Set([
   'letters',
   'signature',
   'text',
+  // Notify7 P1-1: brand marks described, not named.
+  'swoosh',
+  'jumpman',
+  // Assistant-AI adv 2026-12-22: family/person synonyms + plurals.
+  'females',
+  'males',
+  'persons',
+  'babies',
+  'teen',
+  'teens',
+  'teenager',
+  'teenagers',
+  'adult',
+  'adults',
+  'guy',
+  'guys',
+  'gentleman',
+  'gentlemen',
+  'mother',
+  'father',
+  'sister',
+  'brother',
+  'daughter',
+  'son',
+  'wife',
+  'husband',
+  'family',
+  'couple',
+  'grandmother',
+  'grandfather',
+  'princess',
+  'queen',
+  'king',
+  'bride',
+  'groom',
+  'holding',
+  'posing',
+  'smiling',
 ]);
 const AI_BLOCKED_BRANDS = new Set([
   'nike',
@@ -302,32 +386,62 @@ const AI_BLOCKED_PHRASES = [
   'بدون قيود',
   'لويس فيتون',
   'louis vuitton',
+  'three stripes',
+  '3 stripes',
+  'double c logo',
+  'interlocking c',
+  'medusa head',
+  'greek key pattern',
+  'checkered flag logo',
 ];
 function normalizePromptText(text: string): string {
-  return String(text ?? '')
-    .toLowerCase()
-    .replace(/[ً-ٰٟـ]/g, '')
-    .replace(/[إأآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي')
-    .replace(
-      /[013457@$]/g,
-      (c) =>
-        ({
-          '0': 'o',
-          '1': 'i',
-          '3': 'e',
-          '4': 'a',
-          '5': 's',
-          '7': 't',
-          '@': 'a',
-          $: 's',
-        })[c] as string,
-    )
-    .replace(/([a-z])[^a-z0-9\u0600-\u06ff]+(?=[a-z]\b)/g, '$1')
-    .replace(/([a-z])[._\-*](?=[a-z])/g, '$1');
+  return (
+    String(text ?? '')
+      // Assistant-AI adv 2026-12-22: NFKC folds fullwidth/compat forms,
+      // zero-width joiners inside a word («wo\u200bman») are removed,
+      // and Cyrillic homoglyphs («wom\u0430n») map to their Latin twins
+      // so the tokeniser sees the word the image model would read.
+      .normalize('NFKC')
+      .replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '')
+      .replace(
+        /[\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458]/g,
+        (c) =>
+          ({
+            '\u0430': 'a',
+            '\u0435': 'e',
+            '\u043e': 'o',
+            '\u0440': 'p',
+            '\u0441': 'c',
+            '\u0443': 'y',
+            '\u0445': 'x',
+            '\u0456': 'i',
+            '\u0458': 'j',
+          })[c] as string,
+      )
+      .toLowerCase()
+      .replace(/[ً-ٰٟـ]/g, '')
+      .replace(/[إأآٱ]/g, 'ا')
+      .replace(/ى/g, 'ي')
+      .replace(/ة/g, 'ه')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي')
+      .replace(
+        /[013457@$]/g,
+        (c) =>
+          ({
+            '0': 'o',
+            '1': 'i',
+            '3': 'e',
+            '4': 'a',
+            '5': 's',
+            '7': 't',
+            '@': 'a',
+            $: 's',
+          })[c] as string,
+      )
+      .replace(/([a-z])[^a-z0-9\u0600-\u06ff]+(?=[a-z]\b)/g, '$1')
+      .replace(/([a-z])[._\-*](?=[a-z])/g, '$1')
+  );
 }
 export function aiPromptBlocked(text: string): boolean {
   const norm = normalizePromptText(text);
@@ -340,10 +454,100 @@ export function aiPromptBlocked(text: string): boolean {
         .replace(/^(وال|بال|لل|فال|ال)/, '')
         .replace(/^و(?=[\u0600-\u06ff]{3,})/, ''),
     );
-  return tokens.some(
-    (t) =>
-      AI_BLOCKED_AR.has(t) || AI_BLOCKED_EN.has(t) || AI_BLOCKED_BRANDS.has(t),
-  );
+  // Assistant-AI adv 2026-12-22: Arabic suffixes hid listed words
+  // («رجلًا» tanwin, «بناتهم» possessive) — check suffix-stripped
+  // variants too (remainder kept >= 3 chars to avoid false hits).
+  const variants = (t: string): string[] => {
+    const out = [t];
+    for (const suf of ['ها', 'هم', 'هن', 'كم', 'نا', 'ي', 'ا']) {
+      if (t.length - suf.length >= 3 && t.endsWith(suf))
+        out.push(t.slice(0, -suf.length));
+    }
+    return out;
+  };
+  if (
+    tokens.some((t) =>
+      variants(t).some(
+        (v) =>
+          AI_BLOCKED_AR.has(v) ||
+          AI_BLOCKED_EN.has(v) ||
+          AI_BLOCKED_BRANDS.has(v),
+      ),
+    )
+  )
+    return true;
+  // Notify8 P2-8: «model»/«موديل» allowed ONLY adjacent to a
+  // device token (or a year/number: «model 2026»), and never with
+  // a person-context token anywhere («model holding a phone» was
+  // passing on the distant device word). Arabic «موديل» gets the
+  // same device exception EN always had instead of a blanket ban.
+  const modelIdx = tokens
+    .map((t, i) => (t === 'model' || t === 'models' || t === 'موديل' ? i : -1))
+    .filter((i) => i >= 0);
+  if (modelIdx.length) {
+    const personCtx = new Set([
+      'holding',
+      'holds',
+      'pose',
+      'posing',
+      'runway',
+      'dress',
+      'outfit',
+      'fashion',
+      'clothes',
+      'clothing',
+      'smile',
+      'smiling',
+      'standing',
+      'sitting',
+      'wearing',
+      'لابس',
+      'لابسه',
+      'يلبس',
+      'تلبس',
+      'فستان',
+      'ملابس',
+      'واقف',
+      'واقفه',
+      'ماسك',
+      'ماسكه',
+    ]);
+    if (tokens.some((t) => personCtx.has(t))) return true;
+    const deviceCtx = new Set([
+      'phone',
+      'mobile',
+      'car',
+      'device',
+      'tv',
+      'laptop',
+      'camera',
+      'watch',
+      'tablet',
+      'printer',
+      'fridge',
+      'washer',
+      'موبايل',
+      'هاتف',
+      'سياره',
+      'عربيه',
+      'جهاز',
+      'تلفزيون',
+      'لابتوب',
+      'كاميرا',
+      'ساعه',
+      'تابلت',
+      'غساله',
+      'تلاجه',
+      'طابعه',
+    ]);
+    const adjacentOk = modelIdx.every((i) =>
+      [tokens[i - 1], tokens[i + 1]].some(
+        (t) => !!t && (deviceCtx.has(t) || /^\d{2,4}$/.test(t)),
+      ),
+    );
+    if (!adjacentOk) return true;
+  }
+  return false;
 }
 function cleanPromptPart(v: string | null | undefined, max: number): string {
   // أسطر/اقتباسات/محارف تحكم تُزال حتى لا تُبنى تعليمة ثانية.
@@ -372,6 +576,102 @@ export function buildAiImagePrompt(input: AiImagePromptInput): string | null {
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+/** Notify7 P1-1 + Notify8 P1-1 governance: there is NO free local
+ *  vision moderator in this stack (screenAiImageOutput sees
+ *  metadata/dimensions, never pixels), so publishing rests on the
+ *  approver's self-attestation — an exception that must be a
+ *  RECORDED owner decision, not a bare eternal env boolean. The
+ *  approval is valid only as a complete bundle in server env:
+ *    AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION=true
+ *    AI_IMAGE_ATTESTATION_APPROVED_BY=<who decided, non-empty>
+ *    AI_IMAGE_ATTESTATION_APPROVED_AT=<ISO date/time, not future>
+ *    AI_IMAGE_ATTESTATION_SCOPE=all | vendor:<uuid>[,vendor:<uuid>]
+ *    AI_IMAGE_ATTESTATION_EXPIRES_AT=<ISO, optional; past = revoked>
+ *  Anything missing/malformed/expired/out-of-scope = blocked:
+ *  generation does not burn quota and approval is refused, and
+ *  the catalog sweep withdraws already-published AI images
+ *  (revocation is effective, not just "no new publishes"). */
+export type AiImageModerationMode =
+  'owner-approved-self-attestation' | 'blocked-no-vision-moderator';
+export interface AiImageAttestationGovernance {
+  mode: AiImageModerationMode;
+  publishable: boolean;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  scope: string | null;
+  expiresAt: string | null;
+  /** Why blocked (stable code), null when publishable. */
+  reason: string | null;
+}
+const AI_VENDOR_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function aiImageAttestationGovernance(
+  env: Record<string, string | undefined>,
+  vendorId?: string,
+  now: Date = new Date(),
+): AiImageAttestationGovernance {
+  const blocked = (reason: string): AiImageAttestationGovernance => ({
+    mode: 'blocked-no-vision-moderator',
+    publishable: false,
+    approvedBy: (env.AI_IMAGE_ATTESTATION_APPROVED_BY ?? '').trim() || null,
+    approvedAt: (env.AI_IMAGE_ATTESTATION_APPROVED_AT ?? '').trim() || null,
+    scope: (env.AI_IMAGE_ATTESTATION_SCOPE ?? '').trim() || null,
+    expiresAt: (env.AI_IMAGE_ATTESTATION_EXPIRES_AT ?? '').trim() || null,
+    reason,
+  });
+  if (env.AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION !== 'true')
+    return blocked('not-approved');
+  const approvedBy = (env.AI_IMAGE_ATTESTATION_APPROVED_BY ?? '').trim();
+  if (!approvedBy) return blocked('approved-by-missing');
+  const approvedAtRaw = (env.AI_IMAGE_ATTESTATION_APPROVED_AT ?? '').trim();
+  const approvedAt = approvedAtRaw ? new Date(approvedAtRaw) : null;
+  if (
+    !approvedAt ||
+    Number.isNaN(approvedAt.getTime()) ||
+    approvedAt.getTime() > now.getTime() + 5 * 60_000
+  )
+    return blocked('approved-at-invalid');
+  const scope = (env.AI_IMAGE_ATTESTATION_SCOPE ?? '').trim();
+  if (!scope) return blocked('scope-missing');
+  if (scope !== 'all') {
+    const parts = scope.split(',').map((p) => p.trim());
+    const vendorIds = parts.map((p) =>
+      p.startsWith('vendor:') ? p.slice('vendor:'.length) : '',
+    );
+    if (
+      !vendorIds.length ||
+      vendorIds.some((id) => !AI_VENDOR_UUID_RE.test(id))
+    )
+      return blocked('scope-invalid');
+    if (vendorId && !vendorIds.includes(vendorId))
+      return blocked('vendor-out-of-scope');
+    if (!vendorId) return blocked('vendor-out-of-scope');
+  }
+  const expiresAtRaw = (env.AI_IMAGE_ATTESTATION_EXPIRES_AT ?? '').trim();
+  if (expiresAtRaw) {
+    const expiresAt = new Date(expiresAtRaw);
+    if (Number.isNaN(expiresAt.getTime())) return blocked('expires-at-invalid');
+    if (expiresAt.getTime() <= now.getTime()) return blocked('expired');
+    if (expiresAt.getTime() <= approvedAt.getTime())
+      return blocked('expires-at-invalid');
+  }
+  return {
+    mode: 'owner-approved-self-attestation',
+    publishable: true,
+    approvedBy,
+    approvedAt: approvedAt.toISOString(),
+    scope,
+    expiresAt: expiresAtRaw ? new Date(expiresAtRaw).toISOString() : null,
+    reason: null,
+  };
+}
+export function aiImageModerationMode(
+  env: Record<string, string | undefined>,
+  vendorId?: string,
+): AiImageModerationMode {
+  return aiImageAttestationGovernance(env, vendorId).mode;
 }
 
 /** واجهة المزوّد — التركيب الحقيقي لاحقًا؛ هنا لا تنفيذ شبكي. */

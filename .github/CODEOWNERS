@@ -18,3 +18,6 @@
 /frontend/ @ahmed99220022-create
 /backend/.npmrc @ahmed99220022-create
 /.nvmrc @ahmed99220022-create
+# Adv8 P2-10: application + migration code was uncovered.
+/backend/src/ @ahmed99220022-create
+/backend/migrations/ @ahmed99220022-create

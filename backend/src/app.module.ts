@@ -50,6 +50,11 @@ import { OwnerOptionsModule } from './owner-options.module';
 import { ActionRegistryModule } from './action-registry/action-registry.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import {
+  getBootLeaderState,
+  sanitizeBoundedInt,
+  schedulerLivenessSnapshot,
+} from './reliability';
+import {
   collectGauges,
   metricsAccessAllowed,
   observabilitySnapshot,
@@ -72,7 +77,7 @@ for (const w of dbPool.warnings)
   const b = dbPool.budget;
   console.log(
     `[db-pool] budget: replicas(${b.replicas}${b.replicasAssumed ? ' assumed — set DB_REPLICAS if >1' : ''}) ` +
-      `x max(${dbPool.max}) + boot reserve(${b.bootReserve}), scheduler-lock bound(${b.schedulerLockReserve} inside pool unless dedicated lock URL) ` +
+      `x max(${dbPool.max}) + boot reserve(${b.bootReserve}) + raw-client reserve(${b.rawClientReserve}), scheduler-lock bound(${b.schedulerLockReserve}/replica inside pool unless dedicated lock URL) ` +
       `= ${b.total}` +
       (b.ceiling > 0
         ? ` / ceiling(${b.ceiling}, ${b.ceilingSource}), headroom ${b.headroom}`
@@ -127,15 +132,52 @@ export class HealthController {
     // value reports 'invalid' (prod boot gate refuses it anyway);
     // explicit false = API-only replica, status stays ok.
     const sched = parseOpsBool(process.env.SCHEDULER_ENABLED);
+    const envScheduler =
+      sched.state === 'invalid'
+        ? 'invalid'
+        : sched.state === 'value' && !sched.value
+          ? 'disabled'
+          : 'enabled';
+    // Reliability8 P2-1: report scheduler LIVENESS, not env
+    // intent — failed start and zombie timers (no successful
+    // task within the stale bound) are degraded, and the age of
+    // the last successful task is probe-visible. Explicit
+    // disabled (API-only replica) stays ok; the uptime keyword
+    // check is what alerts when NO replica reports enabled.
+    const live = schedulerLivenessSnapshot();
+    const staleAfterSec = sanitizeBoundedInt(
+      process.env.SCHEDULER_STALE_SECONDS,
+      7200,
+      86_400,
+    );
+    let scheduler: string = envScheduler;
+    if (envScheduler === 'enabled') {
+      if (live.state === 'failed') scheduler = 'failed';
+      else if (live.state === 'running') {
+        const age = live.lastTaskSuccessAgeSeconds;
+        const skipAge = live.lastTaskSkipAgeSeconds;
+        // Stale = timers dead or every task failing: no success
+        // AND no lock-held skip (a non-leader replica skips while
+        // the leader runs — that is alive, not stale).
+        scheduler =
+          live.stateAgeSeconds > staleAfterSec &&
+          (age === null || age > staleAfterSec) &&
+          (skipAge === null || skipAge > staleAfterSec)
+            ? 'stale'
+            : 'enabled';
+      } else scheduler = 'starting';
+    }
     return {
-      status: 'ok',
+      status:
+        scheduler === 'invalid' ||
+        scheduler === 'failed' ||
+        scheduler === 'stale'
+          ? 'degraded'
+          : 'ok',
       commit: healthBuildInfo().commit,
-      scheduler:
-        sched.state === 'invalid'
-          ? 'invalid'
-          : sched.state === 'value' && !sched.value
-            ? 'disabled'
-            : 'enabled',
+      scheduler,
+      schedulerLastSuccessAgeSeconds: live.lastTaskSuccessAgeSeconds,
+      boot: getBootLeaderState(),
     };
   }
   /** Audit-arch: readiness probe. /health is liveness only — it
@@ -151,42 +193,69 @@ export class HealthController {
   private readyInFlight: Promise<boolean> | null = null;
   private readyVerdict: { ok: boolean; at: number } | null = null;
 
+  /** DB ping with a DB-side statement timeout (P2-1): the old
+   *  Promise.race answered 503 at 2s but the query kept its pool
+   *  connection until the 30s statement_timeout, and a fresh ping
+   *  stacked every 5s verdict expiry (~6 of 10 connections held by
+   *  health checks during a DB outage). SET LOCAL inside a
+   *  transaction bounds the ping itself at 2s server-side. */
+  private async pingDb(): Promise<boolean> {
+    const ds = this.ds as DataSource & {
+      createQueryRunner?: DataSource['createQueryRunner'];
+    };
+    if (typeof ds.createQueryRunner !== 'function') {
+      try {
+        await ds.query('SELECT 1');
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const runner = ds.createQueryRunner();
+    try {
+      await runner.connect();
+      await runner.query('BEGIN');
+      await runner.query("SET LOCAL statement_timeout = '2000ms'");
+      await runner.query('SELECT 1');
+      await runner.query('COMMIT');
+      return true;
+    } catch {
+      await runner.query('ROLLBACK').catch(() => undefined);
+      return false;
+    } finally {
+      await runner.release().catch(() => undefined);
+    }
+  }
+
   @Get('health/ready')
   async ready() {
     if (!this.ds)
       throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
     const now = Date.now();
-    if (this.readyVerdict && now - this.readyVerdict.at < 5000) {
+    // Negative verdicts cache longer (15s) so an outage does not
+    // re-ping at full cadence; positive stays 5s.
+    const ttl = this.readyVerdict?.ok ? 5000 : 15_000;
+    if (this.readyVerdict && now - this.readyVerdict.at < ttl) {
       if (!this.readyVerdict.ok)
         throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
     } else {
       if (!this.readyInFlight) {
-        const ds = this.ds;
-        this.readyInFlight = (async () => {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            await Promise.race([
-              ds.query('SELECT 1'),
-              new Promise((_, reject) => {
-                timer = setTimeout(
-                  () => reject(new Error('db ping timeout')),
-                  2000,
-                );
-              }),
-            ]);
-            return true;
-          } catch {
-            return false;
-          } finally {
-            if (timer) clearTimeout(timer);
-          }
-        })().then((ok) => {
+        this.readyInFlight = this.pingDb().then((ok) => {
           this.readyVerdict = { ok, at: Date.now() };
           this.readyInFlight = null;
           return ok;
         });
       }
-      const ok = await this.readyInFlight;
+      // Backstop race for the CALLER only: readyInFlight is NOT
+      // cleared on race timeout, so later probes share the same
+      // ping instead of stacking new ones on the pool.
+      const ok = await Promise.race([
+        this.readyInFlight,
+        new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 2500);
+          timer.unref?.();
+        }),
+      ]);
       if (!ok)
         throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
     }
@@ -195,6 +264,7 @@ export class HealthController {
       db: 'ok',
       commit: healthBuildInfo().commit,
       scheduler: this.health().scheduler,
+      boot: getBootLeaderState(),
     };
   }
   /** Phase6 Team D: Prometheus exposition, OFF by default.

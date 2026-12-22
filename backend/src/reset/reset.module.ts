@@ -72,17 +72,44 @@ import {
   Banner,
   Settlement,
   DeliveryFee,
-  CommissionStatement, SettlementLine, EmployeeCommissionPayment,
-  EmployeeCommissionRate, DeliveryCompany, DeliveryCompanyRateHistory,
-  DeliveryCompanyPayment, PlatformCost, Budget, RecurringExpenseRule,
-  RecurringExpenseGeneration, BudgetAlert, RecurringReminderAlert,
-  ReceivableAlert, PointsLedgerEntry, CardGatewayCheckoutSession,
-  CardGatewayWebhookEvent, CardGatewayRefund, CardGatewayDispute,
-  RecurringOrder, RecurringOrderDraft, BookingWaitlist, OrderMessage,
-  Favorite, StockWatcher, VendorTeamInvitation, PhoneClaim, Coupon,
-  ContentTranslation, AiProductImageVariant, AuthSession,
-  AuthRefreshToken, LogoutNonce, AuthLockoutCounter, PartialOffer,
-  ExpenseCategory, VendorTermsHistory, PlatformBackup,
+  CommissionStatement,
+  SettlementLine,
+  EmployeeCommissionPayment,
+  EmployeeCommissionRate,
+  DeliveryCompany,
+  DeliveryCompanyRateHistory,
+  DeliveryCompanyPayment,
+  PlatformCost,
+  Budget,
+  RecurringExpenseRule,
+  RecurringExpenseGeneration,
+  BudgetAlert,
+  RecurringReminderAlert,
+  ReceivableAlert,
+  PointsLedgerEntry,
+  CardGatewayCheckoutSession,
+  CardGatewayWebhookEvent,
+  CardGatewayRefund,
+  CardGatewayDispute,
+  RecurringOrder,
+  RecurringOrderDraft,
+  BookingWaitlist,
+  OrderMessage,
+  Favorite,
+  StockWatcher,
+  VendorTeamInvitation,
+  PhoneClaim,
+  Coupon,
+  ContentTranslation,
+  AiProductImageVariant,
+  AuthSession,
+  AuthRefreshToken,
+  LogoutNonce,
+  AuthLockoutCounter,
+  PartialOffer,
+  ExpenseCategory,
+  VendorTermsHistory,
+  PlatformBackup,
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
@@ -125,7 +152,9 @@ import { HttpException, HttpStatus } from '@nestjs/common';
 import { testAffordancesAllowed, isProductionLike } from '../prod-env';
 import { isPlatformOwnerIdentity } from '../platform-owner';
 import {
-  beginRestoreWriteGate, endRestoreWriteGate, restoreWriteGateActive,
+  beginRestoreWriteGate,
+  endRestoreWriteGate,
+  restoreWriteGateActive,
 } from '../backup/restore-write-gate';
 
 /** R64 (D25) — وضعا إعادة التعيين: `demo` يمسح حسب D16 ثم يبذر
@@ -234,6 +263,8 @@ const UUID_RE =
  *  موبايل مصري صالحة؛ رقم واحد لكل الأنشطة — أرقام الدفع لا يشترط
  *  تفردها). */
 const DEMO_VODAFONE_NUMBER = '01500000100';
+// gap-security: table identifiers are quoted, never raw-interpolated.
+const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 export interface ResetPlan {
   deletedUserIds: string[];
@@ -553,7 +584,11 @@ export class ResetService {
         couriers: ids(plan.deletedCourierIds),
         resources: ids(plan.deletedResourceIds),
         walletLedger: ids(plan.deletedWalletIds),
-        extra: Object.fromEntries(plan.extraDeleted.map((e) => [e.family, ids(e.ids)])),
+        // Older plan shapes may lack extraDeleted (execute path
+        // already guards with ?? []); preview must not crash on it.
+        extra: Object.fromEntries(
+          (plan.extraDeleted ?? []).map((e) => [e.family, ids(e.ids)]),
+        ),
       },
       sparedUserIds: plan.sparedUsers.map((u) => u.id).sort(),
       sparedVendorIds: plan.sparedVendors.map((v) => v.id).sort(),
@@ -1226,7 +1261,6 @@ export class ResetService {
             })
             .map((n) => n.id);
 
-
     // Coverage-seed R3: complete wipe plan. Every money/personal
     // family that used to survive factory (orphaned, pointing at
     // deleted users/vendors/orders) is now planned, previewed
@@ -1237,10 +1271,15 @@ export class ResetService {
     // booking/employee/product/resource or an orphaned parent.
     const extraDeleted: { family: string; ids: string[] }[] = [];
     {
-      const U = deletedUserIdSet, V = deletedVendorIdSet,
-        O = deletedOrderIdSet, B = deletedBookingIdSet;
-      const anyRef = (row: Record<string, unknown>, fields: string[], set: Set<string>) =>
-        fields.some((f) => typeof row[f] === 'string' && set.has(row[f] as string));
+      const U = deletedUserIdSet,
+        V = deletedVendorIdSet,
+        O = deletedOrderIdSet,
+        B = deletedBookingIdSet;
+      const anyRef = (
+        row: Record<string, unknown>,
+        fields: string[],
+        set: Set<string>,
+      ) => fields.some((f) => typeof row[f] === 'string' && set.has(row[f]));
       const planExtra = async (
         family: string,
         cls: new (...a: never[]) => ObjectLiteral,
@@ -1248,56 +1287,251 @@ export class ResetService {
         idField = 'id',
         factoryPred?: (row: Record<string, unknown>) => boolean,
       ) => {
-        const rows = (await R(cls).find()) as unknown as Record<string, unknown>[];
+        const rows = (await R(cls).find()) as unknown as Record<
+          string,
+          unknown
+        >[];
         const chosen = rows.filter((r) =>
-          mode === 'factory' ? (factoryPred ? factoryPred(r) : true) : demoPred(r));
+          mode === 'factory'
+            ? factoryPred
+              ? factoryPred(r)
+              : true
+            : demoPred(r),
+        );
         const ids = chosen.map((r) => String(r[idField]));
         extraDeleted.push({ family, ids });
         return new Set(ids);
       };
-      const userRef = (fields: string[]) => (r: Record<string, unknown>) => anyRef(r, fields, U);
-      const vendorRef = (fields: string[]) => (r: Record<string, unknown>) => anyRef(r, fields, V);
-      const either = (...ps: ((r: Record<string, unknown>) => boolean)[]) =>
-        (r: Record<string, unknown>) => ps.some((p) => p(r));
-      await planExtra('commissionStatements', CommissionStatement, vendorRef(['vendorId','extendedById']));
+      const userRef = (fields: string[]) => (r: Record<string, unknown>) =>
+        anyRef(r, fields, U);
+      const vendorRef = (fields: string[]) => (r: Record<string, unknown>) =>
+        anyRef(r, fields, V);
+      const either =
+        (...ps: ((r: Record<string, unknown>) => boolean)[]) =>
+        (r: Record<string, unknown>) =>
+          ps.some((p) => p(r));
+      await planExtra(
+        'commissionStatements',
+        CommissionStatement,
+        vendorRef(['vendorId', 'extendedById']),
+      );
       const deletedSettlementSet = new Set(deletedSettlementIds);
-      await planExtra('settlementLines', SettlementLine, (r) => anyRef(r, ['settlementId'], deletedSettlementSet) || anyRef(r, ['sourceId'], O) || anyRef(r, ['sourceId'], B));
-      await planExtra('employeeCommissionPayments', EmployeeCommissionPayment, either(userRef(['paidById']), (r) => anyRef(r, ['employeeId'], deletedEmployeeIdSet)));
-      await planExtra('employeeCommissionRates', EmployeeCommissionRate, either(userRef(['createdById']), (r) => anyRef(r, ['employeeId'], deletedEmployeeIdSet)));
-      const deletedCompanyIds = await planExtra('deliveryCompanies', DeliveryCompany, either(vendorRef(['vendorId']), userRef(['ownerUserId'])));
-      await planExtra('deliveryCompanyRateHistory', DeliveryCompanyRateHistory, (r) => anyRef(r, ['companyId'], deletedCompanyIds));
-      await planExtra('deliveryCompanyPayments', DeliveryCompanyPayment, (r) => anyRef(r, ['companyId'], deletedCompanyIds));
+      await planExtra(
+        'settlementLines',
+        SettlementLine,
+        (r) =>
+          anyRef(r, ['settlementId'], deletedSettlementSet) ||
+          anyRef(r, ['sourceId'], O) ||
+          anyRef(r, ['sourceId'], B),
+      );
+      await planExtra(
+        'employeeCommissionPayments',
+        EmployeeCommissionPayment,
+        either(userRef(['paidById']), (r) =>
+          anyRef(r, ['employeeId'], deletedEmployeeIdSet),
+        ),
+      );
+      await planExtra(
+        'employeeCommissionRates',
+        EmployeeCommissionRate,
+        either(userRef(['createdById']), (r) =>
+          anyRef(r, ['employeeId'], deletedEmployeeIdSet),
+        ),
+      );
+      const deletedCompanyIds = await planExtra(
+        'deliveryCompanies',
+        DeliveryCompany,
+        either(vendorRef(['vendorId']), userRef(['ownerUserId'])),
+      );
+      await planExtra(
+        'deliveryCompanyRateHistory',
+        DeliveryCompanyRateHistory,
+        (r) => anyRef(r, ['companyId'], deletedCompanyIds),
+      );
+      await planExtra('deliveryCompanyPayments', DeliveryCompanyPayment, (r) =>
+        anyRef(r, ['companyId'], deletedCompanyIds),
+      );
       await planExtra('platformCosts', PlatformCost, userRef(['createdById']));
       await planExtra('budgets', Budget, userRef(['setById']));
-      const deletedRuleIds = await planExtra('recurringExpenseRules', RecurringExpenseRule, userRef(['createdById']));
-      await planExtra('recurringExpenseGenerations', RecurringExpenseGeneration, either(userRef(['generatedById']), (r) => anyRef(r, ['ruleId'], deletedRuleIds)));
+      const deletedRuleIds = await planExtra(
+        'recurringExpenseRules',
+        RecurringExpenseRule,
+        userRef(['createdById']),
+      );
+      await planExtra(
+        'recurringExpenseGenerations',
+        RecurringExpenseGeneration,
+        either(userRef(['generatedById']), (r) =>
+          anyRef(r, ['ruleId'], deletedRuleIds),
+        ),
+      );
       await planExtra('budgetAlerts', BudgetAlert, () => false);
-      await planExtra('recurringReminderAlerts', RecurringReminderAlert, (r) => anyRef(r, ['ruleId'], deletedRuleIds));
+      await planExtra('recurringReminderAlerts', RecurringReminderAlert, (r) =>
+        anyRef(r, ['ruleId'], deletedRuleIds),
+      );
       await planExtra('receivableAlerts', ReceivableAlert, () => false);
-      await planExtra('pointsLedger', PointsLedgerEntry, either(userRef(['userId']), (r) => anyRef(r, ['sourceId'], O) || anyRef(r, ['sourceId'], B)));
-      const deletedCheckoutIds = await planExtra('cardGatewayCheckoutSessions', CardGatewayCheckoutSession, either(userRef(['userId']), (r) => anyRef(r, ['referenceId'], O) || anyRef(r, ['referenceId'], B)));
-      await planExtra('cardGatewayWebhookEvents', CardGatewayWebhookEvent, (r) => anyRef(r, ['checkoutSessionId'], deletedCheckoutIds));
-      await planExtra('cardGatewayRefunds', CardGatewayRefund, either(userRef(['requestedBy']), (r) => anyRef(r, ['checkoutSessionId'], deletedCheckoutIds)));
-      await planExtra('cardGatewayDisputes', CardGatewayDispute, (r) => anyRef(r, ['checkoutSessionId'], deletedCheckoutIds));
-      const deletedRecurringIds = await planExtra('recurringOrders', RecurringOrder, either(userRef(['userId']), vendorRef(['vendorId'])));
-      await planExtra('recurringOrderDrafts', RecurringOrderDraft, either(userRef(['userId']), vendorRef(['vendorId']), (r) => anyRef(r, ['recurringOrderId'], deletedRecurringIds) || anyRef(r, ['confirmedOrderId'], O)));
-      await planExtra('bookingWaitlist', BookingWaitlist, either(userRef(['userId']), vendorRef(['vendorId']), (r) => anyRef(r, ['resourceId'], deletedResourceIdSet) || anyRef(r, ['productId'], new Set(deletedProductIds))));
-      await planExtra('orderMessages', OrderMessage, either(userRef(['senderId']), (r) => anyRef(r, ['orderId'], O)));
-      await planExtra('favorites', Favorite, either(userRef(['userId']), (r) => anyRef(r, ['targetId'], V) || anyRef(r, ['targetId'], new Set(deletedProductIds))));
-      await planExtra('stockWatchers', StockWatcher, either(userRef(['userId']), (r) => anyRef(r, ['productId'], new Set(deletedProductIds))));
-      await planExtra('vendorTeamInvitations', VendorTeamInvitation, either(vendorRef(['vendorId']), userRef(['inviteeUserId','invitedBy'])));
-      await planExtra('phoneClaims', PhoneClaim, userRef(['claimantId','holderId']));
+      await planExtra(
+        'pointsLedger',
+        PointsLedgerEntry,
+        either(
+          userRef(['userId']),
+          (r) => anyRef(r, ['sourceId'], O) || anyRef(r, ['sourceId'], B),
+        ),
+      );
+      const deletedCheckoutIds = await planExtra(
+        'cardGatewayCheckoutSessions',
+        CardGatewayCheckoutSession,
+        either(
+          userRef(['userId']),
+          (r) => anyRef(r, ['referenceId'], O) || anyRef(r, ['referenceId'], B),
+        ),
+      );
+      await planExtra(
+        'cardGatewayWebhookEvents',
+        CardGatewayWebhookEvent,
+        (r) => anyRef(r, ['checkoutSessionId'], deletedCheckoutIds),
+      );
+      await planExtra(
+        'cardGatewayRefunds',
+        CardGatewayRefund,
+        either(userRef(['requestedBy']), (r) =>
+          anyRef(r, ['checkoutSessionId'], deletedCheckoutIds),
+        ),
+      );
+      await planExtra('cardGatewayDisputes', CardGatewayDispute, (r) =>
+        anyRef(r, ['checkoutSessionId'], deletedCheckoutIds),
+      );
+      const deletedRecurringIds = await planExtra(
+        'recurringOrders',
+        RecurringOrder,
+        either(userRef(['userId']), vendorRef(['vendorId'])),
+      );
+      await planExtra(
+        'recurringOrderDrafts',
+        RecurringOrderDraft,
+        either(
+          userRef(['userId']),
+          vendorRef(['vendorId']),
+          (r) =>
+            anyRef(r, ['recurringOrderId'], deletedRecurringIds) ||
+            anyRef(r, ['confirmedOrderId'], O),
+        ),
+      );
+      await planExtra(
+        'bookingWaitlist',
+        BookingWaitlist,
+        either(
+          userRef(['userId']),
+          vendorRef(['vendorId']),
+          (r) =>
+            anyRef(r, ['resourceId'], deletedResourceIdSet) ||
+            anyRef(r, ['productId'], new Set(deletedProductIds)),
+        ),
+      );
+      await planExtra(
+        'orderMessages',
+        OrderMessage,
+        either(userRef(['senderId']), (r) => anyRef(r, ['orderId'], O)),
+      );
+      await planExtra(
+        'favorites',
+        Favorite,
+        either(
+          userRef(['userId']),
+          (r) =>
+            anyRef(r, ['targetId'], V) ||
+            anyRef(r, ['targetId'], new Set(deletedProductIds)),
+        ),
+      );
+      await planExtra(
+        'stockWatchers',
+        StockWatcher,
+        either(userRef(['userId']), (r) =>
+          anyRef(r, ['productId'], new Set(deletedProductIds)),
+        ),
+      );
+      await planExtra(
+        'vendorTeamInvitations',
+        VendorTeamInvitation,
+        either(
+          vendorRef(['vendorId']),
+          userRef(['inviteeUserId', 'invitedBy']),
+        ),
+      );
+      await planExtra(
+        'phoneClaims',
+        PhoneClaim,
+        userRef(['claimantId', 'holderId']),
+      );
       await planExtra('coupons', Coupon, vendorRef(['vendorId']));
-      const allDeletedIds = new Set([...U, ...V, ...O, ...B, ...deletedProductIds, ...deletedResourceIds]);
-      await planExtra('contentTranslations', ContentTranslation, either(userRef(['reviewedBy']), (r) => anyRef(r, ['entityId'], allDeletedIds)));
-      await planExtra('aiProductImageVariants', AiProductImageVariant, either(vendorRef(['vendorId']), userRef(['requestedBy','decidedBy']), (r) => anyRef(r, ['productId'], new Set(deletedProductIds))));
-      const deletedSessionIds = await planExtra('authSessions', AuthSession, userRef(['userId']));
-      await planExtra('authRefreshTokens', AuthRefreshToken, either(userRef(['userId']), (r) => anyRef(r, ['sessionId'], deletedSessionIds)));
-      await planExtra('logoutNonces', LogoutNonce, either(userRef(['userId']), (r) => anyRef(r, ['sessionId'], deletedSessionIds)));
-      await planExtra('authLockoutCounters', AuthLockoutCounter, () => false, 'keyHash');
-      await planExtra('partialOffers', PartialOffer, either(userRef(['userId']), vendorRef(['vendorId']), (r) => anyRef(r, ['orderId'], O)));
-      await planExtra('expenseCategories', ExpenseCategory, userRef(['createdById']), 'id', (r) => r.isDefault !== true);
-      await planExtra('vendorTermsHistory', VendorTermsHistory, vendorRef(['vendorId']));
+      const allDeletedIds = new Set([
+        ...U,
+        ...V,
+        ...O,
+        ...B,
+        ...deletedProductIds,
+        ...deletedResourceIds,
+      ]);
+      await planExtra(
+        'contentTranslations',
+        ContentTranslation,
+        either(userRef(['reviewedBy']), (r) =>
+          anyRef(r, ['entityId'], allDeletedIds),
+        ),
+      );
+      await planExtra(
+        'aiProductImageVariants',
+        AiProductImageVariant,
+        either(
+          vendorRef(['vendorId']),
+          userRef(['requestedBy', 'decidedBy']),
+          (r) => anyRef(r, ['productId'], new Set(deletedProductIds)),
+        ),
+      );
+      const deletedSessionIds = await planExtra(
+        'authSessions',
+        AuthSession,
+        userRef(['userId']),
+      );
+      await planExtra(
+        'authRefreshTokens',
+        AuthRefreshToken,
+        either(userRef(['userId']), (r) =>
+          anyRef(r, ['sessionId'], deletedSessionIds),
+        ),
+      );
+      await planExtra(
+        'logoutNonces',
+        LogoutNonce,
+        either(userRef(['userId']), (r) =>
+          anyRef(r, ['sessionId'], deletedSessionIds),
+        ),
+      );
+      await planExtra(
+        'authLockoutCounters',
+        AuthLockoutCounter,
+        () => false,
+        'keyHash',
+      );
+      await planExtra(
+        'partialOffers',
+        PartialOffer,
+        either(userRef(['userId']), vendorRef(['vendorId']), (r) =>
+          anyRef(r, ['orderId'], O),
+        ),
+      );
+      await planExtra(
+        'expenseCategories',
+        ExpenseCategory,
+        userRef(['createdById']),
+        'id',
+        (r) => r.isDefault !== true,
+      );
+      await planExtra(
+        'vendorTermsHistory',
+        VendorTermsHistory,
+        vendorRef(['vendorId']),
+      );
     }
 
     // D18 — مستثنًى مفقود: يُبلَّغ ولا يُفترض. في demo: عناصر D16
@@ -1495,22 +1729,41 @@ export class ResetService {
    *  ready backup finished within RESET_BACKUP_MAX_AGE_HOURS
    *  (default 24) must exist; otherwise the wipe refuses 409 and
    *  nothing is deleted. Preview reports the same state honestly. */
-  async backupGateState(): Promise<{ required: boolean; ok: boolean; latestReadyAt: string | null; maxAgeHours: number }> {
-    const required = isProductionLike() || process.env.RESET_REQUIRE_FRESH_BACKUP === 'true';
-    const maxAgeHours = Math.min(168, Math.max(1, Number(process.env.RESET_BACKUP_MAX_AGE_HOURS ?? 24) || 24));
+  async backupGateState(): Promise<{
+    required: boolean;
+    ok: boolean;
+    latestReadyAt: string | null;
+    maxAgeHours: number;
+  }> {
+    const required =
+      isProductionLike() || process.env.RESET_REQUIRE_FRESH_BACKUP === 'true';
+    const maxAgeHours = Math.min(
+      168,
+      Math.max(1, Number(process.env.RESET_BACKUP_MAX_AGE_HOURS ?? 24) || 24),
+    );
     let latest: Date | null = null;
     try {
       const rows = await this.ds.getRepository(PlatformBackup).find({
         where: [{ status: 'ready' }, { status: 'local-only' }],
-        order: { createdAt: 'DESC' }, take: 5,
+        order: { createdAt: 'DESC' },
+        take: 5,
       });
       for (const r of rows) {
         const t = r.finishedAt ?? r.createdAt;
         if (t && (!latest || new Date(t) > latest)) latest = new Date(t);
       }
-    } catch { latest = null; }
-    const ok = !required || (!!latest && Date.now() - latest.getTime() <= maxAgeHours * 3600_000);
-    return { required, ok, latestReadyAt: latest ? latest.toISOString() : null, maxAgeHours };
+    } catch {
+      latest = null;
+    }
+    const ok =
+      !required ||
+      (!!latest && Date.now() - latest.getTime() <= maxAgeHours * 3600_000);
+    return {
+      required,
+      ok,
+      latestReadyAt: latest ? latest.toISOString() : null,
+      maxAgeHours,
+    };
   }
 
   async preview(
@@ -1520,7 +1773,11 @@ export class ResetService {
   ) {
     // Preparation is an explicit admin.reset grant (or the owner);
     // wildcard / another admin never prepares (2026-12-21).
-    const actorKind = await assertExplicitPrepare(this.ds, admin, 'admin.reset');
+    const actorKind = await assertExplicitPrepare(
+      this.ds,
+      admin,
+      'admin.reset',
+    );
     if (mode !== 'demo' && mode !== 'factory')
       throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const boundKeepIds = normalizeKeepIds(keepIds);
@@ -1545,14 +1802,20 @@ export class ResetService {
       // Coverage-seed R7: a delegated preparer sees counts only —
       // names / order & booking numbers / candidate labels are
       // owner-only detail.
-      spared: actorKind === 'owner' ? {
-        users: plan.sparedUsers.map((u) => u.fullName),
-        vendors: plan.sparedVendors.map((v) => v.nameAr),
-        orders: plan.sparedOrders,
-        bookings: plan.sparedBookings,
-      } : { users: [], vendors: [], orders: [], bookings: [] },
+      spared:
+        actorKind === 'owner'
+          ? {
+              users: plan.sparedUsers.map((u) => u.fullName),
+              vendors: plan.sparedVendors.map((v) => v.nameAr),
+              orders: plan.sparedOrders,
+              bookings: plan.sparedBookings,
+            }
+          : { users: [], vendors: [], orders: [], bookings: [] },
       sparedMissing: actorKind === 'owner' ? plan.sparedMissing : [],
-      spareCandidates: actorKind === 'owner' ? plan.spareCandidates : plan.spareCandidates.map((c) => ({ ...c, label: c.kind })),
+      spareCandidates:
+        actorKind === 'owner'
+          ? plan.spareCandidates
+          : plan.spareCandidates.map((c) => ({ ...c, label: c.kind })),
       backupGate: await this.backupGateState(),
       standingAccounts: {
         rule: plan.standingAccountsRule,
@@ -1739,7 +2002,11 @@ export class ResetService {
       // Coverage-seed R6: audit lookup failure fails CLOSED — a
       // recycled requestId must never re-execute a wipe because the
       // replay record could not be read.
-      throw new ConflictException({ code: 'RESET_REPLAY_UNVERIFIABLE', message: 'تعذّر التحقق إن إعادة الضبط دي اتنفذت قبل كده — مش هنعيد التنفيذ، جرّب بمعرّف طلب جديد بعد التأكد' });
+      throw new ConflictException({
+        code: 'RESET_REPLAY_UNVERIFIABLE',
+        message:
+          'تعذّر التحقق إن إعادة الضبط دي اتنفذت قبل كده — مش هنعيد التنفيذ، جرّب بمعرّف طلب جديد بعد التأكد',
+      });
     }
     if (priorRow) {
       const storedKeepIds =
@@ -1759,7 +2026,11 @@ export class ResetService {
       }
       // Coverage-seed R6: a completion row exists for this requestId
       // but its result body is unreadable — refuse, never re-wipe.
-      throw new ConflictException({ code: 'RESET_REPLAY_UNVERIFIABLE', message: 'إعادة الضبط دي اتنفذت قبل كده ونتيجتها مش مقروءة — مش هنعيد التنفيذ بنفس المعرّف' });
+      throw new ConflictException({
+        code: 'RESET_REPLAY_UNVERIFIABLE',
+        message:
+          'إعادة الضبط دي اتنفذت قبل كده ونتيجتها مش مقروءة — مش هنعيد التنفيذ بنفس المعرّف',
+      });
     }
     // تشغيل واحد: إعادة ثانية أو حذف مستخدم جارٍ يرفض 409.
     if (resetFlight.running) {
@@ -1821,152 +2092,174 @@ export class ResetService {
       // Coverage-seed R2: fresh-backup gate BEFORE any deletion.
       const backupGate = await this.backupGateState();
       if (!backupGate.ok) {
-        throw new ConflictException({ code: 'RESET_BACKUP_REQUIRED', message: `لازم نسخة احتياطية ناجحة حديثة (خلال ${backupGate.maxAgeHours} ساعة) قبل المسح — آخر نسخة جاهزة: ${backupGate.latestReadyAt ?? 'لا يوجد'}`, backupGate });
+        throw new ConflictException({
+          code: 'RESET_BACKUP_REQUIRED',
+          message: `لازم نسخة احتياطية ناجحة حديثة (خلال ${backupGate.maxAgeHours} ساعة) قبل المسح — آخر نسخة جاهزة: ${backupGate.latestReadyAt ?? 'لا يوجد'}`,
+          backupGate,
+        });
       }
       // Coverage-seed R4: freeze HTTP writes + scheduler for the
       // whole wipe/seed window (same gate as restore; reads stay).
-      if (restoreWriteGateActive()) throw new ConflictException({ code: 'WRITE_GATE_ACTIVE', message: 'في استعادة/مسح شغال دلوقتي — استنى لما يخلص' });
+      if (restoreWriteGateActive())
+        throw new ConflictException({
+          code: 'WRITE_GATE_ACTIVE',
+          message: 'في استعادة/مسح شغال دلوقتي — استنى لما يخلص',
+        });
       beginRestoreWriteGate();
       try {
-      // WGF2 (GAP-2) — سجل البدء قبل أي حذف: التزام مستقل ينجو
-      // حتى من قتل العملية منتصف المسح؛ القارئ اللاحق يربطه بسجل
-      // الإتمام (أو غيابه) عبر requestId نفسه، فيُثبت أن مسحًا بدأ
-      // وما إن اكتمل أم لا.
-      await this.audit(admin, 'admin.reset_started', 'platform', null, null, {
-        requestId,
-        mode,
-        deleted: plan.deleted,
-        sparedMissing: plan.sparedMissing,
-        keepIds: boundKeepIds,
-      });
-      // D19 + WGF2 (GAP-3) — مسارات الدلو تُجمع قبل الحذف (الصفوف
-      // لا تزال موجودة)، لكن حذف الكائنات نفسه يأتي بعد تثبيت
-      // معاملة قاعدة البيانات: فشل أو قتل قبل التثبيت لا يمس الدلو
-      // أبدًا، فلا صفوف مشيرة إلى كائنات محذوفة.
-      const storagePaths = await this.collectStoragePaths(plan);
-      await testPause('BEFORE_TX');
-      // D28 — المسح في معاملة واحدة: أي فشل يرجع كل شيء.
-      try {
-        await this.runDeleteTransaction(plan);
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : 'database reset failed';
-        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, {
+        // WGF2 (GAP-2) — سجل البدء قبل أي حذف: التزام مستقل ينجو
+        // حتى من قتل العملية منتصف المسح؛ القارئ اللاحق يربطه بسجل
+        // الإتمام (أو غيابه) عبر requestId نفسه، فيُثبت أن مسحًا بدأ
+        // وما إن اكتمل أم لا.
+        await this.audit(admin, 'admin.reset_started', 'platform', null, null, {
           requestId,
           mode,
-          reason,
-          storageDeleted: 0,
+          deleted: plan.deleted,
+          sparedMissing: plan.sparedMissing,
+          keepIds: boundKeepIds,
         });
-        const body = {
-          reset: false,
-          mode,
-          error: reason,
-          dbRolledBack: true,
-          storage: { deleted: 0, failed: [], affectedPhotoPaths: storagePaths },
-        };
-        // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
-        // المفتاح تعيد التنفيذ بدل إعادة 500 المخزنة.
-        throw new HttpException(body, HttpStatus.INTERNAL_SERVER_ERROR);
-      }
-      // WGF2 (GAP-2) — نقطة تفتيش التثبيت: الحذف تم فعلًا؛ سجل
-      // مستقل قبل البذرة والتخزين، فالقتل بعده يترك أثرًا يثبت
-      // المسح حتى لو لم يصل سجل الإتمام أبدًا.
-      await this.audit(admin, 'admin.reset_deleted', 'platform', null, null, {
-        requestId,
-        mode,
-        deleted: plan.deleted,
-      });
-      await testPause('BEFORE_STORAGE');
-      // WGF2 (GAP-3) — حذف التخزين بعد التثبيت: فشله لا يلغي مسحًا
-      // مثبتًا؛ الصفوف ذهبت فلا مرجع معلّق — والكائنات الباقية
-      // يتيمة غير مرئية للمستخدم، ومساراتها الفاشلة تُسجَّل في صف
-      // تدقيق الإتمام (سجل معلقات دائم) ليُسوَّى لاحقًا.
-      let storageReport: {
-        deleted: number;
-        failed: { path: string; reason: string }[];
-      };
-      try {
-        storageReport = await this.uploads.removeObjects(storagePaths);
-      } catch (e) {
-        // R4-D502: raw cause to the server log only; the body
-        // carries the Arabic diagnostic below.
-        this.logger.error(
-          `Storage delete after reset threw: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
-        );
-        storageReport = {
-          deleted: 0,
-          failed: storagePaths.map((p) => ({
-            path: p,
-            reason: arabicDiagnosticError('حذف ملف من التخزين'),
-          })),
-        };
-      }
-      if (storageReport.failed.length > 0) {
-        this.logger.error(
-          `Storage delete after reset left ${storageReport.failed.length} object(s): ${redactLogString(storageReport.failed.map((f) => f.path).join(', '))}`,
-        );
-      }
-      // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،
-      // idempotent لكل قسم (WGF2): فشلها أو قتلها منتصفها يترك
-      // حالة غير مكتملة مسجَّلة، قابلة للاسترداد الآمن عبر
-      // POST /admin/seed-demo — لا يرجع المسح.
-      let seeded: Record<string, unknown> | null = null;
-      let seedError: string | null = null;
-      if (mode === 'demo') {
-        await testPause('BEFORE_SEED');
+        // D19 + WGF2 (GAP-3) — مسارات الدلو تُجمع قبل الحذف (الصفوف
+        // لا تزال موجودة)، لكن حذف الكائنات نفسه يأتي بعد تثبيت
+        // معاملة قاعدة البيانات: فشل أو قتل قبل التثبيت لا يمس الدلو
+        // أبدًا، فلا صفوف مشيرة إلى كائنات محذوفة.
+        const storagePaths = await this.collectStoragePaths(plan);
+        await testPause('BEFORE_TX');
+        // D28 — المسح في معاملة واحدة: أي فشل يرجع كل شيء.
         try {
-          seeded = await this.demoSeed(admin, true);
+          await this.runDeleteTransaction(plan);
         } catch (e) {
-          const seedErrorRaw =
-            e instanceof Error ? e.message : 'demo seed failed';
-          this.logger.error(
-            `Demo seed after reset failed: ${redactLogString(seedErrorRaw)}`,
+          const reason =
+            e instanceof Error ? e.message : 'database reset failed';
+          await this.audit(
+            admin,
+            'admin.reset_failed',
+            'platform',
+            null,
+            null,
+            {
+              requestId,
+              mode,
+              reason,
+              storageDeleted: 0,
+            },
           );
-          seedError = arabicDiagnosticError(
-            'بذر البيانات التجريبية بعد إعادة التعيين',
+          const body = {
+            reset: false,
+            mode,
+            error: reason,
+            dbRolledBack: true,
+            storage: {
+              deleted: 0,
+              failed: [],
+              affectedPhotoPaths: storagePaths,
+            },
+          };
+          // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
+          // المفتاح تعيد التنفيذ بدل إعادة 500 المخزنة.
+          throw new HttpException(body, HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+        // WGF2 (GAP-2) — نقطة تفتيش التثبيت: الحذف تم فعلًا؛ سجل
+        // مستقل قبل البذرة والتخزين، فالقتل بعده يترك أثرًا يثبت
+        // المسح حتى لو لم يصل سجل الإتمام أبدًا.
+        await this.audit(admin, 'admin.reset_deleted', 'platform', null, null, {
+          requestId,
+          mode,
+          deleted: plan.deleted,
+        });
+        await testPause('BEFORE_STORAGE');
+        // WGF2 (GAP-3) — حذف التخزين بعد التثبيت: فشله لا يلغي مسحًا
+        // مثبتًا؛ الصفوف ذهبت فلا مرجع معلّق — والكائنات الباقية
+        // يتيمة غير مرئية للمستخدم، ومساراتها الفاشلة تُسجَّل في صف
+        // تدقيق الإتمام (سجل معلقات دائم) ليُسوَّى لاحقًا.
+        let storageReport: {
+          deleted: number;
+          failed: { path: string; reason: string }[];
+        };
+        try {
+          storageReport = await this.uploads.removeObjects(storagePaths);
+        } catch (e) {
+          // R4-D502: raw cause to the server log only; the body
+          // carries the Arabic diagnostic below.
+          this.logger.error(
+            `Storage delete after reset threw: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+          );
+          storageReport = {
+            deleted: 0,
+            failed: storagePaths.map((p) => ({
+              path: p,
+              reason: arabicDiagnosticError('حذف ملف من التخزين'),
+            })),
+          };
+        }
+        if (storageReport.failed.length > 0) {
+          this.logger.error(
+            `Storage delete after reset left ${storageReport.failed.length} object(s): ${redactLogString(storageReport.failed.map((f) => f.path).join(', '))}`,
           );
         }
+        // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،
+        // idempotent لكل قسم (WGF2): فشلها أو قتلها منتصفها يترك
+        // حالة غير مكتملة مسجَّلة، قابلة للاسترداد الآمن عبر
+        // POST /admin/seed-demo — لا يرجع المسح.
+        let seeded: Record<string, unknown> | null = null;
+        let seedError: string | null = null;
+        if (mode === 'demo') {
+          await testPause('BEFORE_SEED');
+          try {
+            seeded = await this.demoSeed(admin, true);
+          } catch (e) {
+            const seedErrorRaw =
+              e instanceof Error ? e.message : 'demo seed failed';
+            this.logger.error(
+              `Demo seed after reset failed: ${redactLogString(seedErrorRaw)}`,
+            );
+            seedError = arabicDiagnosticError(
+              'بذر البيانات التجريبية بعد إعادة التعيين',
+            );
+          }
+        }
+        const body = {
+          reset: true,
+          mode,
+          deleted: plan.deleted,
+          spared: {
+            users: plan.sparedUsers.map((u) => u.fullName),
+            vendors: plan.sparedVendors.map((v) => v.nameAr),
+            orders: plan.sparedOrders,
+            bookings: plan.sparedBookings,
+          },
+          sparedMissing: plan.sparedMissing,
+          storage: storageReport,
+          seeded,
+          seedError,
+          seedFallback:
+            mode === 'demo'
+              ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية'
+              : null,
+        };
+        await testPause('BEFORE_AUDIT');
+        await this.audit(admin, 'admin.reset', 'platform', null, null, {
+          requestId,
+          mode,
+          deleted: plan.deleted,
+          sparedUsers: plan.sparedUsers.map((u) => u.fullName),
+          sparedVendors: plan.sparedVendors.map((v) => v.nameAr),
+          sparedOrders: plan.sparedOrders,
+          sparedBookings: plan.sparedBookings,
+          sparedMissing: plan.sparedMissing,
+          storageDeleted: storageReport.deleted,
+          storageFailed: storageReport.failed.length,
+          storageFailedPaths: storageReport.failed.map((f) => f.path),
+          seeded: seeded != null,
+          seedError,
+          keepIds: boundKeepIds,
+          // Phase6 Team C: exact result for cross-instance replay.
+          resultBody: body,
+        });
+        storeResetResult(requestId, HttpStatus.OK, body, binding);
+        return body;
+      } finally {
+        endRestoreWriteGate();
       }
-      const body = {
-        reset: true,
-        mode,
-        deleted: plan.deleted,
-        spared: {
-          users: plan.sparedUsers.map((u) => u.fullName),
-          vendors: plan.sparedVendors.map((v) => v.nameAr),
-          orders: plan.sparedOrders,
-          bookings: plan.sparedBookings,
-        },
-        sparedMissing: plan.sparedMissing,
-        storage: storageReport,
-        seeded,
-        seedError,
-        seedFallback:
-          mode === 'demo'
-            ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية'
-            : null,
-      };
-      await testPause('BEFORE_AUDIT');
-      await this.audit(admin, 'admin.reset', 'platform', null, null, {
-        requestId,
-        mode,
-        deleted: plan.deleted,
-        sparedUsers: plan.sparedUsers.map((u) => u.fullName),
-        sparedVendors: plan.sparedVendors.map((v) => v.nameAr),
-        sparedOrders: plan.sparedOrders,
-        sparedBookings: plan.sparedBookings,
-        sparedMissing: plan.sparedMissing,
-        storageDeleted: storageReport.deleted,
-        storageFailed: storageReport.failed.length,
-        storageFailedPaths: storageReport.failed.map((f) => f.path),
-        seeded: seeded != null,
-        seedError,
-        keepIds: boundKeepIds,
-        // Phase6 Team C: exact result for cross-instance replay.
-        resultBody: body,
-      });
-      storeResetResult(requestId, HttpStatus.OK, body, binding);
-      return body;
-      } finally { endRestoreWriteGate(); }
     } finally {
       resetFlight.running = false;
       await releasePlatformLock?.();
@@ -1993,24 +2286,43 @@ export class ResetService {
       // so delete in reverse family order and rely on plain-id
       // columns; lockout counters key on keyHash).
       const extraCls: Record<string, new (...a: never[]) => ObjectLiteral> = {
-        commissionStatements: CommissionStatement, settlementLines: SettlementLine,
-        employeeCommissionPayments: EmployeeCommissionPayment, employeeCommissionRates: EmployeeCommissionRate,
-        deliveryCompanies: DeliveryCompany, deliveryCompanyRateHistory: DeliveryCompanyRateHistory,
-        deliveryCompanyPayments: DeliveryCompanyPayment, platformCosts: PlatformCost,
-        budgets: Budget, recurringExpenseRules: RecurringExpenseRule,
-        recurringExpenseGenerations: RecurringExpenseGeneration, budgetAlerts: BudgetAlert,
-        recurringReminderAlerts: RecurringReminderAlert, receivableAlerts: ReceivableAlert,
-        pointsLedger: PointsLedgerEntry, cardGatewayCheckoutSessions: CardGatewayCheckoutSession,
-        cardGatewayWebhookEvents: CardGatewayWebhookEvent, cardGatewayRefunds: CardGatewayRefund,
-        cardGatewayDisputes: CardGatewayDispute, recurringOrders: RecurringOrder,
-        recurringOrderDrafts: RecurringOrderDraft, bookingWaitlist: BookingWaitlist,
-        orderMessages: OrderMessage, favorites: Favorite, stockWatchers: StockWatcher,
-        vendorTeamInvitations: VendorTeamInvitation, phoneClaims: PhoneClaim,
-        coupons: Coupon, contentTranslations: ContentTranslation,
-        aiProductImageVariants: AiProductImageVariant, authSessions: AuthSession,
-        authRefreshTokens: AuthRefreshToken, logoutNonces: LogoutNonce,
-        authLockoutCounters: AuthLockoutCounter, partialOffers: PartialOffer,
-        expenseCategories: ExpenseCategory, vendorTermsHistory: VendorTermsHistory,
+        commissionStatements: CommissionStatement,
+        settlementLines: SettlementLine,
+        employeeCommissionPayments: EmployeeCommissionPayment,
+        employeeCommissionRates: EmployeeCommissionRate,
+        deliveryCompanies: DeliveryCompany,
+        deliveryCompanyRateHistory: DeliveryCompanyRateHistory,
+        deliveryCompanyPayments: DeliveryCompanyPayment,
+        platformCosts: PlatformCost,
+        budgets: Budget,
+        recurringExpenseRules: RecurringExpenseRule,
+        recurringExpenseGenerations: RecurringExpenseGeneration,
+        budgetAlerts: BudgetAlert,
+        recurringReminderAlerts: RecurringReminderAlert,
+        receivableAlerts: ReceivableAlert,
+        pointsLedger: PointsLedgerEntry,
+        cardGatewayCheckoutSessions: CardGatewayCheckoutSession,
+        cardGatewayWebhookEvents: CardGatewayWebhookEvent,
+        cardGatewayRefunds: CardGatewayRefund,
+        cardGatewayDisputes: CardGatewayDispute,
+        recurringOrders: RecurringOrder,
+        recurringOrderDrafts: RecurringOrderDraft,
+        bookingWaitlist: BookingWaitlist,
+        orderMessages: OrderMessage,
+        favorites: Favorite,
+        stockWatchers: StockWatcher,
+        vendorTeamInvitations: VendorTeamInvitation,
+        phoneClaims: PhoneClaim,
+        coupons: Coupon,
+        contentTranslations: ContentTranslation,
+        aiProductImageVariants: AiProductImageVariant,
+        authSessions: AuthSession,
+        authRefreshTokens: AuthRefreshToken,
+        logoutNonces: LogoutNonce,
+        authLockoutCounters: AuthLockoutCounter,
+        partialOffers: PartialOffer,
+        expenseCategories: ExpenseCategory,
+        vendorTermsHistory: VendorTermsHistory,
       };
       for (const fam of [...(plan.extraDeleted ?? [])].reverse()) {
         const cls = extraCls[fam.family];
@@ -2018,7 +2330,7 @@ export class ResetService {
         const key = fam.family === 'authLockoutCounters' ? 'keyHash' : 'id';
         const repo = tx.getRepository(cls);
         for (let i = 0; i < fam.ids.length; i += 500)
-          await repo.delete({ [key]: In(fam.ids.slice(i, i + 500)) } as never);
+          await repo.delete({ [key]: In(fam.ids.slice(i, i + 500)) });
       }
       // مستقلة أولًا (لا مفاتيح أجنبية إليها من المحذوفات).
       await del(Notification, plan.deletedNotificationIds);
@@ -2464,8 +2776,8 @@ export class ResetService {
       demoPhones.push(demoPhone(n));
     const orphans = await this.ds.query<{ id: string }[]>(
       `SELECT id FROM users WHERE phone = ANY($1) AND "isDemo" = true
-       AND NOT EXISTS (SELECT 1 FROM orders WHERE "userId" = users.id::text)
-       AND NOT EXISTS (SELECT 1 FROM bookings WHERE "userId" = users.id::text)`,
+       AND NOT EXISTS (SELECT 1 FROM orders WHERE "userId"::text = users.id::text)
+       AND NOT EXISTS (SELECT 1 FROM bookings WHERE "userId"::text = users.id::text)`,
       [demoPhones],
     );
     if (!orphans.length) return 0;
@@ -2505,7 +2817,7 @@ export class ResetService {
       if (!titles.length) return false;
       const gone = await this.ds
         .getRepository(NewsItem)
-        .delete({ title: In(titles), isDemo: true } as never);
+        .delete({ title: In(titles), isDemo: true });
       return (gone.affected ?? 0) > 0;
     }
     // إعلان مبوب بلا نشاط: يُمسح بعنوانه الثابت (+ مدفوعته وإشعاره).
@@ -2514,9 +2826,13 @@ export class ResetService {
       if (!title) return false;
       let cleared = false;
       await this.ds.transaction(async (tx) => {
-        const ads = await tx
-          .getRepository(AdCampaign)
-          .find({ where: { titleAr: title, isDemo: true, createdById: ownerId } as never });
+        const ads = await tx.getRepository(AdCampaign).find({
+          where: {
+            titleAr: title,
+            isDemo: true,
+            createdById: ownerId,
+          } as never,
+        });
         if (!ads.length) return;
         const adIds = ads.map((a) => a.id);
         await tx.getRepository(AdPayment).delete({ adId: In(adIds) });
@@ -2598,7 +2914,11 @@ export class ResetService {
         ),
       ];
       const demoCustomerIds = customerIds.length
-        ? (await tx.getRepository(User).find({ where: { id: In(customerIds), isDemo: true } })).map((u) => u.id)
+        ? (
+            await tx
+              .getRepository(User)
+              .find({ where: { id: In(customerIds), isDemo: true } })
+          ).map((u) => u.id)
         : [];
       // الإشعارات أولًا (لعملاء الديمو فقط أو مشيرة إلى صفوف القسم).
       if (demoCustomerIds.length)
@@ -2649,7 +2969,10 @@ export class ResetService {
       await delIn(AdCampaign, 'id', adIds);
       await delIn(SubscriptionPaymentReceipt, 'vendorId', [vendorId]);
       // R4-D409 — مطالبات مراجع قسم الديمو (عملاؤه وصاحب نشاطه).
-      await delIn(PaymentReferenceClaim, 'ownerId', [...demoCustomerIds, ownerId]);
+      await delIn(PaymentReferenceClaim, 'ownerId', [
+        ...demoCustomerIds,
+        ownerId,
+      ]);
       await delIn(SubscriptionPayment, 'vendorId', [vendorId]);
       await delIn(Subscription, 'vendorId', [vendorId]);
       await delIn(Review, 'vendorId', [vendorId]);
@@ -2668,7 +2991,9 @@ export class ResetService {
         // Coverage-seed P0: a real customer who ordered from a demo
         // vendor keeps account + wallet + notifications. Only
         // demo-flagged customers are removed.
-        const cust = await tx.getRepository(User).findOne({ where: { id: uid } });
+        const cust = await tx
+          .getRepository(User)
+          .findOne({ where: { id: uid } });
         if (!cust?.isDemo) continue;
         const hasOrder = await tx
           .getRepository(Order)
@@ -2757,11 +3082,23 @@ export class ResetService {
     // Coverage-seed P0: flag every row this seed creates (snapshot
     // diff per section, so even a partial seed is flagged and the
     // next clear can identify it without touching real data).
-    const demoTables = ['users','vendors','products','bookable_resources','orders','bookings','news_items','ad_campaigns','jobs'] as const;
+    const demoTables = [
+      'users',
+      'vendors',
+      'products',
+      'bookable_resources',
+      'orders',
+      'bookings',
+      'news_items',
+      'ad_campaigns',
+      'jobs',
+    ] as const;
     const demoBefore = new Map<string, Set<string>>();
     const snapshotDemo = async () => {
       for (const t of demoTables) {
-        const rows = await this.ds.query<{ id: string }[]>(`SELECT id FROM "${t}"`).catch(() => []);
+        const rows = await this.ds
+          .query<{ id: string }[]>(`SELECT id FROM ${quoteIdent(t)}`)
+          .catch((): { id: string }[] => []);
         demoBefore.set(t, new Set(rows.map((r) => r.id)));
       }
     };
@@ -2769,11 +3106,24 @@ export class ResetService {
       for (const t of demoTables) {
         const before = [...(demoBefore.get(t) ?? [])];
         if (t === 'users') {
-          if (before.length) await this.ds.query(`UPDATE users SET "isDemo"=true WHERE id <> ALL($1::uuid[]) AND id <> $2`, [before, admin.id]).catch(() => undefined);
+          if (before.length)
+            await this.ds
+              .query(
+                `UPDATE users SET "isDemo"=true WHERE id <> ALL($1::uuid[]) AND id <> $2`,
+                [before, admin.id],
+              )
+              .catch(() => undefined);
         } else if (before.length) {
-          await this.ds.query(`UPDATE "${t}" SET "isDemo"=true WHERE id <> ALL($1::uuid[])`, [before]).catch(() => undefined);
+          await this.ds
+            .query(
+              `UPDATE ${quoteIdent(t)} SET "isDemo"=true WHERE id <> ALL($1::uuid[])`,
+              [before],
+            )
+            .catch(() => undefined);
         } else {
-          await this.ds.query(`UPDATE "${t}" SET "isDemo"=true`).catch(() => undefined);
+          await this.ds
+            .query(`UPDATE ${quoteIdent(t)} SET "isDemo"=true`)
+            .catch(() => undefined);
         }
       }
       await snapshotDemo();

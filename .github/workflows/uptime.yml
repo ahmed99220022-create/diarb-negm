@@ -52,6 +52,13 @@ jobs:
             "https://diarb-negm.pages.dev/" "ديرب" || fail=1
           probe "backend-health" \
             "https://diarb-negm-production.up.railway.app/health" '"status":"ok"' || fail=1
+          # Reliability7 P1-3: a dead/disabled scheduler behind a
+          # green health must FAIL the probe (the single production
+          # replica is expected to run the scheduler; nightly backup
+          # and sweeps ride it). /health reports scheduler state and
+          # status=degraded on an invalid switch.
+          probe "backend-scheduler-enabled" \
+            "https://diarb-negm-production.up.railway.app/health" '"scheduler":"enabled"' || fail=1
           probe "backend-ready-db" \
             "https://diarb-negm-production.up.railway.app/health/ready" '"status":"ready"' || fail=1
           # Build consistency (coverage-infra P2-5): frontend,

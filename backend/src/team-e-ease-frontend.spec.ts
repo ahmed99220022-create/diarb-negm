@@ -28,9 +28,11 @@ describe('team E ease frontend', () => {
     expect(html).toContain('_guestSub');
   });
 
-  it('toast zone is inline in page flow, close button tappable', () => {
-    expect(html).toMatch(/\.toast-zone\{position:static;/);
-    expect(html).not.toMatch(/\.toast-zone\{[^}]*position:fixed/);
+  it('toast zone fixed overlay, close button tappable', () => {
+    // stage7 union: screens-ux2 fixed overlay default z-420 (pre-existing on stage6; toast-blocks-clicks OPEN P2)
+    expect(html).toMatch(/\.toast-zone\{position:fixed;z-index:420;/);
+    // modal context lifts it above overlay 500 (A11Y2-1)
+    expect(html).toContain('body.dn-ask-open .toast-zone{position:fixed;z-index:520;');
     expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
   });
 

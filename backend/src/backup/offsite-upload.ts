@@ -440,6 +440,26 @@ export class OffsiteUploader {
     await this.request('DELETE', key, null);
   }
 
+  /** Adv8-backup P2-1: HEAD existence check. S3 DELETE of a
+   *  missing key succeeds silently, so a delete derived from a
+   *  changed prefix could claim 'deleted' while the real copy
+   *  survives. Callers verify presence before and absence
+   *  after; only 404 means absent — any other failure throws
+   *  (unknown is never reported as absent). */
+  async headObjectExists(key: string): Promise<boolean> {
+    try {
+      await this.request('HEAD', key, null);
+      return true;
+    } catch (e) {
+      if (
+        e instanceof Error &&
+        e.message === 'offsite-upload-failed:head-http-404'
+      )
+        return false;
+      throw e;
+    }
+  }
+
   /** List keys under a prefix (S3 ListObjectsV2, paginated). */
   async listKeys(prefix: string, maxPages = 100): Promise<string[]> {
     const keys: string[] = [];

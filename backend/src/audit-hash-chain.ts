@@ -32,6 +32,9 @@
 // production-like envs). Migration mirror:
 // migrations/audit-hash-chain.sql. Idempotent.
 import type { DataSource } from 'typeorm';
+import type { FencingContext } from './reliability';
+import { returningRows } from './returning-rows';
+import { withEnsureAdvisoryLock } from './ensure-lock';
 
 export const AUDIT_GENESIS_HASH = '0'.repeat(64);
 
@@ -483,6 +486,14 @@ export interface AuditHashChainResult {
 export async function enforceAuditHashChain(
   ds: DataSource,
 ): Promise<AuditHashChainResult> {
+  return withEnsureAdvisoryLock(ds, 'boot-ddl.ensure', () =>
+    enforceAuditHashChainInner(ds),
+  );
+}
+
+async function enforceAuditHashChainInner(
+  ds: DataSource,
+): Promise<AuditHashChainResult> {
   // Adv3 P2-3: bounded waits on a dedicated session — lock wait
   // 10s (fail loud, retry on restart), statement 120s (the pool
   // default 30s could kill the init-path scan on a large log and
@@ -501,6 +512,17 @@ export async function enforceAuditHashChain(
       // rebuilt; the in-SQL CREATE INDEX IF NOT EXISTS below
       // then no-ops. Bounded at 10m inactivity-free statement
       // time on this dedicated session only.
+      // Sweep 2026-12-22: on a migration-shaped audit_log the chain
+      // columns do not exist yet (the ADD COLUMNs live in the
+      // enforce SQL below), so the concurrent index build died
+      // with column "seq" does not exist before ever reaching
+      // them. Skip the pre-build then; the in-SQL CREATE INDEX
+      // IF NOT EXISTS builds it after the columns land.
+      const cols = (await runner.query(
+        `SELECT count(*)::int AS n FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'audit_log'
+            AND column_name IN ('seq', 'prevHash', 'entryHash')`,
+      )) as Array<{ n?: unknown }>;
       const idx = (await runner.query(
         `SELECT i.indisvalid AS valid FROM pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid
@@ -508,7 +530,10 @@ export async function enforceAuditHashChain(
           WHERE n.nspname = 'public'
             AND c.relname = 'idx_audit_log_partial_chain'`,
       )) as Array<{ valid?: unknown }>;
-      if (!idx.length || idx[0].valid !== true) {
+      if (
+        Number(cols[0]?.n ?? 0) === 3 &&
+        (!idx.length || idx[0].valid !== true)
+      ) {
         await runner.query(`SET statement_timeout = '600s'`);
         try {
           if (idx.length) {
@@ -850,8 +875,9 @@ export const AUDIT_CHAIN_FULL_VERIFY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export async function runAuditChainVerification(
   ds: DataSource,
   now = new Date(),
-  opts: { forceFull?: boolean } = {},
+  opts: { forceFull?: boolean; ctx?: FencingContext } = {},
 ): Promise<AuditChainVerificationRun> {
+  opts.ctx?.assertCurrent();
   // Adv3 P2-2: ONE verifier at a time across boot-async, the 6h
   // scheduler task, replicas and scheduler zombies — a session
   // advisory lock; the loser skips explicitly instead of racing
@@ -897,7 +923,12 @@ export async function runAuditChainVerification(
           skipped: true,
         };
       }
-      return await runAuditChainVerificationLocked(ds, now, opts.forceFull);
+      return await runAuditChainVerificationLocked(
+        ds,
+        now,
+        opts.forceFull,
+        opts.ctx,
+      );
     } finally {
       if (locked) {
         // Adv4 P2-4: failed unlock -> destroy the session, never
@@ -924,13 +955,14 @@ export async function runAuditChainVerification(
       await runner.release().catch(() => undefined);
     }
   }
-  return runAuditChainVerificationLocked(ds, now, opts.forceFull);
+  return runAuditChainVerificationLocked(ds, now, opts.forceFull, opts.ctx);
 }
 
 async function runAuditChainVerificationLocked(
   ds: DataSource,
   now: Date,
   forceFull = false,
+  ctx?: FencingContext,
 ): Promise<AuditChainVerificationRun> {
   const head = await ds.query<
     Array<{
@@ -992,6 +1024,8 @@ async function runAuditChainVerificationLocked(
   // never erase a recorded broken one unless it is a FULL verify
   // checked after the broken verdict covering its seq. The anchor
   // is appended only when the verdict write is accepted.
+  // P1-1: fencing verified before the verdict commit.
+  await ctx?.verifyCurrent();
   const updated = await ds.query<Array<{ id: number }>>(
     `UPDATE public.audit_chain_head
         SET verify_status = $1, verify_checked_at = $2,
@@ -1018,12 +1052,13 @@ async function runAuditChainVerificationLocked(
       !incremental && result.chainOk,
     ],
   );
-  const verdictAccepted = Array.isArray(updated) && updated.length > 0;
+  const verdictAccepted = returningRows(updated).length > 0;
   if (!verdictAccepted) {
     console.error(
       '[audit-chain] verdict write skipped — a newer/broken verdict stands (stale verifier)',
     );
   }
+  ctx?.assertCurrent();
   if (result.chainOk && verdictAccepted) {
     // Append the insert-only anchor for this verified tail
     // (idempotent on re-verifying the same tail).
@@ -1058,14 +1093,15 @@ async function runAuditChainVerificationLocked(
          SELECT u.id, 'audit_chain_stale',
                 'تحقق سلسلة سجل التدقيق كان قديم',
                 'فحص سلسلة التدقيق كان متأخر أو واقف ورجع اشتغل — راجع إن المجدول شغال على نسخة واحدة على الأقل.',
-                jsonb_build_object('dedupeKey', $1::text)
+                jsonb_build_object('dedupeKey', $1::text, 'dedupeWindow', $2::bigint)
            FROM users u
           WHERE u.role = 'admin' AND u.status = 'active'
             AND NOT EXISTS (
               SELECT 1 FROM notifications n
-               WHERE n."userId" = u.id::text AND n.type = 'audit_chain_stale'
-                 AND n.data->>'dedupeKey' = $1)`,
-        [dedupeKey],
+               WHERE n."userId"::text = u.id::text AND n.type = 'audit_chain_stale'
+                 AND n.data->>'dedupeKey' = $1
+                 AND n."createdAt" > now() - interval '7 days')`,
+        [dedupeKey, Math.floor(now.getTime() / (7 * 24 * 3600_000))],
       );
     } catch {
       /* recorded status + log remain */
@@ -1085,14 +1121,19 @@ async function runAuditChainVerificationLocked(
          SELECT u.id, 'audit_chain_broken',
                 'سلسلة سجل التدقيق مكسورة',
                 'فحص سلسلة التدقيق لقى كسر — راجع حالة التحقق فورًا، البيانات ممكن تكون اتعدلت بره التطبيق.',
-                jsonb_build_object('dedupeKey', $1::text, 'brokenAtSeq', $2::bigint)
+                jsonb_build_object('dedupeKey', $1::text, 'dedupeWindow', $3::bigint, 'brokenAtSeq', $2::bigint)
            FROM users u
           WHERE u.role = 'admin' AND u.status = 'active'
             AND NOT EXISTS (
               SELECT 1 FROM notifications n
-               WHERE n."userId" = u.id::text AND n.type = 'audit_chain_broken'
-                 AND n.data->>'dedupeKey' = $1)`,
-        [dedupeKey, result.brokenAtSeq],
+               WHERE n."userId"::text = u.id::text AND n.type = 'audit_chain_broken'
+                 AND n.data->>'dedupeKey' = $1
+                 AND n."createdAt" > now() - interval '7 days')`,
+        [
+          dedupeKey,
+          result.brokenAtSeq,
+          Math.floor(now.getTime() / (7 * 24 * 3600_000)),
+        ],
       );
     } catch {
       /* recorded status + log remain */

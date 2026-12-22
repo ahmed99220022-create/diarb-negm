@@ -19,7 +19,17 @@ describe('P1-1 uuid = varchar joins are cast', () => {
     'catalog/catalog.module.ts',
     'people/people.module.ts',
   ];
-  it('no uncast id = "xId" / "xId" = id join remains (auth uuid FKs exempt)', () => {
+  it('no uncast id = "xId" / "xId" = id join remains (uuid=uuid FKs exempt)', () => {
+    // Direct form is required ONLY for relation FKs that are uuid
+    // in both schemas (casts-recheck 2026-12-22: ::text both sides
+    // there kills both indexes). Enumerated exactly; every other
+    // uncast join (uuid=varchar) still fails this pin.
+    const uuidUuidDirect = [
+      'pv.id = p."vendorId"',
+      'u.id = v."ownerId"',
+      'v."ownerId" = u.id',
+      'i."orderId" = o.id',
+    ];
     for (const f of files) {
       const body = src(f);
       const bad = body
@@ -28,20 +38,24 @@ describe('P1-1 uuid = varchar joins are cast', () => {
           (l) =>
             /(\.id = [a-z]+\."[a-zA-Z]+Id"|[a-z]+\."[a-zA-Z]+Id" = [a-z]+\.id(?![\w:]))/.test(
               l,
-            ) && !l.includes('::text'),
+            ) &&
+            !l.includes('::text') &&
+            !uuidUuidDirect.some((d) => l.includes(d)),
         );
       expect({ file: f, bad }).toEqual({ file: f, bad: [] });
     }
   });
   it('the four reported routes carry the cast', () => {
-    expect(src('jobs/jobs.module.ts')).toContain('v.id::text = j."vendorId"');
+    expect(src('jobs/jobs.module.ts')).toContain(
+      'v.id::text = j."vendorId"::text',
+    );
     expect(src('commerce/commerce.module.ts')).toContain(
-      "leftJoin(Vendor, 'v', 'v.id::text = r.\"vendorId\"')",
+      "leftJoin(Vendor, 'v', 'v.id::text = r.\"vendorId\"::text')",
     );
     expect(src('ops/ops.module.ts')).toContain(
-      "leftJoin('users', 'u', 'u.id::text = e.\"userId\"')",
+      "leftJoin('users', 'u', 'u.id::text = e.\"userId\"::text')",
     );
-    expect(src('ops/ops.module.ts')).toContain('a.id::text = p."adId"');
+    expect(src('ops/ops.module.ts')).toContain('a.id::text = p."adId"::text');
   });
 });
 

@@ -314,7 +314,7 @@ for s in $SUITES; do
   DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" A2_DB_URL="$JEST_DB_URL" \
   TRANSLATION_LIFECYCLE_TEST_DB_URL="$trans_lifecycle_url" \
   TRANSLATION_R2_TEST_DB_URL="$trans_r2_url" \
-  NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
+  NODE_OPTIONS='--max-old-space-size=2048' \
     ./node_modules/.bin/jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1
   code=$?

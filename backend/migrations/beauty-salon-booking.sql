@@ -24,3 +24,12 @@ CREATE INDEX IF NOT EXISTS "IDX_booking_waitlist_vendor_date_status"
 CREATE INDEX IF NOT EXISTS "IDX_booking_waitlist_user_status"
   ON booking_waitlist ("userId", status);
 ALTER TABLE booking_waitlist ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.booking_waitlist FROM PUBLIC;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON public.booking_waitlist FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON public.booking_waitlist FROM authenticated';
+  END IF;
+END $$;

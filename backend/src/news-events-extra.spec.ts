@@ -33,6 +33,22 @@ describe('P1-2 Arabic name folding + reserved official names', () => {
     expect(hasReservedOfficialName('رئاسة مركز ومدينه ديرب نجم')).toBe(true);
     expect(hasReservedOfficialName('مطعم الشيف')).toBe(false);
   });
+  it('ADV8 P1-N1b: article/Latin/singleton spellings are reserved', () => {
+    for (const name of [
+      'مجلس المدينة — ديرب نجم',
+      'المحافظة',
+      'الحكومة',
+      'الشرطة',
+      'بالحكومة المصرية',
+      'رئاسة المركز والمدينة',
+      'Ministry of Health Diarb Negm',
+      'City Council',
+    ]) {
+      expect(hasReservedOfficialName(name)).toBe(true);
+    }
+    expect(hasReservedOfficialName('مكتبة المدينة')).toBe(false);
+    expect(hasReservedOfficialName('صالون النور')).toBe(false);
+  });
   it('twin guard compares folded names; identity change re-approves', () => {
     expect(catalog).toContain('normalizeArabicName(v.nameAr');
     expect(catalog).toContain('vendor.identity_reapproval_required');

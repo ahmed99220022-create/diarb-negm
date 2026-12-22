@@ -70,7 +70,7 @@ describe('gap: card_gateway is online money — commission must accrue', () => {
   });
   it('admin dues SQL commission gates include card_gateway (dues = report)', () => {
     const src = readFileSync(
-      join(__dirname, 'admin', 'admin.module.ts'),
+      join(__dirname, 'admin', 'report-money-sql.ts'),
       'utf8',
     );
     const gates =
@@ -92,20 +92,20 @@ describe('gap: card_gateway is online money — commission must accrue', () => {
       }).commission,
     ).toBe(5);
     const src = readFileSync(
-      join(__dirname, 'admin', 'admin.module.ts'),
+      join(__dirname, 'admin', 'report-money-sql.ts'),
       'utf8',
     );
     const collected =
-      src.match(/const collectedOrderTotalSql = `([^`]*)`/)?.[1] ?? '';
+      src.match(/COLLECTED_ORDER_TOTAL_SQL = `([^`]*)`/)?.[1] ?? '';
     expect(collected).toContain("'partially_paid'");
   });
   it('admin dues SQL: legacy paid booking with paidAmount=0 falls back to total, like bookingMoney', () => {
     expect(booking({ paidAmount: 0 }).commission).toBe(80);
     const src = readFileSync(
-      join(__dirname, 'admin', 'admin.module.ts'),
+      join(__dirname, 'admin', 'report-money-sql.ts'),
       'utf8',
     );
-    const sql = src.match(/const bookingCommissionSql = `([^`]*)`/)?.[1] ?? '';
+    const sql = src.match(/BOOKING_COMMISSION_SQL = `([^`]*)`/)?.[1] ?? '';
     expect(sql).toContain('COALESCE(b."paidAmount", 0) > 0');
   });
 });

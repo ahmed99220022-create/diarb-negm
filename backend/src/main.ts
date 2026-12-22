@@ -18,6 +18,10 @@ import {
   healCategories,
 } from './seed';
 import { enforceRlsOnAllTables, assertRlsEnforcedForBoot } from './rls';
+import {
+  checkWalletReversalSchema,
+  assertWalletReversalSchemaForBoot,
+} from './wallet-reversal-schema-guard';
 import { enforceAuditAppendOnly } from './audit-append-only';
 import {
   enforceAuditHashChain,
@@ -91,6 +95,17 @@ import {
   assertBootLeaderGateForBoot,
 } from './boot-leader';
 import { resolveDbSsl, resolveSynchronize } from './db-config';
+import {
+  dispatchExternalAlert,
+  flushExternalAlerts,
+  opsLabelMetricsSnapshot,
+  opsMetricsSnapshot,
+  recordOpsOutcome,
+  resolveDrainTimeoutMs,
+  sanitizeBoundedInt,
+  setBootLeaderState,
+  setSchedulerLivenessState,
+} from './reliability';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -122,6 +137,7 @@ interface BootClient {
   connect(): Promise<void>;
   query<Row>(sql: string, params?: unknown[]): Promise<BootQueryResult<Row>>;
   end(): Promise<void>;
+  on?(event: 'error', listener: (err: Error) => void): void;
 }
 
 const PgClient = Client as unknown as new (
@@ -151,11 +167,21 @@ function newBootClient(): BootClient {
       };
   // Audit-resilience: pg has NO connect timeout by default — a hung
   // DB endpoint stalled boot before listen (no /health at all).
-  return new PgClient({
+  const client = new PgClient({
     ...config,
     connectionTimeoutMillis: 5000,
     application_name: 'diarb-negm-boot',
   });
+  // Chaos proof 2026-12-21: a terminated boot connection emits pg
+  // 'error' with no query in flight; unhandled it crashes the
+  // process instead of failing the pre-boot pass it belongs to.
+  client.on?.('error', (err) => {
+    console.error(
+      '[boot] raw pg client error:',
+      redactLogString(err instanceof Error ? err.message : String(err)),
+    );
+  });
+  return client;
 }
 
 /** Fix round 10 (duplicate-email race) — MUST run BEFORE
@@ -173,6 +199,9 @@ async function dedupeDuplicateEmails() {
   const client = newBootClient();
   try {
     await client.connect();
+    await client.query(
+      "SELECT pg_advisory_lock(hashtext('boot-preorm.ensure'))",
+    );
     const r = await client.query(
       `UPDATE users SET email = NULL WHERE id IN (
          SELECT id FROM (
@@ -210,6 +239,9 @@ async function ensureUsersEmailLowerUniqueIndex() {
   const client = newBootClient();
   try {
     await client.connect();
+    await client.query(
+      "SELECT pg_advisory_lock(hashtext('boot-preorm.ensure'))",
+    );
     const exists = await client.query<{
       users: string | null;
       idx: string | null;
@@ -280,6 +312,9 @@ async function convertLegacyTimestamps() {
   const client = newBootClient();
   try {
     await client.connect();
+    await client.query(
+      "SELECT pg_advisory_lock(hashtext('boot-preorm.ensure'))",
+    );
     const { rows } = await client.query<{
       table_name: string;
       column_name: string;
@@ -528,6 +563,7 @@ async function bootstrap() {
     ? {
         runBootWork: true,
         reason: 'synchronize-on',
+        isCurrent: () => true,
         release: () => Promise.resolve(),
       }
     : await acquireBootLeaderLock();
@@ -538,6 +574,23 @@ async function bootstrap() {
   // ungated on every replica. gate-off stays operator choice.
   assertBootLeaderGateForBoot(bootGate, isProductionLike());
   const runBootWork = bootGate.runBootWork;
+  // Reliability8 P2-8: re-check boot leadership BETWEEN heal
+  // steps, not only at the end — a leader that lost its lock
+  // mid-boot stops before the next mutation instead of racing
+  // the second leader through every remaining heal.
+  const assertBootCurrent = () => {
+    if (runBootWork && !bootGate.isCurrent() && isProductionLike())
+      throw new Error(
+        '[boot-leader] lock lost during boot work — refusing further boot mutations; restart retries as leader',
+      );
+  };
+  setBootLeaderState(
+    bootGate.reason === 'gate-off' || bootGate.reason === 'synchronize-on'
+      ? 'gate-off'
+      : runBootWork
+        ? 'leader'
+        : 'non-leader',
+  );
   console.log(
     '[boot-leader]',
     redactLogString(
@@ -567,10 +620,57 @@ async function bootstrap() {
   // every replica; its norm-heal mutation is leader-only.
   await assertNoDuplicateLiveReceipts(runBootWork);
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Money-adv8 P1-3: migration-order guard — wallet reversals write
+  // wallet_ledger."reversesEntryId"; with DB_SYNCHRONIZE=false that
+  // column/index exist only after the migration chain. Publishing
+  // this backend first broke every reversal silently. Fail the
+  // boot in production-like envs (every replica — a non-leader
+  // serving reversals is just as broken); local synchronize boots
+  // have already created both by now. Launch order is binding in
+  // backend/migrations/README.md.
+  {
+    const ds = app.get(DataSource);
+    const reversalSchema = await checkWalletReversalSchema((sql, params) =>
+      ds.query(sql, params),
+    );
+    console.log(
+      '[wallet-reversal-schema]',
+      redactLogString(JSON.stringify(reversalSchema), 500),
+    );
+    assertWalletReversalSchemaForBoot(reversalSchema);
+  }
   // Audit-arch: SIGTERM (every deploy) drains HTTP + runs module
   // destroy hooks (scheduler timers, TypeORM pool) instead of
   // killing in-flight transactions mid-write.
   app.enableShutdownHooks();
+  // Reliability8 P2-3: ONE global shutdown deadline above the
+  // per-component drain budgets (scheduler/push/mail each get a
+  // share of resolveDrainTimeoutMs). If hooks hang past it, exit
+  // anyway — the platform SIGKILL would do it less cleanly.
+  // External alerts get a final wake+flush inside the budget.
+  {
+    let shuttingDown = false;
+    const onSignal = (signal: string) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      const globalMs = sanitizeBoundedInt(
+        process.env.SHUTDOWN_GLOBAL_DEADLINE_MS,
+        resolveDrainTimeoutMs() + 15_000,
+        115_000,
+      );
+      console.log(`[shutdown] ${signal} — global drain deadline ${globalMs}ms`);
+      void flushExternalAlerts(Math.min(5_000, globalMs));
+      const force = setTimeout(() => {
+        console.error(
+          `[shutdown] global deadline ${globalMs}ms reached — exiting`,
+        );
+        process.exit(0);
+      }, globalMs);
+      force.unref?.();
+    };
+    process.once('SIGTERM', () => onSignal('SIGTERM'));
+    process.once('SIGINT', () => onSignal('SIGINT'));
+  }
   // Audit-arch2: behind Railway's proxy req.ip was the proxy for
   // everyone, collapsing the per-IP auth flood guard below into
   // one global bucket. Trust exactly the platform hop (env-gated,
@@ -886,6 +986,14 @@ async function bootstrap() {
         4000,
       ),
     );
+    // Reliability7 P2-9: counted + externally alerted (OFF by
+    // default, deduped hourly), not log-only behind green health.
+    recordOpsOutcome('unhandled_rejection', false);
+    void dispatchExternalAlert({
+      type: 'unhandled_rejection',
+      dedupeKey: `unhandled-${new Date().toISOString().slice(0, 13)}`,
+      reasonCode: 'unhandled-rejection',
+    });
   });
   process.on('uncaughtException', (err) => {
     // Audit-arch: after an uncaught exception the process state is
@@ -931,6 +1039,7 @@ async function bootstrap() {
   // synchronize has created the tables. Launch-gate audit: a failure here is FATAL in
   // production-like envs (fail closed, before listen — never serve
   // with a table missing RLS); local dev logs and continues.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -969,6 +1078,7 @@ async function bootstrap() {
   // reset needed. Runs even when SEED=false (boot leader only, D2 —
   // a lone restart is always the leader, so rotation still applies
   // on the next boot). No-op when unset.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1004,6 +1114,7 @@ async function bootstrap() {
   // before this round gets them on its next boot. Idempotent — a
   // non-empty table is never touched. A failure here must never fail
   // the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1026,6 +1137,7 @@ async function bootstrap() {
   // so no terms are ever created for a row about to be merged away.
   // Idempotent; also runs lazily at the top of GET /vendors. A failure
   // here must never fail the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1046,6 +1158,7 @@ async function bootstrap() {
   // بوت بعد التحديث (idempotent؛ الفئات الموجودة مبتتلمسش). لازم ييجي
   // قبل subscription-terms heal عشان باقة الخروجات تكون موجودة لما
   // الـ terms تتبنى لتجار القسم. الفشل هنا مبيفشلش البوت أبدًا.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1066,6 +1179,7 @@ async function bootstrap() {
   // 'both'; everything else stays 'subscription'. Guarded to run once
   // ever (see backfillRevenueModels). A failure here must never fail
   // the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1084,6 +1198,7 @@ async function bootstrap() {
   // قاعات بعربون ولسه مظبطوش سياستهم بيبقوا 'split_online' عشان
   // العربون ميتتجاوزش بالافتراضي. Idempotent؛ الأوضاع الصريحة
   // مبتتلمسش. الفشل هنا مبيفشلش البوت أبدًا.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1103,6 +1218,7 @@ async function bootstrap() {
   // owner keeps every price he already set. Guarded to run once ever
   // (see backfillDeliveryFeeMatrix); a failure here must never fail
   // the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ds = app.get(DataSource);
@@ -1124,6 +1240,7 @@ async function bootstrap() {
   // history. Both are idempotent and also run lazily on every
   // subscribers/dues read — boot is the first line, not the only one.
   // A failure here must never fail the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const people = app.get(PeopleService);
@@ -1150,6 +1267,7 @@ async function bootstrap() {
   // dues/subscribers reads. Only startsAt moves: statuses, grace,
   // endsAt, plans and the ledger are untouched. A failure here must
   // never fail the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const people = app.get(PeopleService);
@@ -1177,6 +1295,7 @@ async function bootstrap() {
   // dues/subscribers reads. Only graceUntil moves — the R43
   // grace-holds-across-restarts semantics are preserved. A failure
   // here must never fail the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const people = app.get(PeopleService);
@@ -1197,6 +1316,7 @@ async function bootstrap() {
   // re-runs on a non-empty DB — so the live roles table has no such
   // row. The heal creates it (only when missing); it also runs lazily
   // on every GET /admin/roles. A failure here must never fail the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const admin = app.get(AdminService);
@@ -1215,6 +1335,7 @@ async function bootstrap() {
   // deletes before this round never cascaded ledger payments at all.
   // Idempotent; also runs lazily on every subscribers/dues read.
   // A failure here must never fail the boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const people = app.get(PeopleService);
@@ -1331,6 +1452,7 @@ async function bootstrap() {
   // 150 / 1. Idempotent (later runs delete nothing); also runs lazily
   // at the top of GET /ads/report. A failure here must never fail the
   // boot.
+  assertBootCurrent();
   if (runBootWork)
     try {
       const ops = app.get(OpsService);
@@ -1352,6 +1474,7 @@ async function bootstrap() {
   // never fail the boot. (The phone-derived Vodafone Cash default
   // that used to run beside it was REMOVED in R35, D-48 — see
   // catalog.module.ts — a phone number is not proof of a wallet.)
+  assertBootCurrent();
   if (runBootWork)
     try {
       const catalog = app.get(CatalogService);
@@ -1372,6 +1495,7 @@ async function bootstrap() {
   // carry followUpCount/followUpPrices NULL; the heal fills 2 / [0, 50]
   // and never touches a doctor-set value. Idempotent; a failure here
   // must never fail the boot (the read/pricing paths default in memory).
+  assertBootCurrent();
   if (runBootWork)
     try {
       const catalog = app.get(CatalogService);
@@ -1391,6 +1515,16 @@ async function bootstrap() {
   // lock before serving so the next boot wave can elect immediately.
   // A fatal seed/RLS throw above exits the process, which frees the
   // session lock with it; the platform restart retries as leader.
+  // Reliability7 P2-6: if the boot lock was lost mid-heals, a
+  // second leader may have run concurrently — refuse to serve
+  // from a possibly half-healed boot in production; the platform
+  // restart retries and heals are idempotent.
+  if (!bootGate.isCurrent() && isProductionLike()) {
+    await bootGate.release();
+    throw new Error(
+      '[boot-leader] lock lost during boot work — refusing to serve; restart retries as leader',
+    );
+  }
   await bootGate.release();
   // Phase6 Team D gauge providers for the gated /metrics endpoint
   // (OFF by default — registration alone exposes nothing). Counts
@@ -1443,6 +1577,26 @@ async function bootstrap() {
     });
     const backupGauges = app.get(BackupService);
     registerGaugeProvider('backup', () => backupGauges.metricsSnapshot());
+    // Reliability7 P2-2: scheduler/mail/push/whatsapp/watchdog/
+    // unhandled-rejection last-success/failure ages + counters.
+    for (const surface of [
+      'scheduler',
+      'mail',
+      'push',
+      'whatsapp',
+      'watchdog',
+      'unhandled_rejection',
+    ] as const) {
+      registerGaugeProvider(surface, () => ({
+        ...opsMetricsSnapshot(surface),
+        ...Object.fromEntries(
+          Object.entries(opsLabelMetricsSnapshot(surface)).flatMap(
+            ([label, snap]) =>
+              Object.entries(snap).map(([k, v]) => [`${label}.${k}`, v]),
+          ),
+        ),
+      }));
+    }
   } catch (e) {
     console.error(
       '[observability] gauge registration failed:',
@@ -1523,22 +1677,39 @@ async function bootstrap() {
   // alarm. Advisory-locked + deduped inside watchdogTick.
   {
     const watchdogSvc = app.get(BackupService);
-    const watchdogTimer = setInterval(
-      () => {
-        void watchdogSvc.watchdogTick().catch(() => undefined);
-      },
-      15 * 60 * 1000,
-    );
+    // Reliability7 P2-5/P1-6: no overlapping ticks, and timers are
+    // cleared on shutdown signals instead of firing into closing
+    // modules (Nest shutdown hooks own the rest of the drain).
+    let watchdogRunning: Promise<unknown> | null = null;
+    const runWatchdog = () => {
+      if (watchdogRunning) return;
+      watchdogRunning = watchdogSvc
+        .watchdogTick()
+        .catch(() => undefined)
+        .finally(() => {
+          watchdogRunning = null;
+        });
+    };
+    const watchdogTimer = setInterval(runWatchdog, 15 * 60 * 1000);
     watchdogTimer.unref?.();
-    const firstWatchdog = setTimeout(
-      () => {
-        void watchdogSvc.watchdogTick().catch(() => undefined);
-      },
-      5 * 60 * 1000,
-    );
+    const firstWatchdog = setTimeout(runWatchdog, 5 * 60 * 1000);
     firstWatchdog.unref?.();
+    const stopWatchdog = () => {
+      clearInterval(watchdogTimer);
+      clearTimeout(firstWatchdog);
+      // P2-3: an in-flight watchdog tick is awaited (bounded)
+      // instead of being cut mid-alert on shutdown.
+      if (watchdogRunning)
+        void Promise.race([
+          watchdogRunning,
+          new Promise((r) => setTimeout(r, 5_000)),
+        ]);
+    };
+    process.once('SIGTERM', stopWatchdog);
+    process.once('SIGINT', stopWatchdog);
   }
   if (!schedulerEnabledFromEnv(process.env.SCHEDULER_ENABLED)) {
+    setSchedulerLivenessState('disabled');
     console.log(
       `[daily-job] SCHEDULER_ENABLED=${process.env.SCHEDULER_ENABLED} — API-only replica, scheduler not started`,
     );
@@ -1549,14 +1720,14 @@ async function bootstrap() {
       // job — no second scheduler. Registered BEFORE start() so the boot
       // run already includes it. Idempotent; safe to run daily.
       const commerce = app.get(CommerceService);
-      sched.registerDailyTask('expire-stale-bookings', () =>
-        commerce.expireStaleAwaitingBookings(),
+      sched.registerDailyTask('expire-stale-bookings', (ctx) =>
+        commerce.expireStaleAwaitingBookings(ctx),
       );
       // Coverage1 P2-11: recurring-expense reminders were manual-only;
       // the daily check rides the same timer (alert key dedupes).
       const financeSvc = app.get(FinanceService);
-      sched.registerDailyTask('check-recurring-expense-reminders', () =>
-        financeSvc.checkRecurringRemindersScheduled(),
+      sched.registerDailyTask('check-recurring-expense-reminders', (ctx) =>
+        financeSvc.checkRecurringRemindersScheduled(ctx),
       );
       // R4-D422: نفس الإلغاء كمهمة فاصلة كل 15 دقيقة — مهلة الحجز
       // 24 ساعة مدة حقيقية لا يوم تقويمي، فالقلب الدائم والإشعار
@@ -1567,7 +1738,7 @@ async function bootstrap() {
       // (status flip + RETURNING); a concurrent runner claims nothing.
       sched.registerIntervalTask(
         'expire-stale-bookings-interval',
-        () => commerce.expireStaleAwaitingBookings(),
+        (ctx) => commerce.expireStaleAwaitingBookings(ctx),
         15 * 60 * 1000,
         { exclusive: false },
       );
@@ -1595,7 +1766,7 @@ async function bootstrap() {
       // staleRemindedAt, so concurrent runs would duplicate reminders.
       sched.registerIntervalTask(
         'remind-stale-orders',
-        () => commerce.sweepStaleOrders(),
+        (ctx) => commerce.sweepStaleOrders(new Date(), ctx),
         6 * 60 * 60 * 1000,
         { timeoutMs: 60 * 60 * 1000 },
       );
@@ -1650,7 +1821,7 @@ async function bootstrap() {
       // is not atomic; concurrent runs could duplicate drafts/notices.
       sched.registerIntervalTask(
         'generate-recurring-drafts',
-        () => recurring.sweep(),
+        (ctx) => recurring.sweep(new Date(), ctx),
         15 * 60 * 1000,
       );
       // النسخة الاحتياطية الليلية (أحمد 2026-12-11): فحص كل دقيقة
@@ -1666,7 +1837,7 @@ async function bootstrap() {
       // timeout instead of the 30m global default.
       sched.registerIntervalTask(
         'platform-backup-nightly',
-        () => backupSvc.nightlyTick(),
+        (ctx) => backupSvc.nightlyTick(new Date(), ctx),
         60 * 1000,
         { timeoutMs: 2 * 60 * 60 * 1000 },
       );
@@ -1675,7 +1846,8 @@ async function bootstrap() {
       // verifier writes the verdict/anchor.
       sched.registerIntervalTask(
         'audit-chain-verify',
-        () => runAuditChainVerification(app.get(DataSource)),
+        (ctx) =>
+          runAuditChainVerification(app.get(DataSource), new Date(), { ctx }),
         6 * 60 * 60 * 1000,
         { timeoutMs: 60 * 60 * 1000 },
       );
@@ -1712,14 +1884,16 @@ async function bootstrap() {
       const financeSvc2 = app.get(FinanceService);
       sched.registerIntervalTask(
         'finance-reminder-checks',
-        () => financeSvc2.runScheduledFinanceChecks(),
+        (ctx) => financeSvc2.runScheduledFinanceChecks(ctx),
         6 * 60 * 60 * 1000,
       );
       sched.start();
+      setSchedulerLivenessState('running');
       console.log(
         '[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)',
       );
     } catch (e) {
+      setSchedulerLivenessState('failed');
       console.error(
         '[daily-job] scheduler failed to start:',
         redactLogString((e as Error).message),

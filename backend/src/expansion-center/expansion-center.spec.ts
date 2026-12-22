@@ -532,6 +532,7 @@ describe('expansion center', () => {
       accountMobile: '+201000000000',
     }));
     const ctx = createContext({
+      window: {},
       w4IsOwner: () => true,
       W4: { expansionCenter: { services } },
       apiGet: () => Promise.resolve({}),

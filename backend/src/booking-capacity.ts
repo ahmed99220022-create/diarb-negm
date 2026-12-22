@@ -109,6 +109,36 @@ export function resourceCapacity(r: BookableResource): {
   return { half, hour };
 }
 
+/** ADV7 P2-8: payment-hold deadline (epoch ms) for an unpaid
+ *  awaiting booking with NO receipt pending — same formula
+ *  isStaleAwaitingBooking enforces (24h, capped at appointment-1h,
+ *  at least 30min). Null when no payment reminder applies. */
+export function awaitingBookingDeadlineMs(b: {
+  status: string;
+  createdAt?: Date | string | null;
+  receiptStatus?: string | null;
+  paymentStatus?: string | null;
+  date?: string | null;
+  startTime?: string | null;
+}): number | null {
+  if (b.status !== 'awaiting_payment_confirmation') return null;
+  if (b.receiptStatus === 'pending' || b.paymentStatus === 'receipt_submitted')
+    return null;
+  const t = b.createdAt
+    ? b.createdAt instanceof Date
+      ? b.createdAt.getTime()
+      : Date.parse(String(b.createdAt))
+    : NaN;
+  if (Number.isNaN(t)) return null;
+  let deadline = t + BOOKING_HOLD_MS;
+  if (b.date && b.startTime) {
+    const appt = Date.parse(`${String(b.date).slice(0, 10)}T${b.startTime}:00`);
+    if (!Number.isNaN(appt))
+      deadline = Math.min(deadline, Math.max(t + 30 * 60000, appt - 3600000));
+  }
+  return deadline;
+}
+
 /** فحص السعة (أحمد 2026-12-09): الحجز الجديد مسموح لو في كل
  *  نص ساعة على الساعة وكل ساعة على الساعة اللي بيلمسها، عدد
  *  الحجوزات الحية المتداخلة أقل من السعة. `live` = حجوزات

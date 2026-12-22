@@ -111,8 +111,14 @@ function world(opts: { fresh?: boolean; existingWindows?: unknown[] } = {}) {
         Promise.resolve(
           fn({
             query: () => Promise.resolve([]),
-            findOne: () => Promise.resolve(teamRow),
+            // Team-extra P2-2: locked Courier row rechecked in tx.
+            findOne: (e: { name?: string }) =>
+              Promise.resolve(e?.name === 'Courier' ? courier : teamRow),
             create: (_e: unknown, dto: Record<string, unknown>) => ({ ...dto }),
+            delete: (_e: unknown, w: unknown) => {
+              deleted.push(w);
+              return Promise.resolve({ affected: 1 });
+            },
             save: (r: Record<string, unknown>) => {
               if (r.action) audits.push(r);
               return Promise.resolve(r);
@@ -365,7 +371,9 @@ describe('company-courier step-up + activity-owner only', () => {
     const out = await w.remove(w.owner);
     expect(out.removed).toBe(true);
     expect(w.courier.companyId).toBeNull();
-    expect(w.deleted).toHaveLength(1);
+    // Atomic removal: team row + employee option toggles.
+    expect(w.deleted).toHaveLength(2);
+    expect(w.deleted[1]).toMatchObject({ scope: 'employee' });
     const audit = w.audits.find(
       (a) => a.action === 'delivery_company.courier_removed',
     );

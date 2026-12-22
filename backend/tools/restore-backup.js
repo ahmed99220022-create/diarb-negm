@@ -175,6 +175,12 @@ function idempotencyTableToCreate(manifestTableNames) {
  *  migrations/auth-extra-phone-claims.sql + the two FKs from
  *  ultimate-db-hardening.sql (guarded: users must exist). */
 const RUNTIME_CLEAR_TABLES = [
+  // Adv7-backup P2-11: pre-exclusion/crafted backup rows for
+  // idempotency/backup-registry must not resurrect replay
+  // claims or a backup registry (recreated empty instead).
+  'action_idempotency_records',
+  'platform_backups',
+  'platform_backup_chunks',
   'phone_claims',
   // Coverage P1-9: session/OTP/lockout hashes from a
   // pre-exclusion backup are never inserted (see AUTH_RUNTIME_DDL).
@@ -634,16 +640,26 @@ function manifestProblems(doc) {
     /\b(COPY\b[^;]*\bPROGRAM\b|dblink|pg_read_file|pg_read_binary_file|pg_ls_dir|lo_export|lo_import|ALTER\s+SYSTEM|CREATE\s+EXTENSION|pg_stat_file|COPY\b[^;]*\b(TO|FROM)\s+')/i;
   const objs = (doc.manifest && doc.manifest.schema_objects) || {};
   const sqlFields = [];
-  for (const fn of objs.functions || []) sqlFields.push(['function ' + fn.name, fn.definition || fn.body || '']);
-  for (const tr of objs.triggers || []) sqlFields.push(['trigger ' + tr.name, tr.definition || '']);
-  for (const d of objs.domains || []) sqlFields.push(['domain ' + d.name, d.default || '']);
+  for (const fn of objs.functions || [])
+    sqlFields.push(['function ' + fn.name, fn.definition || fn.body || '']);
+  for (const tr of objs.triggers || [])
+    sqlFields.push(['trigger ' + tr.name, tr.definition || '']);
+  for (const d of objs.domains || [])
+    sqlFields.push(['domain ' + d.name, d.default || '']);
   for (const t of tables) {
-    for (const c of t.constraints || []) sqlFields.push(['constraint ' + (c.name || ''), c.definition || '']);
-    for (const col of t.columns || []) sqlFields.push(['column default ' + t.name + '.' + col.name, col.default || '']);
+    for (const c of t.constraints || [])
+      sqlFields.push(['constraint ' + (c.name || ''), c.definition || '']);
+    for (const col of t.columns || [])
+      sqlFields.push([
+        'column default ' + t.name + '.' + col.name,
+        col.default || '',
+      ]);
   }
   for (const [where, sql] of sqlFields) {
     if (sql && DANGEROUS.test(String(sql)))
-      problems.push(`${where}: dangerous SQL construct refused (host-escape/exfiltration pattern)`);
+      problems.push(
+        `${where}: dangerous SQL construct refused (host-escape/exfiltration pattern)`,
+      );
   }
   return problems;
 }
@@ -820,10 +836,20 @@ async function main() {
       // may be created cluster-wide from a manifest.
       if (
         !/^[a-z_][a-z0-9_]{0,62}$/.test(role) ||
-        ['postgres', 'supabase_admin', 'supabase_auth_admin', 'supabase_storage_admin', 'service_role', 'authenticator', 'pg_signal_backend'].includes(role)
+        [
+          'postgres',
+          'supabase_admin',
+          'supabase_auth_admin',
+          'supabase_storage_admin',
+          'service_role',
+          'authenticator',
+          'pg_signal_backend',
+        ].includes(role)
       ) {
         uncreatableRoles.add(role);
-        console.warn(`policy role ${role} refused: not a plain non-privileged role name`);
+        console.warn(
+          `policy role ${role} refused: not a plain non-privileged role name`,
+        );
         continue;
       }
       try {

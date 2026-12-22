@@ -54,8 +54,37 @@ import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { isLocalDevEnv } from '../prod-env';
 import { parseOpsBool } from '../env-bool';
+import { AsyncLocalStorage } from 'async_hooks';
+import {
+  bumpFencingToken,
+  createFencingContext,
+  dispatchExternalAlert,
+  flushExternalAlerts,
+  insertDedupedNotification,
+  recordOpsOutcome,
+  recordSchedulerTaskOutcome,
+  recordSchedulerTaskSkip,
+  resolveDrainTimeoutMs,
+  resolveHeartbeatMs,
+  unlockedFencingContext,
+  type FencingContext,
+} from '../reliability';
 
-export type DailyTask = () => Promise<unknown>;
+/** Reliability8 P2-11: a task that swallowed per-item errors
+ *  into its report is NOT a scheduler success. */
+export function schedulerTaskResultFailed(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false;
+  const r = result as Record<string, unknown>;
+  if (Array.isArray(r.errors) && r.errors.length > 0) return true;
+  if (Array.isArray(r.failed) && r.failed.length > 0) return true;
+  if (typeof r === 'object' && r.ok === false) return true;
+  return false;
+}
+
+/** Reliability7 P1-1: tasks receive the fencing context and must
+ *  assert/verify it at commit points; () => ... tasks remain valid. */
+export type DailyTask = (ctx: FencingContext) => Promise<unknown>;
+export type SchedulerTaskContext = FencingContext;
 /** Final-security task classification. `exclusive` tasks contain
  *  check-then-act / notify-then-claim steps that are NOT safe under
  *  concurrent execution, so they must fail CLOSED when the
@@ -333,7 +362,11 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  SCHEDULER_MAX_CONCURRENT_LOCKS clamps to 1..4, default 2 — the
    *  pool budget in scale-config.ts reserves for this bound. */
   private lockSlotsInUse = 0;
-  private lockSlotWaiters: Array<{ resolve: () => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }> = [];
+  private lockSlotWaiters: Array<{
+    resolve: () => void;
+    reject: (e: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
   private inFlight = new Set<Promise<unknown>>();
   private async acquireLockSlot(): Promise<() => void> {
     const raw = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
@@ -343,10 +376,16 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // C3: bounded wait — a zombie holding slots must not queue
       // every later task forever; timeout skips this tick.
       await new Promise<void>((resolve, reject) => {
-        const waiter = { resolve, reject, timer: setTimeout(() => {
-          this.lockSlotWaiters = this.lockSlotWaiters.filter((w) => w !== waiter);
-          reject(new Error('scheduler lock-slot wait timed out'));
-        }, 5 * 60_000) };
+        const waiter = {
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            this.lockSlotWaiters = this.lockSlotWaiters.filter(
+              (w) => w !== waiter,
+            );
+            reject(new Error('scheduler lock-slot wait timed out'));
+          }, 5 * 60_000),
+        };
         waiter.timer.unref?.();
         this.lockSlotWaiters.push(waiter);
       });
@@ -358,8 +397,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       if (released) return;
       released = true;
       const next = this.lockSlotWaiters.shift();
-      if (next) { clearTimeout(next.timer); next.resolve(); }
-      else this.lockSlotsInUse--;
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      } else this.lockSlotsInUse--;
     };
   }
   private lastRun: DailyJobReport | null = null;
@@ -386,27 +427,34 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     dedupeKey: string,
     bodyAr: string,
   ): Promise<void> {
+    recordOpsOutcome('scheduler', false);
+    // Reliability7 P1-2: DB-independent external alert FIRST (OFF
+    // by default) — when the DB itself is down the bell insert
+    // below cannot land, and this channel does not depend on it.
+    void dispatchExternalAlert({
+      type: 'scheduler_failure',
+      dedupeKey,
+      reasonCode: 'scheduler-task-failed',
+    });
     if (!this.ds) return;
     try {
       const owners = await this.ds.query<Array<{ id: string }>>(
         `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`,
       );
       for (const o of owners) {
-        const dup = await this.ds.query<unknown[]>(
-          `SELECT 1 FROM notifications
-            WHERE "userId" = $1 AND type = 'scheduler_failure' AND data->>'dedupeKey' = $2 LIMIT 1`,
-          [o.id, dedupeKey],
-        );
-        if (dup.length) continue;
-        await this.ds.query(
-          `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
-           VALUES ($1, 'scheduler_failure', $2, $3, $4::jsonb)`,
-          [
-            o.id,
-            'مهمة مجدولة فشلت — محتاجة متابعة',
+        // P2-10: atomic dedupe via unique index (weekly window).
+        await insertDedupedNotification(
+          (sql, params) =>
+            this.ds!.query(sql, params).then((rows) => ({
+              rows: rows as Array<Record<string, unknown>>,
+            })),
+          {
+            userId: o.id,
+            type: 'scheduler_failure',
+            titleAr: 'مهمة مجدولة فشلت — محتاجة متابعة',
             bodyAr,
-            JSON.stringify({ dedupeKey }),
-          ],
+            dedupeKey,
+          },
         );
       }
     } catch (e) {
@@ -441,14 +489,34 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  honoured SCHEDULER_LOCK=off there. Production-like (Railway
    *  markers included) and bare boots now fail closed, matching
    *  every other gate in prod-env.ts. */
+  /** Nesting depth of withDistributedLock in the current async
+   *  context. A lock taken INSIDE another locked run (daily tasks
+   *  run inside the daily-job lock) must not consume a second
+   *  concurrency slot: with the default cap of 2, one hung
+   *  exclusive daily task (zombie holding its slot until it
+   *  settles, i.e. possibly forever) plus the daily-job slot
+   *  deadlocked every following daily task on acquireLockSlot.
+   *  Nested runs are sequential inside their parent, so the slot
+   *  bound on independent lock holders is unchanged; the zombie
+   *  still holds its advisory lock, which is the exclusivity
+   *  mechanism. */
+  private lockNesting = new AsyncLocalStorage<number>();
   async withDistributedLock<T>(
     name: string,
-    fn: () => Promise<T>,
+    fn: (ctx: FencingContext) => Promise<T>,
     opts: SchedulerTaskOptions = {},
   ): Promise<DistributedLockResult<T>> {
+    const depth = this.lockNesting.getStore() ?? 0;
+    if (depth > 0) {
+      return this.lockNesting.run(depth + 1, () =>
+        this.withDistributedLockInner(name, fn, opts),
+      );
+    }
     const releaseSlot = await this.acquireLockSlot();
     try {
-      return await this.withDistributedLockInner(name, fn, opts);
+      return await this.lockNesting.run(1, () =>
+        this.withDistributedLockInner(name, fn, opts),
+      );
     } finally {
       releaseSlot();
     }
@@ -456,7 +524,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
 
   private async withDistributedLockInner<T>(
     name: string,
-    fn: () => Promise<T>,
+    fn: (ctx: FencingContext) => Promise<T>,
     opts: SchedulerTaskOptions = {},
   ): Promise<DistributedLockResult<T>> {
     const exclusive = opts.exclusive !== false;
@@ -486,7 +554,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       return {
         acquired: true,
         reason: 'unlocked-concurrent-safe',
-        result: await fn(),
+        result: await fn(unlockedFencingContext()),
       };
     }
     if (!this.ds || (lockOff && !lockRequired)) {
@@ -499,7 +567,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       return {
         acquired: true,
         reason: 'unlocked-non-production',
-        result: await fn(),
+        result: await fn(unlockedFencingContext()),
       };
     }
     const runner = this.ds.createQueryRunner();
@@ -527,16 +595,40 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       return {
         acquired: true,
         reason: 'unlocked-concurrent-safe',
-        result: await fn(),
+        result: await fn(unlockedFencingContext()),
       };
     }
     if (!locked) {
       await runner.release().catch(() => undefined);
       return { acquired: false, reason: 'lock-held' };
     }
+    // Reliability7 P1-1: DEFAULT pooled path gets heartbeat +
+    // fencing token like the dedicated leader lock; holder learns
+    // via ctx at commit points instead of silently double-running.
+    const query = (sql: string, params?: unknown[]) =>
+      runner.query(sql, params).then((rows) => ({
+        rows: rows as Array<Record<string, unknown>>,
+      }));
+    const fencingToken = await bumpFencingToken(query, name);
+    const ctx = createFencingContext({
+      name,
+      fencingToken,
+      query,
+      heartbeatMs: resolveHeartbeatMs(process.env.SCHEDULER_LOCK_HEARTBEAT_MS),
+      onLost: () => {
+        void dispatchExternalAlert({
+          type: 'scheduler_lock_lost',
+          dedupeKey: `lock-lost-${name}-${new Date().toISOString().slice(0, 13)}`,
+          reasonCode: 'heartbeat-lost',
+        });
+      },
+    });
     try {
-      return { acquired: true, result: await fn() };
+      const result = await fn(ctx);
+      ctx.assertCurrent();
+      return { acquired: true, result };
     } finally {
+      ctx.stop();
       let unlocked = false;
       try {
         const rows = (await runner.query(
@@ -668,8 +760,8 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // of freezing every later tick behind a hung task.
       const taskPromise = this.withDistributedLock(
         name,
-        () =>
-          runWithSchedulerTaskTimeout(name, fn, timeoutMs, {
+        (ctx) =>
+          runWithSchedulerTaskTimeout(name, () => fn(ctx), timeoutMs, {
             holdUntilSettled: exclusive,
             onTimeout: () => {
               if (exclusive) {
@@ -686,13 +778,21 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           }),
         { exclusive },
       )
-        .then(({ acquired, reason }) => {
-          if (!acquired)
+        .then(({ acquired, reason, result }) => {
+          if (acquired)
+            recordSchedulerTaskOutcome(
+              name,
+              !schedulerTaskResultFailed(result),
+            );
+          if (!acquired) {
+            recordSchedulerTaskSkip();
             console.error(
               `[interval-task ${name}] tick skipped (${reason ?? 'lock-held'}) — exclusive task fails closed`,
             );
+          }
         })
         .catch((e: unknown) => {
+          recordSchedulerTaskOutcome(name, false);
           const timedOut = e instanceof SchedulerTaskTimeoutError;
           console.error(
             `[interval-task ${name}] run ${timedOut ? 'timed out' : 'failed'}:`,
@@ -790,20 +890,51 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       w.reject(new Error('scheduler stopping'));
     }
   }
-  /** C3: wait (bounded) for in-flight tasks + daily run to settle. */
-  async drain(timeoutMs = 10_000): Promise<void> {
-    const pending = [...this.inFlight, ...(this.currentRun ? [this.currentRun] : [])];
+  /** C3 + reliability7 P1-6: bounded drain proportional to the
+   *  platform shutdown grace (SHUTDOWN_DRAIN_TIMEOUT_MS, default
+   *  25s, not a flat 10s); still-pending work is logged + alerted. */
+  async drain(timeoutMs: number = resolveDrainTimeoutMs()): Promise<void> {
+    const pending = [
+      ...this.inFlight,
+      ...(this.currentRun ? [this.currentRun] : []),
+    ];
     if (!pending.length) return;
+    let settled = false;
     await Promise.race([
-      Promise.allSettled(pending),
+      Promise.allSettled(pending).then(() => {
+        settled = true;
+      }),
       new Promise((r) => setTimeout(r, timeoutMs)),
     ]);
+    if (!settled) {
+      console.error(
+        `[scheduler] drain deadline ${timeoutMs}ms reached with ${pending.length} task(s) still in flight — shutdown proceeds, tasks may be cut`,
+      );
+      // Chaos proof 2026-12-21: fire-and-forget here loses the
+      // alert — shutdown proceeds to process exit before the
+      // webhook lands (loopback sink received nothing). Await it
+      // with a short bounded timeout; dispatch never throws.
+      await dispatchExternalAlert(
+        {
+          type: 'scheduler_drain_timeout',
+          dedupeKey: `drain-timeout-${new Date().toISOString().slice(0, 13)}`,
+          reasonCode: 'shutdown-drain-deadline',
+        },
+        { timeoutMs: 2000 },
+      );
+    }
   }
   /** Graceful shutdown (enableShutdownHooks in main.ts): timers stop
    *  with the module instead of firing into a closing DataSource. */
   async onModuleDestroy() {
     this.stop();
-    await this.drain();
+    // P2-3: scheduler drain + external-alert flush share ONE
+    // budget instead of each taking a full one sequentially.
+    const budget = resolveDrainTimeoutMs();
+    const startedAt = Date.now();
+    await this.drain(Math.floor(budget * 0.8));
+    const remaining = Math.max(0, budget - (Date.now() - startedAt));
+    if (remaining > 0) await flushExternalAlerts(remaining);
   }
 
   /** One full daily run. Concurrent callers share the in-flight run.
@@ -818,11 +949,23 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     const suspendEnabled = opts.suspend !== false;
     if (restoreWriteGateActive() && !this.currentRun) {
       const at = new Date().toISOString();
-      return { date: dayStr(now) ?? at.slice(0,10), startedAt: at, finishedAt: at, suspendEnabled,
-        graceExpired: [], suspended: [], suspensionSkipped: [], alreadySuspended: [],
-        suspendedTotal: 0, remindersSent: 0, remindersSkipped: 0, tasks: {},
-        skippedLocked: true, skippedReason: 'write-gate-active',
-        errors: ['skipped: write gate active (restore/wipe)'] };
+      return {
+        date: dayStr(now) ?? at.slice(0, 10),
+        startedAt: at,
+        finishedAt: at,
+        suspendEnabled,
+        graceExpired: [],
+        suspended: [],
+        suspensionSkipped: [],
+        alreadySuspended: [],
+        suspendedTotal: 0,
+        remindersSent: 0,
+        remindersSkipped: 0,
+        tasks: {},
+        skippedLocked: true,
+        skippedReason: 'write-gate-active',
+        errors: ['skipped: write gate active (restore/wipe)'],
+      };
     }
     if (this.currentRun) {
       // Audit-arch: a suspend-enabled caller (manual owner trigger /
@@ -858,17 +1001,19 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     const run = (async (): Promise<DailyJobReport> => {
       const { acquired, result, reason } = await this.withDistributedLock(
         'daily-job',
-        () =>
+        (ctx) =>
           this.executeDailyJob(
             report,
             today,
             dayOfMonth,
             dueSoonUntil,
             suspendEnabled,
+            ctx,
           ),
         { exclusive: true },
       );
       if (!acquired || !result) {
+        recordSchedulerTaskSkip();
         report.skippedLocked = true;
         report.skippedReason = reason ?? 'lock-held';
         report.finishedAt = new Date().toISOString();
@@ -894,6 +1039,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     dayOfMonth: number,
     dueSoonUntil: string,
     suspendEnabled: boolean,
+    ctx: FencingContext = unlockedFencingContext(),
   ): Promise<DailyJobReport> {
     try {
       // Owner-configurable grace period (2026-12-08): read once per
@@ -974,6 +1120,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             // Gap-ops H: per-vendor steps are single DB ops — cap
             // each at min(global limit, 5m) so one hung vendor
             // cannot stall the whole run for the full task limit.
+            ctx.assertCurrent(); // fencing commit point (P1-1)
             const expired = await runWithSchedulerTaskTimeout(
               `daily-expire-grace:${vendor.id}`,
               () => this.people.expireGrace(subscription.id, today),
@@ -1047,6 +1194,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
               // Gap ops F+H: snapshot decision re-verified against
               // fresh dues inside the sub-pay lock (paid during the
               // run => skipped), wrapped in the per-vendor timeout.
+              await ctx.verifyCurrent(); // fencing commit point (P1-1)
               const out = await runWithSchedulerTaskTimeout(
                 `daily-suspend:${vendor.id}`,
                 () =>
@@ -1072,6 +1220,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             const endsAt = summary?.endsAt ?? null;
             const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
             if (owedMonths > 0 || dueSoon) {
+              ctx.assertCurrent(); // fencing commit point (P1-1)
               const r = await runWithSchedulerTaskTimeout(
                 `daily-reminder:${vendor.id}`,
                 () => this.people.sendDueReminder(vendor.id),
@@ -1107,6 +1256,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // فوات يوم 1). البوابة (علامة آخر فترة + فحص
       // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
       // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
+      ctx.assertCurrent(); // fencing commit point (P1-1)
       const s = await runWithSchedulerTaskTimeout(
         'daily-commission-settlement',
         () => this.people.runMonthlyCommissionSettlement(),
@@ -1129,6 +1279,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
     }
     try {
+      ctx.assertCurrent(); // fencing commit point (P1-1)
       const r = await runWithSchedulerTaskTimeout(
         'daily-commission-reminders',
         () => this.people.runCommissionReminderSweep(today),
@@ -1147,6 +1298,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       report.errors.push(arabicDiagnosticError('تذكيرات العمولة'));
     }
     try {
+      ctx.assertCurrent(); // fencing commit point (P1-1)
       const a = await runWithSchedulerTaskTimeout(
         'daily-activation-sweep',
         () => this.people.runActivationSweep(today),
@@ -1165,6 +1317,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     // following tasks still run.
     for (const [name, { fn, timeoutMs, exclusive }] of this.tasks) {
       if (exclusive && this.zombieDailyTasks.has(name)) {
+        recordSchedulerTaskOutcome(`daily:${name}`, false);
         report.tasks[name] = {
           ok: false,
           error: arabicDiagnosticError(
@@ -1183,6 +1336,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         // on EVERY replica (lock-held skip), not only in this
         // process. The report still records the timeout
         // promptly; the locked work continues in background.
+        ctx.assertCurrent(); // fencing commit point (P1-1)
         const lockedWork: Promise<unknown> = exclusive
           ? this.withDistributedLock(`daily-task:${name}`, fn, {
               exclusive: true,
@@ -1196,7 +1350,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
               }
               return result;
             })
-          : fn();
+          : fn(ctx);
         const result = await runWithSchedulerTaskTimeout(
           name,
           () => lockedWork,
@@ -1215,6 +1369,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           },
         );
         report.tasks[name] = { ok: true, result: result ?? null };
+        recordSchedulerTaskOutcome(
+          `daily:${name}`,
+          !schedulerTaskResultFailed(result),
+        );
       } catch (e: unknown) {
         console.error(
           `[daily-job] task ${name} failed:`,
@@ -1235,6 +1393,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     report.suspendedTotal =
       report.suspended.length + report.alreadySuspended.length;
     this.lastRun = report;
+    recordSchedulerTaskOutcome('daily-job', !report.errors.length);
     if (report.errors.length) {
       void this.notifyOwnersFailure(
         `daily-job-${report.date}`,

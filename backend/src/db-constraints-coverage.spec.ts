@@ -53,7 +53,7 @@ const ckRows = [
 describe('db constraints coverage', () => {
   it('every class-B column has an FK_dbh constraint with its classified delete policy', () => {
     const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
-    expect(classB.length).toBe(34); // +card gateway (4) +RC-F1 settlement_lines.settlementId +auth-extra phone_claims (2)
+    expect(classB.length).toBe(36); // +wallet_ledger.reversesEntryId +orders.couponId (semantic2)
     for (const c of classB) {
       // Coverage P2-9: platform_backup_chunks.backupId is the one
       // class-B column whose FK is NOT FK_dbh_-owned —
@@ -92,7 +92,7 @@ describe('db constraints coverage', () => {
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(190); // +content_translations.reviewedBy +auth-extra phone_claims (2) +booking_waitlist (4) +wallet_ledger.bookingId scan row (adv6; pin was stale by 1); entityId is D polymorphic, unscanned
+    expect(expected.length).toBe(197); // +7 semantic2 rows (reversesEntryId + 6 late-classified); was 190: // +content_translations.reviewedBy +auth-extra phone_claims (2) +booking_waitlist (4) +wallet_ledger.bookingId scan row (adv6; pin was stale by 1); entityId is D polymorphic, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
@@ -158,7 +158,7 @@ describe('db constraints coverage', () => {
     const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
-    expect(fkRows.length).toBe(33); // 34 class-B minus platform_backup_chunks (FK_platform_backup_chunks_backup-owned, coverage P2-9)
-    expect(ckRows.length).toBe(146); // +card gateway (5) +RC-F1 (2) +audit_log.seq +adv6 stage2/pre-stage numeric CHECKs (14)
+    expect(fkRows.length).toBe(35); // 36 class-B minus platform_backup_chunks (FK_platform_backup_chunks_backup-owned, coverage P2-9)
+    expect(ckRows.length).toBe(150); // +4 semantic2 stage3 numeric CHECKs (couponMinSubtotal, addresses lat/lng, fencing token)
   });
 });

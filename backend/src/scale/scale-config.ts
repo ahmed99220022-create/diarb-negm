@@ -228,8 +228,12 @@ export interface DbPoolBudget {
   ceiling: number;
   ceilingSource: 'env' | 'supabase-session-pooler' | 'none';
   bootReserve: number;
-  /** 1 when SCHEDULER_LOCK_DATABASE_URL gives the scheduler its
-   *  own client outside the pool, else 0 (pooled lock). */
+  /** Reliability7 P2-7: raw-pg clients outside the pool per
+   *  replica (pre-ORM passes, watchdog/restore helpers) — total
+   *  across replicas, counted in `total`. */
+  rawClientReserve: number;
+  /** Per-replica concurrent scheduler-lock bound (inside the pool
+   *  when pooled; replicas x bound outside it when dedicated). */
   schedulerLockReserve: number;
   /** replicas x max + reserves. */
   total: number;
@@ -416,9 +420,17 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
     Number.isFinite(schedRaw) && schedRaw >= 1
       ? Math.min(4, Math.floor(schedRaw))
       : 2;
-  // Pooled lock holders live INSIDE replicas x max, so only a
-  // dedicated lock URL adds connections beyond the pool total.
-  const reserved = DB_BOOT_RESERVE + (lockUrlSet ? schedulerLockReserve : 0);
+  // Reliability7 P2-7: reserves are PER REPLICA — every replica
+  // runs its own boot-leader client and raw-pg passes, and a
+  // dedicated lock URL means replicas x bound lock clients, not
+  // one global client. Pooled lock holders live INSIDE
+  // replicas x max, so only a dedicated lock URL adds beyond it.
+  const bootReserve = replicas * DB_BOOT_RESERVE;
+  const rawClientReserve = replicas * 1;
+  const reserved =
+    bootReserve +
+    rawClientReserve +
+    (lockUrlSet ? replicas * schedulerLockReserve : 0);
   if (ceiling > 0 && replicas * max + reserved > ceiling) {
     if (!maxExplicit) {
       // At least 1: even when replicas alone bust the ceiling,
@@ -465,7 +477,8 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
     replicasAssumed,
     ceiling,
     ceilingSource,
-    bootReserve: DB_BOOT_RESERVE,
+    bootReserve,
+    rawClientReserve,
     schedulerLockReserve,
     total,
     headroom: ceiling > 0 ? ceiling - total : null,

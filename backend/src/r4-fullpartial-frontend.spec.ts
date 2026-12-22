@@ -68,6 +68,8 @@ function ctxFor(lang: 'ar' | 'en'): PlanCtx {
           .replace(/'/g, "\\'"),
       ),
     dnPick: (ar: string, en: string) => (lang === 'en' ? en || ar : ar || en),
+    dnPickContent: (ar: string, en: string) =>
+      lang === 'en' ? en || ar : ar || en,
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(
@@ -280,6 +282,9 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
       methodLabel: (m: string) => m,
       paidBadge: () => '',
       refundBtnHTML: () => '',
+      escJs: (s: string | number | null | undefined) => esc(String(s ?? '')),
+      dnPick: (ar: string) => ar,
+      dnPickContent: (ar: string) => ar,
     };
     const vmCtx = vm.createContext(sandbox);
     vm.runInContext(
@@ -354,6 +359,7 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
       S: { catByUuid: { 'cat-1': 'food' } },
       bizOf: (id: string) => (mirror && mirror.id === id ? mirror : null),
       dnPick: (ar: string) => ar,
+      dnPickContent: (ar: string) => ar,
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(

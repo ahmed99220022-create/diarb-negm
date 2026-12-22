@@ -71,6 +71,71 @@ function parseTableList(value) {
   return names;
 }
 
+// Adv7-backup P2-11: staging expiry in schema COMMENT (7d);
+// --cleanup-expired-staging drops only expired restore_*.
+function stagingExpiryComment(now = new Date(), days = 7) {
+  const expires = new Date(now.getTime() + days * 24 * 3600 * 1000);
+  return `diarb-negm partial-restore staging; created_at=${now.toISOString()}; expires_at=${expires.toISOString()}`;
+}
+function stagingCommentExpired(comment, now = new Date()) {
+  const m = /expires_at=([0-9T:.Z+-]+)/.exec(String(comment || ''));
+  if (!m) return null;
+  const t = Date.parse(m[1]);
+  return Number.isFinite(t) ? t <= now.getTime() : null;
+}
+async function cleanupExpiredStaging(argv) {
+  const opt = (name) => {
+    const i = argv.indexOf(name);
+    return i > -1 ? argv[i + 1] : null;
+  };
+  const url =
+    process.env.PARTIAL_RESTORE_DATABASE_URL ||
+    process.env.RESTORE_DATABASE_URL;
+  if (!url) {
+    console.error('REFUSING: PARTIAL_RESTORE_DATABASE_URL is required');
+    process.exit(2);
+  }
+  const targetDb = (() => {
+    try {
+      return new URL(url).pathname.replace(/^\//, '');
+    } catch {
+      return '';
+    }
+  })();
+  if (opt('--confirm-target') !== targetDb) {
+    console.error(
+      `REFUSING: pass --confirm-target=${targetDb} (expired restore_* staging schemas will be dropped there)`,
+    );
+    process.exit(2);
+  }
+  const client = new Client(
+    restoreConnectionConfig(url, {
+      allowInsecureRemote: argv.includes('--allow-insecure-remote'),
+    }),
+  );
+  await client.connect();
+  try {
+    const res = await client.query(
+      "SELECT n.nspname AS name, obj_description(n.oid, 'pg_namespace') AS comment FROM pg_namespace n WHERE n.nspname LIKE 'restore_%'",
+    );
+    const dropped = [];
+    const kept = [];
+    for (const row of res.rows) {
+      if (!/^restore_[a-z0-9_]{1,48}$/.test(row.name)) continue;
+      const expired = stagingCommentExpired(row.comment);
+      if (expired === true) {
+        await client.query(`DROP SCHEMA ${quoteIdent(row.name)} CASCADE`);
+        dropped.push(row.name);
+      } else kept.push({ schema: row.name, expired });
+    }
+    console.log(
+      JSON.stringify({ staging_cleanup: { dropped, kept } }, null, 2),
+    );
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 function validateStagingSchema(name) {
   if (typeof name !== 'string' || !/^restore_[a-z0-9_]{1,48}$/.test(name)) {
     throw new Error(
@@ -205,6 +270,8 @@ function stagingIndexDefinition(def, schema, table) {
 
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv.includes('--cleanup-expired-staging'))
+    return cleanupExpiredStaging(argv);
   const file = argv.find((a) => !a.startsWith('--'));
   const opt = (name) => {
     const i = argv.indexOf(name);
@@ -214,7 +281,9 @@ async function main() {
   const allowPlaintext = argv.includes('--allow-plaintext');
   const expectedSha = opt('--sha256');
   if (!expectedSha && !dryRun && !argv.includes('--allow-unverified-sha')) {
-    console.error('REFUSING: --sha256 <recorded fingerprint> is required for a writing partial restore (or --allow-unverified-sha explicitly)');
+    console.error(
+      'REFUSING: --sha256 <recorded fingerprint> is required for a writing partial restore (or --allow-unverified-sha explicitly)',
+    );
     process.exit(2);
   }
   const url =
@@ -322,7 +391,13 @@ async function main() {
     console.error(`PARTIAL RESTORE TARGET REFUSED — ${e.message}`);
     process.exit(1);
   }
-  const targetDb = (() => { try { return new URL(url).pathname.replace(/^\//, ''); } catch { return ''; } })();
+  const targetDb = (() => {
+    try {
+      return new URL(url).pathname.replace(/^\//, '');
+    } catch {
+      return '';
+    }
+  })();
   if (opt('--confirm-target') !== targetDb) {
     console.error(
       `REFUSING: pass --confirm-target=${targetDb} to confirm the target database (staging schema ${schema} will be created there)`,
@@ -347,6 +422,9 @@ async function main() {
     await client.query(
       `REVOKE ALL ON SCHEMA ${quoteIdent(schema)} FROM PUBLIC`,
     );
+    await client.query(`COMMENT ON SCHEMA ${quoteIdent(schema)} IS $1`, [
+      stagingExpiryComment(),
+    ]);
     const objs = doc.manifest.schema_objects || {};
     const stagingTypes = new Set();
     for (const en of objs.enums || []) {
@@ -615,4 +693,6 @@ module.exports = {
   stagingDefault,
   stagingFkDefinition,
   stagingIndexDefinition,
+  stagingExpiryComment,
+  stagingCommentExpired,
 };

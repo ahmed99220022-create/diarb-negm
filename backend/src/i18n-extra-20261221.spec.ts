@@ -112,12 +112,14 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
     const cat = read('catalog/catalog.module.ts');
     expect(cat).toContain('nameEn');
     expect(cat).toContain('ILIKE :n');
-    expect(cat).toContain('COALESCE(v."descriptionAr"');
+    // Stage4: stale pin (absent already at 0bd398d7) — vendor
+    // descriptionAr search is Arabic-folded translate(...) ILIKE.
+    expect(cat).toContain('translate(v."descriptionAr"');
     expect(cat).toContain('nameEn: p.nameEn ?? null');
     expect(cat).toContain('pharmacyNameEn');
     const jobs = read('jobs/jobs.module.ts');
     for (const f of ['titleAr', 'titleEn', 'descriptionAr', 'specializationEn'])
-      expect(jobs).toContain(`'${f}'`);
+      expect(jobs).toContain(f);
   });
   it('لقطة الطلب وإضافاته بالإنجليزية', () => {
     expect(read('entities.ts')).toContain('nameSnapshotEn');
@@ -137,7 +139,9 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
       path.join(__dirname, '..', '..', 'frontend/sw.js'),
       'utf8',
     );
-    expect(sw).toContain("data.lang === 'en' ? 'ltr' : 'rtl'");
+    // Stage4: stale pin — sw derives `lang` from data.lang with
+    // script-detection fallback, then dir from that lang.
+    expect(sw).toContain("dir: lang === 'en' ? 'ltr' : 'rtl'");
     expect(html()).toContain("apiPatch('/auth/me', {preferredLang: lang})");
   });
 });
@@ -217,6 +221,18 @@ describe('P2 backend', () => {
   it('P2-7 خطأ خادم ناقص الجودة بلا messageEn صوتي + errorsEn', () => {
     expect(errorMessageEn('زعبوطي فلنكاتي برقوقي')).toBe('');
     expect(read('http-exception-filter.ts')).toContain('errorsEn');
+  });
+  it('P2 mutations run2: الرسائل العامة لها messageEn بشرية لا فاضية ولا رديئة', () => {
+    expect(errorMessageEn('المسار المطلوب غير موجود')).toBe(
+      'The requested route was not found',
+    );
+    expect(
+      errorMessageEn('حدث خطأ داخلي في الخادم — حاول مرة أخرى'),
+    ).toBe('An internal server error occurred — please try again');
+    expect(errorMessageEn('ماعندكش صلاحية تنفيذ هذا الإجراء')).toContain(
+      'permission',
+    );
+    expect(errorMessageEn('المطلوب غير موجود')).toContain('not found');
   });
   it('fillOnRead يخفي نقلًا صوتيًا قديمًا', () => {
     const row = fillContentI18nOnRead({

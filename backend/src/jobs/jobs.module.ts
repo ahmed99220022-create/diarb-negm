@@ -29,6 +29,7 @@ import {
   Repository,
   QueryFailedError,
   DataSource,
+  type EntityManager,
   In,
   LessThan,
   MoreThanOrEqual,
@@ -84,6 +85,7 @@ import {
   normalizePendingTerms,
 } from '../vendor-activation';
 import { dayStr } from '../common';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import { HttpException } from '@nestjs/common';
 import { isCategoryActive } from '../category-gates';
 import { sniffImageType, sanitizeImageBytes } from '../image-sanitize';
@@ -353,7 +355,8 @@ export class UpdateApplicationDto {
  *  stored and returned. `note` is the frontend's field name; the
  *  column stays `notes` (both names are returned). */
 export class CreateSeekerDto {
-  @IsString() @MaxLength(255) name!: string;
+  // adv8 P2-11: optional — the account name is authoritative.
+  @IsOptional() @IsString() @MaxLength(255) name?: string;
   @IsOptional() @IsString() @MaxLength(255) title?: string;
   @IsOptional() @IsString() @MaxLength(255) specialization?: string;
   @IsOptional() @IsString() @MaxLength(5000) experience?: string;
@@ -364,10 +367,20 @@ export class CreateSeekerDto {
 }
 
 // شكل الوظيفة كما تُرسل للواجهة (بلا حقول داخلية).
+function staleMarkers(rec: Record<string, unknown>) {
+  if (!Array.isArray(rec.translationStaleFields)) return {};
+  const out: Record<string, unknown> = {
+    translationStaleFields: rec.translationStaleFields,
+  };
+  for (const f of rec.translationStaleFields as string[])
+    out[`${f}TranslationStale`] = true;
+  return out;
+}
 function presentJob(j: Job) {
   // الأصل حرفيًا في حقله والترجمة في حقلها المنفصل *En — اختيار
   // لغة المشاهد يعرض من الحقلين ولا يستبدل الأصل بترجمته.
   return {
+    ...staleMarkers(j as unknown as Record<string, unknown>),
     id: j.id,
     title: j.title,
     titleAr: j.titleAr ?? null,
@@ -407,6 +420,7 @@ function presentJob(j: Job) {
 // أبدًا — null + phoneVisible: false؛ أي مسجَّل يشوفه زي قبل كده.
 function presentSeeker(s: SeekerProfile, phoneVisible = false) {
   return {
+    ...staleMarkers(s as unknown as Record<string, unknown>),
     id: s.id,
     // adv5 jobs P2-12: userId was published to guests — an account
     // identifier nobody needs to contact a seeker (phone is the
@@ -425,8 +439,10 @@ function presentSeeker(s: SeekerProfile, phoneVisible = false) {
     phone: phoneVisible ? (s.phone ?? null) : null,
     phoneVisible,
     area: s.area ?? null,
-    notes: s.notes ?? null,
-    note: s.notes ?? null,
+    // Depths P2-5: free-text notes may carry a phone/address — same
+    // signed-in-only rule as the phone itself («أرقام للمسجلين بس»).
+    notes: phoneVisible ? (s.notes ?? null) : null,
+    note: phoneVisible ? (s.notes ?? null) : null,
     expiresAt: s.expiresAt ?? null,
     createdAt: s.createdAt,
   };
@@ -775,9 +791,12 @@ export class JobsService {
    *  list, expose or harvest applications (name/phone/CV) — the
    *  same rule drugs/price-compare already apply. Missing category
    *  rows fail CLOSED (category-gates philosophy). */
-  private async jobVendorEligible(v: Vendor | null): Promise<boolean> {
+  private async jobVendorEligible(
+    v: Vendor | null,
+    catsRepo?: Repository<Category>,
+  ): Promise<boolean> {
     if (!v || v.status !== 'approved') return false;
-    const cats = this.ds.getRepository(Category);
+    const cats = catsRepo ?? this.ds.getRepository(Category);
     const [jobsCat, vendorCat] = await Promise.all([
       cats.findOne({ where: { slug: 'jobs' } }),
       cats.findOne({ where: { id: v.categoryId } }),
@@ -831,6 +850,41 @@ export class JobsService {
     }
   }
 
+  /** adv8 P2-7: lock the eligibility rows (vendor + jobs/vendor
+   *  categories) inside the caller's transaction, in a fixed order
+   *  (vendor, then categories by id), and return the locked vendor.
+   *  applyJob/updateJob used to re-read eligibility unlocked: a
+   *  suspension/section-disable committing between the read and the
+   *  insert still harvested a CV / reopened the job. With the rows
+   *  locked, the disabling writer waits for this transaction, so
+   *  the eligibility decision and the write are atomic together. */
+  private async lockJobEligibilityRows(
+    tx: EntityManager,
+    vendorId: string,
+  ): Promise<Vendor | null> {
+    const vendor = await tx
+      .getRepository(Vendor)
+      .createQueryBuilder('v')
+      .setLock('pessimistic_write')
+      .where('v.id = :id', { id: vendorId })
+      .getOne();
+    if (!vendor) return null;
+    const catQb = tx
+      .getRepository(Category)
+      .createQueryBuilder('c')
+      .setLock('pessimistic_write');
+    if (vendor.categoryId && UUID_RE.test(vendor.categoryId)) {
+      catQb.where('(c.slug = :slug OR c.id = :catId)', {
+        slug: 'jobs',
+        catId: vendor.categoryId,
+      });
+    } else {
+      catQb.where('c.slug = :slug', { slug: 'jobs' });
+    }
+    await catQb.orderBy('c.id', 'ASC').getMany();
+    return vendor;
+  }
+
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
   async listJobs(
     specialization?: unknown,
@@ -852,25 +906,29 @@ export class JobsService {
         take: pg.take,
         skip: pg.skip,
       } as never);
-      const out: ReturnType<typeof presentJob>[] = [];
+      const eligible: Job[] = [];
       for (const j of rows as never[]) {
         const v = await this.vendors.findOne({
           where: { id: (j as { vendorId: string }).vendorId },
         });
         if (v && (await this.jobVendorEligible(v)) && this.jobIsOpen(j))
-          out.push(presentJob(j));
+          eligible.push(j);
       }
-      return out;
+      // i18n8 stale-rest: stale manual job twins masked publicly.
+      return (await fillRowsWithStaleMask(this.ds, 'jobs', eligible)).map(
+        presentJob,
+      );
     }
     const qb = this.jobs
       .createQueryBuilder('j')
       .where(
-        `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = j."vendorId"
+        `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = j."vendorId"::text
            AND v.status = 'approved'
            AND v."activityFrozen" IS NOT TRUE
            AND ${JOB_VENDOR_POWERS_SQL}
            AND EXISTS (SELECT 1 FROM categories c
-             WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE))`,
+             WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE
+             AND COALESCE(c.slug, '') NOT IN ('government', 'news')))`,
         { jobsToday: today },
       )
       .andWhere(
@@ -942,7 +1000,7 @@ export class JobsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return list.map(presentJob);
+    return (await fillRowsWithStaleMask(this.ds, 'jobs', list)).map(presentJob);
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with
@@ -982,7 +1040,7 @@ export class JobsService {
       !(await this.jobVendorEligible(v))
     )
       throw new NotFoundException('الوظيفة غير موجودة');
-    return presentJob(j);
+    return presentJob((await fillRowsWithStaleMask(this.ds, 'jobs', [j]))[0]);
   }
 
   /** R35 (S4-D04): a vendor edits ONE of his own jobs (admin: any).
@@ -1000,28 +1058,104 @@ export class JobsService {
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     if (v) this.assertVendorMayPublishJobs(v, user);
     await this.assertJobsSectionActive();
+    // adv7 P2-1: updateJob never re-checked vendor eligibility —
+    // a job whose activity moved to government/news (or a disabled
+    // section) could be edited/reopened into a board row that the
+    // single read then hides. Closing stays allowed; anything
+    // that leaves the job open requires full eligibility.
+    if ((dto.status ?? j.status ?? 'open') === 'open') {
+      await this.assertJobVendorEligible(v);
+    }
     // adv5 P2-10: whitespace-only title, and companyName impersonation
     // (a job could claim to be another company / the platform).
     // companyName is the vendor's own name, always — the DTO field is
     // accepted for form compatibility and ignored when it differs.
+    // adv8 P2-7: build a PATCH of only the fields the caller sent.
+    // The old code merged the DTO into the stale pre-read `j` and
+    // then assigned EVERY field onto the locked row, so two
+    // concurrent edits silently lost the first one's changes.
+    const patch: Partial<Job> = {};
     if (dto.title !== undefined) {
       if (!dto.title.trim())
         throw new BadRequestException('عنوان الوظيفة إجباري');
-      j.title = dto.title.trim();
+      patch.title = dto.title.trim();
     }
-    if (v) j.companyName = v.nameAr;
+    if (v) patch.companyName = v.nameAr;
     if (dto.status !== undefined) {
-      j.status = dto.status;
-      j.closedAt = dto.status === 'closed' ? new Date() : null;
+      patch.status = dto.status;
+      patch.closedAt = dto.status === 'closed' ? new Date() : null;
     }
     const exp = this.parseJobExpiry(dto.expiresAt);
-    if (exp !== undefined) j.expiresAt = exp;
-    if (dto.location !== undefined) j.location = dto.location;
-    if (dto.type !== undefined) j.type = dto.type;
-    if (dto.salaryText !== undefined) j.salaryText = dto.salaryText;
-    if (dto.description !== undefined) j.description = dto.description;
-    if (dto.specialization !== undefined) j.specialization = dto.specialization;
-    const savedJob = await this.jobs.save(j);
+    if (exp !== undefined) patch.expiresAt = exp;
+    if (dto.location !== undefined) patch.location = dto.location;
+    if (dto.type !== undefined) patch.type = dto.type;
+    if (dto.salaryText !== undefined) patch.salaryText = dto.salaryText;
+    if (dto.description !== undefined) patch.description = dto.description;
+    if (dto.specialization !== undefined)
+      patch.specialization = dto.specialization;
+    const assertNotExpiredOpen = (row: Job) => {
+      // adv7 P2-1: reopening (or keeping open) an expired job with
+      // no new future expiry "succeeded" while serving nothing.
+      if (
+        (row.status ?? 'open') === 'open' &&
+        row.expiresAt &&
+        new Date(row.expiresAt).getTime() <= Date.now()
+      ) {
+        throw new BadRequestException(
+          'الوظيفة دي انتهت — حدّد تاريخ انتهاء جديد في المستقبل عشان تفتحها تاني',
+        );
+      }
+    };
+    // Pre-check on the read row (fast 400); the authoritative check
+    // runs again on the locked row inside the transaction.
+    assertNotExpiredOpen({ ...j, ...patch } as Job);
+    // adv7 P2-2: full-row save of the stale read resurrected a
+    // concurrently deleted job. Lock the row, re-read, apply the
+    // edited fields onto the locked row; gone = 404.
+    let savedJob: Job;
+    if (typeof this.ds?.transaction === 'function') {
+      savedJob = await this.ds.transaction(async (tx) => {
+        const locked = await tx
+          .getRepository(Job)
+          .createQueryBuilder('j')
+          .setLock('pessimistic_write')
+          .where('j.id = :id', { id })
+          .getOne();
+        if (!locked) throw new NotFoundException('الوظيفة غير موجودة');
+        // adv8 P2-7: eligibility re-proven under vendor/category
+        // row locks when the result stays open — a suspension or
+        // section-disable racing this edit can no longer commit
+        // between the pre-check and the write.
+        const resultingStatus = patch.status ?? locked.status ?? 'open';
+        if (resultingStatus === 'open') {
+          const lockedVendor = await this.lockJobEligibilityRows(
+            tx,
+            locked.vendorId,
+          );
+          if (
+            !lockedVendor ||
+            !(await this.jobVendorEligible(
+              lockedVendor,
+              tx.getRepository(Category),
+            ))
+          ) {
+            throw new ForbiddenException(
+              'الوظائف متاحة للأنشطة المعتمدة في قسم مفعّل بس — النشاط ده لسه مش معتمد أو القسم معطّل',
+            );
+          }
+          if (lockedVendor) patch.companyName = lockedVendor.nameAr;
+        }
+        Object.assign(locked, patch);
+        assertNotExpiredOpen(locked);
+        return tx.getRepository(Job).save(locked);
+      });
+    } else if (typeof this.jobs.update === 'function') {
+      const upd = await this.jobs.update({ id }, patch);
+      if (!upd.affected) throw new NotFoundException('الوظيفة غير موجودة');
+      savedJob = { ...j, ...patch } as Job;
+    } else {
+      savedJob = await this.jobs.save({ ...j, ...patch } as Job);
+    }
     // Sections audit: an owner edit to a vendor's job was silent.
     if (v && v.ownerId !== user.id) {
       await this.notify(
@@ -1341,6 +1475,30 @@ export class JobsService {
               throw new BadRequestException(
                 'الوظيفة دي اتقفلت أو انتهت — مش بتستقبل تقديمات',
               );
+            // adv7 P2-2: employer eligibility re-proven INSIDE the
+            // insert transaction on fresh rows — suspension /
+            // freeze / section disable in the window between the
+            // pre-checks and the insert no longer harvests a CV.
+            // adv8 P2-7: vendor/category rows LOCKED, not just
+            // re-read — a concurrent suspension/disable commits
+            // only after this application decision is final.
+            const freshVendor = await this.lockJobEligibilityRows(
+              tx,
+              lockedJob.vendorId,
+            );
+            if (isActivityFrozen(freshVendor))
+              throw new BadRequestException(
+                ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
+              );
+            if (!this.vendorMayPublishJobs(freshVendor))
+              throw new NotFoundException('الوظيفة غير موجودة');
+            if (
+              !(await this.jobVendorEligible(
+                freshVendor,
+                tx.getRepository(Category),
+              ))
+            )
+              throw new NotFoundException('الوظيفة غير موجودة');
             const dup = await tx
               .getRepository(JobApplication)
               .findOne({ where: { jobId, userId: user.id } });
@@ -1509,13 +1667,19 @@ export class JobsService {
         take: pg.take,
         skip: pg.skip,
       } as never);
-      return (rows as never[])
-        .filter(
+      const live = rows.filter(
+        (x) => !x.expiresAt || new Date(x.expiresAt) > new Date(),
+      );
+      return (
+        await fillRowsWithStaleMask(
+          this.ds,
+          'seeker_profiles',
+          live,
           (x) =>
-            !(x as { expiresAt?: Date | null }).expiresAt ||
-            new Date((x as { expiresAt: Date }).expiresAt) > new Date(),
+            !!requester &&
+            (x.userId === requester.id || requester.role === 'admin'),
         )
-        .map((x) => presentSeeker(x, !!requester));
+      ).map((x) => presentSeeker(x, !!requester));
     }
     const qb = this.seekers
       .createQueryBuilder('s')
@@ -1530,14 +1694,28 @@ export class JobsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return list.map((s) => presentSeeker(s, !!requester));
+    // i18n8 stale-rest: stale seeker twins masked for everyone but
+    // the seeker himself / platform owner (text + marker there).
+    return (
+      await fillRowsWithStaleMask(
+        this.ds,
+        'seeker_profiles',
+        list,
+        (x) =>
+          !!requester &&
+          (x.userId === requester.id || requester.role === 'admin'),
+      )
+    ).map((x) => presentSeeker(x, !!requester));
   }
 
   // أنشئ ملف باحث عن عمل.
   async createSeeker(user: AuthedUser, dto: CreateSeekerDto) {
     await this.assertJobsSectionActive();
-    if (!dto.name?.trim())
-      throw new BadRequestException('اسم الباحث عن عمل مطلوب');
+    // adv8 P2-11: the public seeker name is the ACCOUNT name, like
+    // applyJob — dto.name is form compatibility only and is never
+    // stored or notified (a profile under someone else's name with
+    // the publisher's number was possible when the account row was
+    // missing/nameless).
     // Fix round 10 (J-1): the frontend never sends `title` — derive
     // it from the specialization (the seeker's headline), so the
     // submit is a 201 instead of a 400. `area` + `note` are stored
@@ -1563,6 +1741,20 @@ export class JobsService {
     // Classifieds-extra P2-6: ملف باحث واحد لكل مستخدم (إعادة
     // الإرسال تحدّث ملفه بدل إغراق القائمة) ورقمه رقم حسابه.
     const me = await this.users.findOne({ where: { id: user.id } });
+    const seekerName = me?.fullName?.trim();
+    if (!seekerName) {
+      throw new BadRequestException(
+        'ضيف اسمك لحسابك الأول — ملف الباحث بيتنشر باسم حسابك المسجل',
+      );
+    }
+    // adv7 P2-8: an account with NO phone could publish any valid
+    // Egyptian number under its name — same binding as applyJob:
+    // add the number to the account first.
+    if (phone && !me?.phone) {
+      throw new BadRequestException(
+        'ضيف رقم موبايلك لحسابك الأول — ملف الباحث لازم يكون برقم حسابك المسجل',
+      );
+    }
     if (phone && me?.phone && phone !== normalizeEgyptianPhone(me.phone)) {
       throw new BadRequestException(
         'رقم الموبايل لازم يكون رقم حسابك المسجل — ماينفعش تنشر رقم حد تاني',
@@ -1581,7 +1773,7 @@ export class JobsService {
           order: { createdAt: 'DESC' },
         });
         if (existingSeeker) {
-          existingSeeker.name = me?.fullName ?? dto.name;
+          existingSeeker.name = seekerName;
           existingSeeker.title = title;
           // adv5 P2-12: partial update must not wipe absent fields.
           if (dto.specialization !== undefined)
@@ -1603,7 +1795,7 @@ export class JobsService {
           saved: await seekersRepo.save(
             seekersRepo.create({
               userId: user.id,
-              name: me?.fullName ?? dto.name,
+              name: seekerName,
               title,
               specialization: dto.specialization,
               experience: dto.experience,
@@ -1631,8 +1823,8 @@ export class JobsService {
     await this.notifyAdmins(
       'job',
       'باحث عن عمل جديد',
-      `باحث عن عمل جديد: «${dto.name}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
-      { seekerId: saved.id, customerId: user.id, customerName: dto.name },
+      `باحث عن عمل جديد: «${seekerName}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
+      { seekerId: saved.id, customerId: user.id, customerName: seekerName },
     );
     return presentSeeker(saved, true);
   }
@@ -1691,14 +1883,31 @@ export class JobsService {
     }
     if (!mine.length)
       throw new ForbiddenException('عرض كل طلبات التقديم لمالك المنصة بس');
+    // adv7 P2-4: was loading EVERY job of the activity then OR-ing
+    // all ids. One EXISTS join, page-bounded in SQL.
+    if (typeof this.apps.createQueryBuilder === 'function') {
+      const list = await this.apps
+        .createQueryBuilder('a')
+        .where(
+          `EXISTS (SELECT 1 FROM jobs j WHERE j.id::text = a."jobId"
+             AND j."vendorId" IN (:...vendorIds))`,
+          { vendorIds: mine.map((v) => v.id) },
+        )
+        .orderBy('a."createdAt"', 'DESC')
+        .take(pg.take)
+        .skip(pg.skip)
+        .getMany();
+      return this.presentApplications(list);
+    }
     const jobs = await this.jobs.find({
-      where: mine.map((v) => ({ vendorId: v.id })),
+      where: { vendorId: In(mine.map((v) => v.id)) },
+      select: { id: true },
     });
     const ids = jobs.map((j) => j.id);
     if (!ids.length) return [];
     return this.presentApplications(
       await this.apps.find({
-        where: ids.map((id) => ({ jobId: id })),
+        where: { jobId: In(ids) },
         order: { createdAt: 'DESC' },
         take: pg.take,
         skip: pg.skip,
@@ -1714,7 +1923,8 @@ export class JobsService {
     return list.map((a) => ({
       id: a.id,
       jobId: a.jobId,
-      userId: a.userId,
+      // Depths P2-5: applicant account id is not needed by employer
+      // or applicant surfaces — phone is the contact channel.
       jobTitle: byId.get(a.jobId)?.title ?? null,
       companyName: byId.get(a.jobId)?.companyName ?? null,
       name: a.name,

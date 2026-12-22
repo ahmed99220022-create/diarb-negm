@@ -37,7 +37,7 @@ describe('R4-HEADERS card wizard heading (mobile)', () => {
   it('mobile anchor jumps are instant, desktop keeps smooth', () => {
     expect(HTML).toContain('html{scroll-behavior:smooth;');
     expect(HTML).toContain(
-      '@media (max-width:640px){\n        html{scroll-behavior:auto}',
+      '@media (max-width:640px){\n    html{scroll-behavior:auto}',
     );
     expect(HTML).toContain(
       '#card-gateway-owner-card{scroll-margin-top:var(--dn-header-clearance)}',
@@ -57,7 +57,7 @@ describe('R4-HEADERS card wizard heading (mobile)', () => {
     // sections, and the wrapper must call the original.
     const start = HTML.indexOf('function adminSettings(){');
     const seg = HTML.slice(start, HTML.indexOf('function ownerRestoreState', start));
-    const firstReturn = seg.indexOf('\n  return h;');
+    const firstReturn = seg.indexOf('\nreturn h;');
     expect(firstReturn).toBeGreaterThan(seg.indexOf('savePolicies()'));
     expect(firstReturn).toBeGreaterThan(seg.indexOf('id="wa-btn-enable"'));
     expect(firstReturn).toBeGreaterThan(

@@ -21,8 +21,8 @@
 // (bankAccountName) DOES reach the live customer with the bank name +
 // account number — he writes the first two names when transferring.
 import {
-  AiImageBodyDto,
   AiImageApproveBodyDto,
+  AiImageBodyDto,
   TranslationRetryBodyDto,
   TranslationEditBodyDto,
   ConfirmTextBodyDto,
@@ -127,6 +127,8 @@ import {
   VendorTeamInvitation,
   OptionToggle,
   DeliveryCompany,
+  BookingWaitlist,
+  ServiceRequestQuote,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import {
@@ -171,7 +173,10 @@ import {
   platformOptionVeto,
   teamMembershipActive,
   assertPlatformOwnerOnly,
+  platformAuthorityLevel,
+  isPlatformOwnerRow,
 } from '../rbac';
+import type { PlatformAuthorityLevel } from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
   assertLegacyPreviewToken,
@@ -204,16 +209,21 @@ export { scalarQueryParam };
 import {
   syncNewsSectionBase,
   newsSectionEffectivelyVisible,
-  loadOwnerOptionsStore,
-  effectiveOption,
 } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
-  paginateArray,
   paginationQueryError,
   slimProductForList,
 } from '../pagination';
+import {
+  pickFields,
+  VENDOR_PUBLIC_FIELDS,
+  VENDOR_FULL_FIELDS,
+  VENDOR_LIVE_CUSTOMER_FIELDS,
+  PRODUCT_PUBLIC_FIELDS,
+  PRODUCT_VENDOR_FIELDS,
+} from '../presenter-allowlist';
 import {
   vendorLocationComplete,
   vendorDirectionsUrl,
@@ -230,7 +240,10 @@ import {
 } from '../news-events-extra';
 import {
   bilingualPair,
+  fetchStaleTranslationFields,
   fillContentI18nOnRead,
+  maskStaleTranslationFields,
+  staleFieldsMatchingRow,
   truncateAtWord,
   detectContentLang,
   setTranslationFrozenCache,
@@ -321,6 +334,8 @@ import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
   AI_IMAGE_STATE_AR,
   AI_IMAGE_STATE_EN,
+  aiImageAttestationGovernance,
+  aiImageModerationMode,
   buildAiImagePrompt,
 } from '../ai-product-image';
 import {
@@ -917,48 +932,16 @@ export function publicVendor(
   phoneVisible = false,
   cardGatewayActive = false,
 ) {
-  // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
-  // with it — strip it explicitly: it is subscription money, full-read
-  // only (enrichVendor adds it back when `full` is true). Same for
-  // `enabledPaymentMethods` (R63): the public shape carries the
-  // EFFECTIVE method names only (`paymentMethods`); the raw explicit
-  // list rides on the full read only. Same for `wrongfulRejectStrikes`
-  // (final merge): an internal trust signal — only the vendor himself
-  // and the platform owner ever see it.
-  // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
-  // `phone` لا يظهر للضيف أبدًا — null + phoneVisible: false؛ أي
-  // مسجَّل (requester موجود) يشوف الرقم زي قبل كده.
-  // تدقيق أمني 2026-12-12 — حقول داخلية كانت بتتسرب مع الـspread
-  // لأي قارئ (ضيف/عميل): سبب التجميد ومين جمّد ووقته، الشروط
-  // المعلقة بمبالغها، وقت الموافقة على الشروط، الموظف الجالب
-  // (عمولته)، وعلم أول نشر القديم. دي شؤون مالك/تاجر بس.
-  const {
-    commissionPercent: _cp,
-    enabledPaymentMethods: _epm,
-    wrongfulRejectStrikes: _wrs,
-    phone: _ph,
-    frozenAt: _fa,
-    frozenById: _fb,
-    freezeReason: _fr,
-    pendingTerms: _pt,
-    termsAgreedAt: _ta,
-    recruitedByEmployeeId: _rb,
-    firstListingAllowed: _fl,
-    ...rest
-  } = v as Vendor & Record<string, unknown>;
-  void _cp;
-  void _epm;
-  void _wrs;
-  void _ph;
-  void _fa;
-  void _fb;
-  void _fr;
-  void _pt;
-  void _ta;
-  void _rb;
-  void _fl;
+  // Depths P1-3: explicit public allowlist, never spread-with-deletions.
+  // ownerId / activationState / trial* / pendingEscalatedAt /
+  // manuallySuspended / activityFrozen / depositAmount / paymentMode /
+  // commissionPercent / revenueModel and any future column are absent
+  // for guest and browsing customer. Phone: signed-in only (Ahmed
+  // 2026-12-09 «أرقام للمسجلين بس»).
   return {
-    ...rest,
+    ...pickFields(v, VENDOR_PUBLIC_FIELDS),
+    id: v.id,
+    nameAr: v.nameAr,
     phone: phoneVisible ? v.phone : null,
     phoneVisible,
     paymentDetails: {},
@@ -1188,13 +1171,19 @@ async function enrichVendor(
   // never the wallet/InstaPay names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
-  const base = full
-    ? { ...v }
-    : publicVendor(
-        v,
-        visibility?.phoneVisible === true,
-        visibility?.cardGatewayActive === true,
-      );
+  // Depths P1-3: three explicit shapes. Private (vendor himself /
+  // platform owner) = full allowlist; live customer = public +
+  // payment numbers only; everyone else = public allowlist.
+  const priv = full && namesVisible;
+  const base = priv
+    ? pickFields(v, VENDOR_FULL_FIELDS)
+    : full
+      ? pickFields(v, VENDOR_LIVE_CUSTOMER_FIELDS)
+      : publicVendor(
+          v,
+          visibility?.phoneVisible === true,
+          visibility?.cardGatewayActive === true,
+        );
   // Dynamic keys (paymentMethods / phoneVisible) and private-field
   // deletions ride on a Record view of the same object.
   const baseRec = base as unknown as Record<string, unknown>;
@@ -1267,6 +1256,9 @@ async function enrichVendor(
   ]);
   return {
     ...base,
+    id: v.id,
+    nameAr: v.nameAr,
+    ...(priv ? { ownerId: v.ownerId } : {}),
     // Fix round 8 (ratings honesty): the seed writes ratingAvg 4.x with
     // ratingCount 0 — a self-contradiction (an average of no reviews).
     // With zero reviews the average is null, never an invented 4.x.
@@ -1303,9 +1295,18 @@ async function enrichVendor(
         v.status,
         normalizePendingTerms(v.pendingTerms),
       ),
-    activationState: v.activationState ?? 'active',
-    trialEndsAt: v.trialEndsAt ? String(v.trialEndsAt).slice(0, 10) : null,
-    trialDays: v.trialDays ?? null,
+    // Depths P1-3: trial/activation are the vendor's affairs with
+    // the platform — private readers only. `active` above is the
+    // public boolean the storefront needs.
+    ...(priv
+      ? {
+          activationState: v.activationState ?? 'active',
+          trialEndsAt: v.trialEndsAt
+            ? String(v.trialEndsAt).slice(0, 10)
+            : null,
+          trialDays: v.trialDays ?? null,
+        }
+      : {}),
     pendingTerms:
       full && moneyVisible ? normalizePendingTerms(v.pendingTerms) : undefined,
     // Zone-to-zone (2026-12-08) — location completeness + directions:
@@ -1320,21 +1321,23 @@ async function enrichVendor(
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
-    manuallySuspended: v.manuallySuspended ?? false,
-    // تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): علم حالة زي
-    // manuallySuspended — الواجهة تعرض شارة «مجمّد» وزر التجميد/الفك.
-    activityFrozen: !!v.activityFrozen,
+    ...(priv
+      ? {
+          manuallySuspended: v.manuallySuspended ?? false,
+          activityFrozen: !!v.activityFrozen,
+        }
+      : {}),
     // R35 (S12-D-03): whether the owner explicitly set this vendor's
     // commission (any value incl. 0%) — the frontend's effective-rate
     // fallback needs it to tell an approved 0% from "never set". A
     // boolean flag, not money, so it rides on every read.
-    commissionExplicit: !!v.commissionExplicit,
+    ...(priv ? { commissionExplicit: !!v.commissionExplicit } : {}),
     // R65 — the per-vendor revenue model ('subscription' | 'commission'
     // | 'both'). A model flag, not money, so it rides on every read
     // like commissionExplicit above — the frontend needs it to show
     // the right terms and to know which money accrues. Legacy rows
     // read 'subscription' (the column default).
-    revenueModel: v.revenueModel ?? 'subscription',
+    ...(priv ? { revenueModel: v.revenueModel ?? 'subscription' } : {}),
     // R35 — money fields only on a full read (see above).
     // S4b (N5) — the money half is private: only the vendor himself
     // and the platform owner see it; a live customer sees the payment
@@ -1364,14 +1367,18 @@ async function enrichVendor(
     // null ("unknown"), NEVER the raw subscription-row status: the old
     // fallback (`sub?.status`, e.g. 'active') is what the frontend
     // read as «مدفوع» for vendors that never paid.
-    subscriptionStatus: summary ? (summary.status ?? null) : null,
-    subscriptionRowStatus: sub?.status ?? null,
-    subscriptionEndsAt: sub?.endsAt ?? null,
-    subscriptionPlanName: plan?.nameAr ?? null,
+    ...(priv
+      ? {
+          subscriptionStatus: summary ? (summary.status ?? null) : null,
+          subscriptionRowStatus: sub?.status ?? null,
+          subscriptionEndsAt: sub?.endsAt ?? null,
+          subscriptionPlanName: plan?.nameAr ?? null,
+        }
+      : {}),
     // G1 — ledger-derived standing etc. (only when a summary was loaded).
     // R35 — the money half of the summary (totals / owed) is full-read
     // only; the standing words stay public.
-    ...(summary
+    ...(summary && priv
       ? {
           subscriptionStanding: summary.status ?? null,
           subscriptionStartsAt: summary.startsAt ?? null,
@@ -1792,7 +1799,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
        UNION
        SELECT DISTINCT COALESCE(NULLIF(b."vendorId", ''), r."vendorId") AS "vendorId"
          FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          WHERE b."userId" = $1 AND (b.status IN ('awaiting_payment_confirmation','confirmed') OR b."receiptStatus" = 'pending')
            AND COALESCE(NULLIF(b."vendorId", ''), r."vendorId") IS NOT NULL
            AND COALESCE(NULLIF(b."vendorId", ''), r."vendorId") <> ''`,
@@ -2004,9 +2011,23 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       take: pg.take,
       skip: pg.skip,
     });
-    const filled = rows.map((c) =>
-      fillContentI18nOnRead(c as unknown as Record<string, unknown>),
+    // i18n8 P1-1: stale manual twins never reach the customer as
+    // current (original + label); the owner/full reader keeps the
+    // text plus the stale marker for review.
+    const staleCats = await fetchStaleTranslationFields(
+      this.ds,
+      'categories',
+      rows.map((c) => c.id),
     );
+    const filled = rows.map((c) => {
+      const row = c as unknown as Record<string, unknown>;
+      const stale = staleFieldsMatchingRow(row, staleCats.get(c.id));
+      if (!full) return fillContentI18nOnRead(row, stale);
+      const filledRow = fillContentI18nOnRead<Record<string, unknown>>(row);
+      for (const f of stale) filledRow[`${f}TranslationStale`] = true;
+      if (stale.length) filledRow.translationStaleFields = stale;
+      return filledRow;
+    });
     if (full) return filled;
     const newsVisible = await newsSectionEffectivelyVisible(
       this.ds.getRepository(AppConfig),
@@ -2099,7 +2120,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // pass onto one name/slug.
     let c: Category;
     let saved: Category;
-    let beforeRow: { nameAr: string; slug: string; isActive: boolean; sortOrder: number };
+    let beforeRow: {
+      nameAr: string;
+      slug: string;
+      isActive: boolean;
+      sortOrder: number;
+    };
     try {
       ({ c, saved, beforeRow } = await this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
@@ -2294,7 +2320,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     if (!adminId) return; // system reactivation of an approved row
     const actor = await this.users.findOne({ where: { id: adminId } });
-    if (!actor || actor.role !== 'admin') {
+    // Stage5 security audit: owner IDENTITY, not any DB admin —
+    // a second admin is not the platform owner (rbac.ts single
+    // definition); official-body approval stays Ahmed-only.
+    if (!isPlatformOwnerRow(actor)) {
       throw new ForbiddenException(
         'اعتماد جهة رسمية الاسم لمالك المنصة بس — لازم يراجعها بنفسه.',
       );
@@ -2671,12 +2700,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }),
     );
     if (_recruiter) {
-      await recordRecruiterChange(
-        this.ds,
-        saved.id,
-        _recruiter.id,
-        admin.id,
-      );
+      await recordRecruiterChange(this.ds, saved.id, _recruiter.id, admin.id);
     }
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
@@ -2939,7 +2963,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ? await newsSectionEffectivelyVisible(this.ds.getRepository(AppConfig))
       : false;
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
-      WHERE c.id::text = v."categoryId" AND ((c.slug = 'news' AND ${newsVisible ? 'TRUE' : 'FALSE'}) OR (c.slug <> 'news' AND c."isActive" IS NOT FALSE)))`;
+      WHERE c.id::text = v."categoryId"::text AND ((c.slug = 'news' AND ${newsVisible ? 'TRUE' : 'FALSE'}) OR (c.slug <> 'news' AND c."isActive" IS NOT FALSE)))`;
     const qb = this.vendors.createQueryBuilder('v');
     if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
     if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
@@ -2994,7 +3018,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"
+           SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
           : `(${nameArFold} ILIKE :like${i18nLike})`,
         { like },
@@ -3048,7 +3072,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       addOrder(
         `CASE WHEN EXISTS (SELECT 1 FROM favorites f
           WHERE f."userId" = :favUser AND f."targetType" = 'vendor'
-            AND f."targetId" = v.id::text) THEN 0 ELSE 1 END`,
+            AND f."targetId"::text = v.id::text) THEN 0 ELSE 1 END`,
         'ASC',
       );
       qb.setParameter('favUser', requester.id);
@@ -3203,13 +3227,35 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       !!requester,
       summariesWithCtx.ctx,
     );
-    return rows.map((r) => ({
-      // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
-      ...fillContentI18nOnRead(r as unknown as Record<string, unknown>),
-      isFavorite: requester ? favVendorIds.has(r.id) : false,
-      distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
-      inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
-    }));
+    // i18n8 P1-1: stale manual vendor twins masked for customers;
+    // the vendor's own owner / platform owner keep text + marker.
+    const staleVendors = await fetchStaleTranslationFields(
+      this.ds,
+      'vendors',
+      rows.map((r) => r.id),
+    );
+    return rows.map((r) => {
+      const row = r as unknown as Record<string, unknown>;
+      const stale = staleFieldsMatchingRow(row, staleVendors.get(r.id));
+      const own =
+        !!requester &&
+        (requester.id === (r as { ownerId?: string }).ownerId ||
+          requester.role === 'admin');
+      const filledRow = own
+        ? fillContentI18nOnRead(row)
+        : fillContentI18nOnRead(row, stale);
+      if (own && stale.length) {
+        for (const f of stale) filledRow[`${f}TranslationStale`] = true;
+        filledRow.translationStaleFields = stale;
+      }
+      return {
+        // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
+        ...filledRow,
+        isFavorite: requester ? favVendorIds.has(r.id) : false,
+        distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
+        inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
+      };
+    });
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -3296,8 +3342,25 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester },
     );
     // F32 DISCOVERY — star state for the vendor page.
+    // i18n8 P1-1: stale manual twins masked for customers.
+    const staleVendor = staleFieldsMatchingRow(
+      row,
+      (await fetchStaleTranslationFields(this.ds, 'vendors', [v.id])).get(v.id),
+    );
+    const ownVendor =
+      !!requester && (requester.id === v.ownerId || requester.role === 'admin');
+    const filledVendor = ownVendor
+      ? fillContentI18nOnRead(row as unknown as Record<string, unknown>)
+      : fillContentI18nOnRead(
+          row as unknown as Record<string, unknown>,
+          staleVendor,
+        );
+    if (ownVendor && staleVendor.length) {
+      for (const f of staleVendor) filledVendor[`${f}TranslationStale`] = true;
+      filledVendor.translationStaleFields = staleVendor;
+    }
     return {
-      ...fillContentI18nOnRead(row as unknown as Record<string, unknown>),
+      ...filledVendor,
       isFavorite: requester
         ? await this.favorites.isFavorite(requester.id, 'vendor', v.id)
         : false,
@@ -3667,6 +3730,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       lat: v.lat ?? null,
       lng: v.lng ?? null,
     };
+    const _categoryBefore = v.categoryId;
     const _actorRow = await this.users.findOne({ where: { id: u.id } });
     const _isPlatformActor = _actorRow?.role === 'admin' || platformDelegate;
     const asText = (key: string, val: unknown): string | null => {
@@ -3925,6 +3989,30 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       if (cat?.slug === 'cars' && !v.carsKind) v.carsKind = 'used';
       if (cat?.slug !== 'cars') v.carsKind = null;
     }
+    // ADV7 P1-N1: a reserved official name can never become live
+    // by rename or section transfer. Final-state check on an
+    // APPROVED row whose name or section actually changed:
+    // outside government/news it is refused outright; inside them
+    // only the platform owner (DB admin) may land it live — anyone
+    // else (vendor owner/team, vendors.manage delegate) drops the
+    // row back to pending re-approval instead of appearing as an
+    // approved official body.
+    let _reservedReapproval = false;
+    if (
+      v.status === 'approved' &&
+      hasReservedOfficialName(v.nameAr) &&
+      (v.nameAr !== _identityBefore.nameAr || v.categoryId !== _categoryBefore)
+    ) {
+      const finalCat = await this.cats.findOne({
+        where: { id: v.categoryId },
+      });
+      if (!isOfficialTrustSlug(finalCat?.slug)) {
+        throw new ConflictException(
+          'الاسم ده اسم جهة رسمية — ماينفعش نشاط ياخده برّه قسم الخدمات الحكومية/الأخبار.',
+        );
+      }
+      if (!isPlatformOwnerRow(_actorRow)) _reservedReapproval = true;
+    }
     // P1-2: هوية جهة رسمية معتمدة اتغيّرت من غير المنصة => إعادة اعتماد.
     let _needsReapproval = false;
     if (!_isPlatformActor && v.status === 'approved') {
@@ -3945,6 +4033,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
         if (_needsReapproval) v.status = 'pending';
       }
+    }
+    if (_reservedReapproval) {
+      _needsReapproval = true;
+      v.status = 'pending';
     }
     const saved = await this.vendors.save(v);
     await this.audit.save(
@@ -5275,12 +5367,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
-      if (v.status === 'approved')
+      if (v.status === 'approved') {
         await this.assertClassifiedsSingleActivity(
           dto.categoryId,
           v.nameAr,
           id,
         );
+        // ADV7 P1-N1 (terms-transfer twin): moving an approved
+        // reserved-name activity is an official-body approval —
+        // platform owner only, never a vendors/subscriptions
+        // delegate.
+        await this.assertReservedOfficialApproval(
+          dto.categoryId,
+          v.nameAr,
+          admin.id,
+        );
+      }
       await this.assertTransferToDirectorySectionClean(id, cat);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
@@ -5989,14 +6091,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // delete (pg rejects params in multi-statement queries) —
       // the vendor id is bound as $1, never interpolated.
       for (const sql of [
-        'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
+        'DELETE FROM bookings WHERE "resourceId"::text IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM deliveries WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM payment_confirmations WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',
-        'DELETE FROM products WHERE "vendorId" = $1',
+        'DELETE FROM products WHERE "vendorId"::text = $1',
         'DELETE FROM bookable_resources WHERE "vendorId" = $1',
         'DELETE FROM subscription_payments WHERE "vendorId" = $1',
         'DELETE FROM vendor_terms_history WHERE "vendorId" = $1',
@@ -6008,7 +6110,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'DELETE FROM vendor_team_members WHERE "vendorId" = $1',
         // Team-extra P1-2: option toggles + invitations die with
         // the activity (orphans used to outlive it).
-        'DELETE FROM option_toggles WHERE "vendorId" = $1',
+        'DELETE FROM option_toggles WHERE "vendorId"::text = $1',
         'DELETE FROM vendor_team_invitations WHERE "vendorId" = $1',
         'DELETE FROM vendor_verifications WHERE "vendorId" = $1',
         'DELETE FROM verification_documents WHERE "vendorId" = $1',
@@ -6195,6 +6297,31 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       return true; // تعذّر قراءة التجميد = مقفول (fail-closed)
     }
   }
+  /** Adv8 api-matrix P2-2 — the boolean the controller passes is
+   *  only a JWT-role hint (role==='admin'); authority is re-read
+   *  from the DB row, never trusted from the token. Policy (rbac
+   *  AUTHORITY POLICY): a second admin's '*' covers a NAMED
+   *  delegable product code on any activity — CreateProductGuard
+   *  has already applied the owner's global/user veto to that
+   *  code for him — so the ownership bypass below is documented
+   *  intent, not an ungranted reach. What a second admin does
+   *  NOT bypass is activity state: suspended / frozen / not-yet-
+   *  approved (spend) gates bind him exactly like the vendor;
+   *  only the Platform Owner identity (admin + owner email) is
+   *  exempt. Fail-closed: no readable DB row = no admin level,
+   *  the caller falls back to owner/team checks. */
+  private async productActorAuthority(
+    userId: string,
+    isAdminHint: boolean,
+  ): Promise<PlatformAuthorityLevel> {
+    if (!isAdminHint) return 'none';
+    try {
+      const db = await this.users?.findOne({ where: { id: userId } });
+      return platformAuthorityLevel(db);
+    } catch {
+      return 'none';
+    }
+  }
   private async assertAiImageVendor(
     vendorId: string,
     userId: string,
@@ -6206,7 +6333,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== userId && !isAdmin) {
+    const level = await this.productActorAuthority(userId, isAdmin);
+    const mayActOnAnyVendor = level === 'platform-owner' || level === 'admin';
+    const ownerExempt = level === 'platform-owner';
+    if (v.ownerId !== userId && !mayActOnAnyVendor) {
       const perms = Array.isArray(perm) ? perm : [perm];
       let allowed = false;
       for (const one of perms) {
@@ -6217,15 +6347,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }
       if (!allowed) throw new ForbiddenException('النشاط ده مش بتاعك');
     }
-    if (!isAdmin && v.status === 'suspended') {
+    if (!ownerExempt && v.status === 'suspended') {
       throw new BadRequestException(
         'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
       );
     }
-    if (!isAdmin && isActivityFrozen(v))
+    if (!ownerExempt && isActivityFrozen(v))
       throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // نشاط لسه غير معتمد لا يستهلك حصة توليد (P2-6).
-    if (forSpend && !isAdmin && v.status !== 'approved') {
+    if (forSpend && !ownerExempt && v.status !== 'approved') {
       throw new BadRequestException(
         'توليد الصور متاح بعد اعتماد النشاط — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
       );
@@ -6294,24 +6424,28 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       query?: (q: string, p?: unknown[]) => Promise<unknown>;
     };
     if (typeof dsAny.query === 'function') {
-      const scope = vendorId ? 'AND "vendorId" = $1::uuid' : '';
-      const params = vendorId ? [vendorId] : [];
+      // gap-security: vendor scope is a bound nullable parameter,
+      // never an interpolated SQL fragment.
+      const params = [vendorId ?? null];
       await dsAny.query(
         `UPDATE ai_product_image_variants
             SET state = 'expired', "imageData" = NULL, "updatedAt" = now()
           WHERE state = 'preview'
             AND (("expiresAt" IS NOT NULL AND "expiresAt" < now())
-                 OR "createdAt" < now() - interval '7 days') ${scope}`,
+                 OR "createdAt" < now() - interval '7 days')
+            AND ($1::uuid IS NULL OR "vendorId" = $1::uuid)`,
         params,
       );
       await dsAny.query(
         `UPDATE ai_product_image_variants
             SET state = 'failed', "imageData" = NULL, "updatedAt" = now()
           WHERE state = 'generating'
-            AND "createdAt" < now() - interval '10 minutes' ${scope}`,
+            AND "createdAt" < now() - interval '10 minutes'
+            AND ($1::uuid IS NULL OR "vendorId" = $1::uuid)`,
         params,
       );
       if (!vendorId) await this.aiImageReclaimOrphans();
+      await this.aiImageRevokePublishedIfGovernanceOff(vendorId);
       return;
     }
     // Test doubles without raw SQL: bounded, imageData-free select.
@@ -6374,6 +6508,82 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       /* sweep is best-effort; next hour retries */
     }
   }
+  /** Notify8 P1-1 revocation: when the attestation exception is
+   *  off/expired/out-of-scope, already-PUBLISHED AI images are
+   *  withdrawn — product image cleared (default resolves at
+   *  read), variant expired, stored file cleaned, audit row per
+   *  variant. Turning the env off is no longer "no new publishes
+   *  only". Bounded sweep, runs from the hourly expire sweep
+   *  and vendor-scoped from status. */
+  private async aiImageRevokePublishedIfGovernanceOff(
+    vendorId?: string,
+  ): Promise<number> {
+    let revoked = 0;
+    try {
+      const rows = await this.aiImageRepo().find({
+        where: vendorId
+          ? { vendorId, state: 'approved' }
+          : { state: 'approved' },
+        select: {
+          id: true,
+          vendorId: true,
+          productId: true,
+          publishedUrl: true,
+          requestedBy: true,
+        },
+        take: 200,
+      });
+      for (const r of rows) {
+        const gov = aiImageAttestationGovernance(process.env, r.vendorId);
+        if (gov.publishable) continue;
+        if (r.productId && r.publishedUrl) {
+          await this.products
+            .update(
+              {
+                id: r.productId,
+                vendorId: r.vendorId,
+                imageUrl: r.publishedUrl,
+              },
+              // Product.imageUrl is typed string|undefined but the
+              // column is nullable; null is the revoke write.
+              {
+                imageUrl: null,
+                imageAiGenerated: false,
+              } as never,
+            )
+            .catch(() => undefined);
+        }
+        const res = await this.aiImageRepo().update(
+          { id: r.id, state: 'approved' },
+          { state: 'expired', publishedUrl: null, imageData: null },
+        );
+        if (!res.affected) continue;
+        revoked++;
+        if (r.publishedUrl)
+          await this.cleanupProductPhoto(r.publishedUrl, [r.requestedBy]);
+        try {
+          await this.audit.save(
+            this.audit.create({
+              actorId: r.requestedBy,
+              action: 'ai_image.revoked_governance_off',
+              resourceType: 'ai_product_image_variant',
+              resourceId: r.id,
+              details: {
+                vendorId: r.vendorId,
+                productId: r.productId ?? null,
+                governanceReason: gov.reason,
+              },
+            }),
+          );
+        } catch {
+          /* revocation itself already landed; audit best-effort here */
+        }
+      }
+    } catch {
+      /* sweep is best-effort; next hour/status retries */
+    }
+    return revoked;
+  }
   async aiImageStatus(vendorId: string, userId: string, isAdmin = false) {
     const v = await this.assertAiImageVendor(vendorId, userId, isAdmin, [
       'products.create',
@@ -6381,8 +6591,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     ]);
     const { config } = resolveAiImageProvider(process.env, fetch);
     const frozen = await this.aiImageFrozen();
+    // Notify8 P1-1: publishability is part of "enabled" — the UI
+    // must not offer generation/approval that can never publish.
+    const governance = aiImageAttestationGovernance(process.env, vendorId);
+    // Assistant-AI adv 2026-12-22: DB authority once, reused below —
+    // attestation details must follow it, not the JWT isAdmin hint
+    // (a demoted admin token on a vendor-owner account leaked them).
+    const level = await this.productActorAuthority(userId, isAdmin);
     const enabled =
-      config.enabled && !frozen && (isAdmin || v.status === 'approved');
+      config.enabled &&
+      !frozen &&
+      governance.publishable &&
+      (level === 'platform-owner' || v.status === 'approved');
     await this.aiImageExpireStale(vendorId);
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({
@@ -6418,8 +6638,27 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       state: enabled ? 'idle' : 'disabled',
       enabled,
       frozen,
-      messageAr: AI_IMAGE_STATE_AR[enabled ? 'idle' : 'disabled'],
-      messageEn: AI_IMAGE_STATE_EN[enabled ? 'idle' : 'disabled'],
+      // Notify8 P1-1 governance visibility (owner/admin sees who
+      // approved + scope + expiry; vendors see publishable only).
+      publishable: governance.publishable,
+      moderationMode: governance.mode,
+      governanceReason: governance.reason,
+      ...(level === 'platform-owner' || level === 'admin'
+        ? {
+            attestation: {
+              approvedBy: governance.approvedBy,
+              approvedAt: governance.approvedAt,
+              scope: governance.scope,
+              expiresAt: governance.expiresAt,
+            },
+          }
+        : {}),
+      messageAr: !governance.publishable
+        ? 'نشر الصور المولّدة واقف دلوقتي لحد ما مالك المنصة يعتمد استثناء الإقرار الذاتي رسميًا — ارفع صورة بنفسك أو سيبها وهنحط صورة افتراضية.'
+        : AI_IMAGE_STATE_AR[enabled ? 'idle' : 'disabled'],
+      messageEn: !governance.publishable
+        ? 'Publishing AI images is paused until the platform owner formally approves the self-attestation exception — upload your own photo or leave it for a default.'
+        : AI_IMAGE_STATE_EN[enabled ? 'idle' : 'disabled'],
       labelAr: AI_IMAGE_LABEL_AR,
       labelEn: AI_IMAGE_LABEL_EN,
       dailyLimit: config.dailyLimitPerActivity,
@@ -6483,15 +6722,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       quotaRemaining: Math.max(0, config.dailyLimitPerActivity - usedBefore),
       messageEn: AI_IMAGE_STATE_EN.disabled,
     };
+    const governance = aiImageAttestationGovernance(process.env, vendorId);
     if (
       !config.enabled ||
       provider.name === 'none' ||
+      !governance.publishable ||
       (await this.aiImageFrozen())
     ) {
+      // Notify8 P1-1: no quota burn / provider cost for an image
+      // that could never be published.
       return {
         ...base,
         state: 'disabled',
-        messageAr: AI_IMAGE_STATE_AR.disabled,
+        publishable: governance.publishable,
+        messageAr: !governance.publishable
+          ? 'نشر الصور المولّدة واقف دلوقتي لحد ما مالك المنصة يعتمد استثناء الإقرار الذاتي رسميًا — مش هنولّد صورة مش هتتنشر ولا هنحرق حصتك. ارفع صورة بنفسك أو سيبها وهنحط صورة افتراضية.'
+          : AI_IMAGE_STATE_AR.disabled,
       };
     }
     const nameAr = typeof body?.nameAr === 'string' ? body.nameAr.trim() : '';
@@ -6751,10 +6997,31 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       confirmMatchesProduct?: unknown;
     },
   ) {
-    // Coverage AI-P1-1: no free vision moderator is wired, so
-    // publishing requires the approver's explicit attestation that
-    // the preview shows no people/brands/text and matches the
-    // product — recorded in the audit row below.
+    // Assistant-AI adv 2026-12-22: authorise FIRST — governance /
+    // attestation state was revealed to callers with no rights on
+    // this vendor/variant (same oracle class as translation freeze).
+    const { row, vendor } = await this.aiImageVariantForDecision(
+      vendorId,
+      variantId,
+      userId,
+      isAdmin,
+    );
+    // Notify7 P1-1 explicit limit: no free local vision moderator
+    // exists in this stack (output screening sees metadata/
+    // dimensions, never pixels), so self-attestation publishing
+    // is an exception the platform owner must explicitly approve
+    // (AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION=true). Without
+    // that recorded approval, approval is refused — preview and
+    // reject still work, nothing publishes on attestation alone.
+    const governance = aiImageAttestationGovernance(process.env, vendorId);
+    if (
+      aiImageModerationMode(process.env, vendorId) !==
+      'owner-approved-self-attestation'
+    ) {
+      throw new BadRequestException(
+        'نشر الصور المولّدة واقف دلوقتي: مفيش فحص آلي لمحتوى الصورة نفسها، واعتمادها بإقرار صاحبها بس محتاج موافقة صريحة من مالك المنصة الأول. ارفع صورة بنفسك أو سيبها وهنحط صورة افتراضية.',
+      );
+    }
     if (
       attestation?.confirmNoPeopleOrBrands !== true ||
       attestation?.confirmMatchesProduct !== true
@@ -6763,12 +7030,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         'راجع الصورة كويس وأكد إنها شبه منتجك فعلًا ومفيهاش أشخاص أو شعارات أو نصوص قبل ما توافق على نشرها.',
       );
     }
-    const { row, vendor } = await this.aiImageVariantForDecision(
-      vendorId,
-      variantId,
-      userId,
-      isAdmin,
-    );
     const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(
       row.imageData ?? '',
     );
@@ -6810,6 +7071,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // rolls the claim back to preview (imageData restored), removes
     // the orphan upload, and rethrows so approval can be retried.
     let oldImageUrl: string | null | undefined;
+    let oldImageAi = false;
     try {
       const linked = await this.aiImageRepo().update(
         { id: row.id, state: 'approved', decidedBy: userId },
@@ -6823,11 +7085,52 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         if (!p || p.vendorId !== vendorId)
           throw new NotFoundException('المنتج غير موجود');
         oldImageUrl = p.imageUrl;
-        p.imageUrl = up.url;
-        p.imageAiGenerated = true;
-        await this.products.save(p);
+        oldImageAi = !!p.imageAiGenerated;
+        // Notify7 P2-6: partial UPDATE of the two image fields
+        // only — save(p) rewrote the whole stale entity and
+        // silently clobbered a concurrent price/name/stock edit.
+        const upd = await this.products.update(
+          { id: p.id, vendorId },
+          { imageUrl: up.url, imageAiGenerated: true },
+        );
+        if (!upd.affected) throw new NotFoundException('المنتج غير موجود');
       }
+      // Notify7 P1-1: the attestation audit row is part of the
+      // all-or-nothing publish — if it cannot be written, the
+      // publish rolls back (below) instead of the old silent
+      // catch that left an unattested publish with no record.
+      await this.audit.save(
+        this.audit.create({
+          actorId: userId,
+          action: 'ai_image.approved',
+          resourceType: 'ai_product_image_variant',
+          resourceId: row.id,
+          details: {
+            vendorId,
+            productId: row.productId ?? null,
+            attestedNoPeopleOrBrands: true,
+            attestedMatchesProduct: true,
+            moderationMode: 'owner-approved-self-attestation',
+            // Notify8 P1-1: who approved the exception, when, and
+            // under what scope/expiry — recorded on every publish.
+            attestationApprovedBy: governance.approvedBy,
+            attestationApprovedAt: governance.approvedAt,
+            attestationScope: governance.scope,
+            attestationExpiresAt: governance.expiresAt,
+          },
+        }),
+      );
     } catch (e) {
+      // Restore the product's previous image if we linked ours
+      // before a later step (e.g. audit) failed.
+      if (row.productId && oldImageUrl !== undefined) {
+        await this.products
+          .update({ id: row.productId, vendorId, imageUrl: up.url }, {
+            imageUrl: oldImageUrl,
+            imageAiGenerated: oldImageAi,
+          } as never)
+          .catch(() => undefined);
+      }
       await this.aiImageRepo()
         .update(
           { id: row.id, state: 'approved', decidedBy: userId },
@@ -6849,24 +7152,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     row.decidedBy = userId;
     if (oldImageUrl && oldImageUrl !== up.url)
       await this.cleanupProductPhoto(oldImageUrl, [userId]);
-    try {
-      await this.audit?.save(
-        this.audit.create({
-          actorId: userId,
-          action: 'ai_image.approved',
-          resourceType: 'ai_product_image_variant',
-          resourceId: row.id,
-          details: {
-            vendorId,
-            productId: row.productId ?? null,
-            attestedNoPeopleOrBrands: true,
-            attestedMatchesProduct: true,
-          },
-        }),
-      );
-    } catch {
-      /* التدقيق لا يكسر النشر بعد نجاحه */
-    }
     if (userId !== vendor.ownerId) {
       try {
         await this.notify(
@@ -7006,7 +7291,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           failureReason: row?.failureReason ?? d.failureReason,
           attemptAt: row?.attemptAt ?? d.attemptAt,
           dictVersion: row?.dictVersion ?? d.dictVersion ?? null,
-          translatedText: d.translatedText,
+          // Notify8 P2-1: a preserved stale manual translation is
+          // shown from the lifecycle row (recoverable), not the
+          // fresh generation that replaced it in the twin.
+          translatedText:
+            row?.status === 'stale' && row?.manual && row?.translatedText
+              ? row.translatedText
+              : d.translatedText,
         };
       }),
     };
@@ -7078,13 +7369,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('المنتج غير موجود');
     return p;
   }
-  async retryProductTranslation(
-    vendorId: string,
-    productId: string,
-    userId: string,
-    isAdmin = false,
-    field?: unknown,
-  ) {
+  /** Adv7-sec P2-2: one frozen gate for BOTH translation writes.
+   *  Retry checked expansionTranslationFrozen, manual edit did
+   *  not — the owner's control-centre freeze could be bypassed
+   *  by hand-editing the same fields. */
+  private async assertTranslationNotFrozen(): Promise<void> {
     const frozen = await expansionTranslationFrozen(
       this.ds.getRepository(AppConfig),
     ).catch(() => false);
@@ -7093,12 +7382,73 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException(
         'الترجمة متجمدة من مركز التحكم دلوقتي — الأصل ظاهر مع توضيح لغته لحد ما تتفك.',
       );
+  }
+  /** Adv7-sec P2-2: persist ONLY the translation fields a write
+   *  changed (patch update + reload), never a full-entity save —
+   *  the old save(p) could resurrect stock/price a concurrent
+   *  order/edit had just moved (same F-09 class updateProduct
+   *  already avoids), and neither write left an audit row. */
+  private async saveTranslationPatch(
+    p: Product,
+    before: Record<string, unknown>,
+    actorId: string,
+    action: string,
+    details: Record<string, unknown>,
+  ): Promise<Product> {
+    const fields = [
+      'nameAr',
+      'nameEn',
+      'description',
+      'descriptionAr',
+      'descriptionEn',
+    ] as const;
+    const patch: Partial<Pick<Product, (typeof fields)[number]>> = {};
+    const changed: string[] = [];
+    for (const f of fields) {
+      if ((p[f] ?? null) !== (before[f] ?? null)) {
+        (patch as Record<string, unknown>)[f] = p[f] ?? null;
+        changed.push(f);
+      }
+    }
+    let saved = p;
+    if (changed.length) {
+      await this.products.update({ id: p.id }, patch);
+      saved = (await this.products.findOne({ where: { id: p.id } })) ?? p;
+    }
+    await this.writeAudit(actorId, action, 'product', saved.id, saved.nameAr, {
+      vendorId: saved.vendorId,
+      changedFields: changed,
+      ...details,
+    });
+    return saved;
+  }
+  private translationSnapshot(p: Product): Record<string, unknown> {
+    return {
+      nameAr: p.nameAr,
+      nameEn: p.nameEn ?? null,
+      description: p.description ?? null,
+      descriptionAr: p.descriptionAr ?? null,
+      descriptionEn: p.descriptionEn ?? null,
+    };
+  }
+  async retryProductTranslation(
+    vendorId: string,
+    productId: string,
+    userId: string,
+    isAdmin = false,
+    field?: unknown,
+  ) {
+    // Adv8 api-matrix P2-3: authorisation BEFORE the freeze check
+    // (same order as edit) — an unauthorised caller must not learn
+    // the owner's translation-freeze state from the error.
     const p = await this.translationProduct(
       vendorId,
       productId,
       userId,
       isAdmin,
     );
+    await this.assertTranslationNotFrozen();
+    const before = this.translationSnapshot(p);
     const regen = (side: string) => {
       if (side === 'nameEn')
         p.nameEn = bilingualPair(p.nameAr, null).en || null;
@@ -7123,7 +7473,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         regen('descriptionEn');
       if (!p.descriptionAr && p.descriptionEn) regen('descriptionAr');
     }
-    const saved = await this.products.save(p);
+    const saved = await this.saveTranslationPatch(
+      p,
+      before,
+      userId,
+      'product.translation_retried',
+      { requestedField: typeof field === 'string' && field ? field : null },
+    );
     return this.translationItem(saved, []);
   }
   async editProductTranslation(
@@ -7139,6 +7495,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       userId,
       isAdmin,
     );
+    // Adv7-sec P2-2: manual edit respects the owner freeze too
+    // (checked after authorisation, unlike retry's older order).
+    await this.assertTranslationNotFrozen();
     const field = body?.field;
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (
@@ -7149,11 +7508,35 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     )
       throw new BadRequestException('حقل الترجمة مش معروف.');
     if (!text) throw new BadRequestException('اكتب نص الترجمة الأول.');
-    if (text.length > (field.startsWith('name') ? 255 : 2000))
+    // Adv7-sec P2-2: nameAr/descriptionAr are the product's real
+    // name/description, not a side channel around updateProduct —
+    // same text-length validation (assertProductTextLengths) and
+    // the same PRODUCT_*_MAX ceilings for the English twins.
+    if (field === 'nameAr') this.assertProductTextLengths({ nameAr: text });
+    else if (field === 'descriptionAr')
+      this.assertProductTextLengths({ description: text });
+    else if (
+      text.length >
+      (field === 'nameEn' ? PRODUCT_NAME_MAX : PRODUCT_DESCRIPTION_MAX)
+    )
       throw new BadRequestException('نص الترجمة طويل أوي — اختصره.');
+    const before = this.translationSnapshot(p);
     (p as unknown as Record<string, unknown>)[field] = text;
     if (field === 'descriptionAr' && !p.description) p.description = text;
-    const saved = await this.products.save(p);
+    const saved = await this.saveTranslationPatch(
+      p,
+      before,
+      userId,
+      'product.translation_edited',
+      {
+        field,
+        before:
+          typeof before[field] === 'string'
+            ? before[field].slice(0, 255)
+            : null,
+        after: text.slice(0, 255),
+      },
+    );
     return this.translationItem(saved, []);
   }
   /** Coverage TR-P2-2: hourly retry of failed/stale/pending and
@@ -7284,9 +7667,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         sizes?: string[] | string | null;
       };
     const normSizePrices = normalizeSizePrices(sizePrices);
-    const normSizes =
-      normalizeSizes(sizes) ??
-      (normSizePrices ? normSizePrices.map((x) => x.size) : null);
+    // ADV7 P2-F1: sizes and sizePrices can never diverge — every
+    // priced size is also a listed size (union), so clearing or
+    // trimming `sizes` alone cannot strand a priced size and kill
+    // the product at order time. Clearing BOTH still clears all.
+    const normSizes = (() => {
+      const base = normalizeSizes(sizes) ?? [];
+      const union = [
+        ...base,
+        ...(normSizePrices ?? [])
+          .map((x) => x.size)
+          .filter((x) => !base.includes(x)),
+      ];
+      return union.length ? union : null;
+    })();
     const description =
       typeof rest.description === 'string' ? rest.description.trim() : '';
     const imageAiGenerated = await this.aiImageUrlIsGenerated(
@@ -7595,6 +7989,26 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    * covers file bytes + effective mapping; the frontend echoes it on
    * confirm and any change (file or mapping edited after preview)
    * forces a fresh preview instead of importing unpreviewed values. */
+  /** ADV7 P2-5: selection fingerprint binds an idempotency key to
+   *  the exact confirm choice (onlyRows + duplicate strategy), not
+   *  just file+mapping — replaying the same key with a different
+   *  selection must conflict, never silently return batch #1. */
+  private importSelectionFingerprint(
+    fingerprint: string,
+    onlyRows?: number[],
+    duplicateStrategy?: string,
+  ): string {
+    const rows = onlyRows?.length
+      ? [...new Set(onlyRows)].sort((a, b) => a - b).join(',')
+      : 'all';
+    return createHash('sha256')
+      .update(fingerprint)
+      .update('|rows:')
+      .update(rows)
+      .update('|strategy:')
+      .update(duplicateStrategy ?? 'allow')
+      .digest('hex');
+  }
   private importFingerprint(
     file: { buffer: Buffer } | undefined,
     mapping?: Partial<Record<ProductImportField, number>>,
@@ -7626,16 +8040,27 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       ...result.errors.map((e) => e.name ?? ''),
     ]);
     const warnByRow = new Map(result.warnings.map((w) => [w.row, w.warnings]));
+    // Notify7 P2-5: the fingerprint alone is computable by any
+    // client (SHA256 of file+mapping) — preview was mandatory in
+    // form only. Record the preview server-side (app_config,
+    // owner-only key prefix) and require that record at confirm.
+    const previewFingerprint = this.importFingerprint(
+      file,
+      Object.fromEntries(
+        Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
+      ),
+    );
+    await this.storeImportPreviewRecord(
+      vendorId,
+      ownerId,
+      previewFingerprint,
+      result.valid.map(({ row }) => row),
+    );
     return {
       totalRows: result.totalRows,
       validCount: result.valid.length,
       failedCount: result.errors.length,
-      fingerprint: this.importFingerprint(
-        file,
-        Object.fromEntries(
-          Object.entries(result.mapping).map(([f, m]) => [f, m.column]),
-        ),
-      ),
+      fingerprint: previewFingerprint,
       mapping: result.mapping,
       detectedHeaders: result.detectedHeaders,
       unmappedHeaders: result.unmappedHeaders,
@@ -7727,6 +8152,50 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
+    // Notify7 P2-5 + Notify8 P2-5: confirm requires the
+    // server-side preview record for THIS vendor+fingerprint,
+    // made by THIS actor (admin excepted), and onlyRows must be
+    // a subset of the rows that preview showed as valid — the
+    // options chosen after preview cannot widen what was seen.
+    const previewRecord = await this.importPreviewRecord(
+      vendorId,
+      options.fingerprint,
+    );
+    if (
+      !previewRecord ||
+      (!isAdmin && previewRecord.actorId !== ownerId) ||
+      (options.onlyRows?.length &&
+        Array.isArray(previewRecord.validRows) &&
+        options.onlyRows.some(
+          (r) => !(previewRecord.validRows as number[]).includes(r),
+        ))
+    ) {
+      throw new BadRequestException(
+        'اعمل معاينة للملف الأول وراجع الصفوف، وبعدين أكّد الاستيراد من شاشة المعاينة.',
+      );
+    }
+    const selectionFingerprint = this.importSelectionFingerprint(
+      options.fingerprint,
+      options.onlyRows,
+      options.duplicateStrategy,
+    );
+    const isDefaultSelection =
+      !options.onlyRows?.length &&
+      (options.duplicateStrategy ?? 'allow') === 'allow';
+    const assertSelectionMatch = (prior: { selectionFingerprint?: string }) => {
+      if (prior.selectionFingerprint) {
+        if (prior.selectionFingerprint !== selectionFingerprint)
+          throw new BadRequestException(
+            'مفتاح منع التكرار ده اتستخدم قبل كده لاختيار صفوف أو استراتيجية تكرار مختلفة — اعمل معاينة جديدة وابدأ تأكيدًا جديدًا.',
+          );
+      } else if (!isDefaultSelection) {
+        // Legacy record without a selection fingerprint: a
+        // non-default selection cannot be verified against it.
+        throw new BadRequestException(
+          'مفتاح منع التكرار ده اتستخدم قبل كده ومش قادرين نتحقق من اختيار الصفوف الأصلي — اعمل معاينة جديدة وابدأ تأكيدًا جديدًا.',
+        );
+      }
+    };
     const idemKey = `product-import-idem:${vendorId}:${options.idempotencyKey}`;
     const prior = await this.importBatchRecord(idemKey);
     if (prior) {
@@ -7735,7 +8204,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
         );
       }
-      return { ...prior.result, idempotentReplay: true };
+      assertSelectionMatch(prior);
+      return { ...this.importReplayResult(prior), idempotentReplay: true };
+    }
+    // ADV7 P2-5: a file whose rows are ALL invalid (no onlyRows)
+    // is an error, not a stored createdCount:0 success. (skip_existing
+    // filtering every valid row still succeeds with skipped>0 below.)
+    if (!result.valid.length) {
+      throw new BadRequestException(
+        'كل صفوف الملف فيها أخطاء — راجع المعاينة وصلّح الصفوف قبل التأكيد، مفيش حاجة اتستوردت.',
+      );
     }
     let valid = result.valid;
     const skipped: Array<{ row: number; name: string; reason: string }> = [];
@@ -7779,7 +8257,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           throw new BadRequestException(
             'مفتاح منع التكرار ده اتستخدم قبل كده لملف مختلف — اعمل معاينة جديدة للملف ده.',
           );
-        return { replay: priorInTx.result };
+        assertSelectionMatch(priorInTx);
+        return { replay: this.importReplayResult(priorInTx) };
       }
       if (options?.duplicateStrategy === 'skip_existing' && valid.length) {
         const existing = await this.existingProductNames(
@@ -7845,7 +8324,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         vendorId,
         actorId: ownerId,
         fingerprint: options.fingerprint,
+        selectionFingerprint,
+        idemKey,
         productIds: created.map((c) => c.id),
+        // Notify8 P1-4: snapshot of what the batch created, so
+        // undo can tell "untouched import" from "edited since".
+        productSnapshots: saved.map((prod) => ({
+          id: prod.id,
+          nameAr: prod.nameAr,
+          price: Number(prod.price),
+          stock: Number(prod.stock ?? 0),
+          imageUrl: prod.imageUrl ?? null,
+          imageAiGenerated: !!prod.imageAiGenerated,
+        })),
         createdAt: new Date().toISOString(),
         result: batchResult,
       };
@@ -7881,6 +8372,122 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return outcome.result;
   }
 
+  /** Notify7 P2-5 + Notify8 P2-5 server-side preview proof
+   *  (2h window), bound to actor + valid rows, fail-closed when
+   *  the app_config repo is absent (production always has one;
+   *  the old fail-open was an unverified assumption). Expired
+   *  preview rows and >31-day batch rows are cleaned up here so
+   *  app_config does not grow without bound. */
+  private async storeImportPreviewRecord(
+    vendorId: string,
+    actorId: string,
+    fingerprint: string,
+    validRows: number[] = [],
+  ): Promise<void> {
+    const repo = this.ds.getRepository(AppConfig) as unknown as {
+      findOne?: (o: unknown) => Promise<Record<string, unknown> | null>;
+      create?: (x: Record<string, unknown>) => unknown;
+      save?: (x: unknown) => Promise<unknown>;
+    };
+    if (typeof repo?.findOne !== 'function' || typeof repo?.save !== 'function')
+      throw new BadRequestException(
+        'مش قادرين نسجل المعاينة دلوقتي — حاول مرة أخرى بعد شوية.',
+      );
+    const dsAny = this.ds as unknown as {
+      query?: (q: string, p?: unknown[]) => Promise<unknown>;
+    };
+    if (typeof dsAny.query === 'function') {
+      await dsAny
+        .query(
+          `DELETE FROM app_config
+            WHERE (key LIKE 'product-import-preview:%'
+                   AND (value->>'expiresAt')::timestamptz < now())
+               OR ((key LIKE 'product-import-batch:%'
+                    OR key LIKE 'product-import-idem:%'
+                    OR key LIKE 'product-import-latest:%')
+                   AND (value->>'createdAt')::timestamptz < now() - interval '31 days')`,
+          [],
+        )
+        .catch(() => undefined);
+    }
+    const key = `product-import-preview:${vendorId}:${fingerprint}`;
+    const value = {
+      kind: 'product-import-preview',
+      vendorId,
+      actorId,
+      fingerprint,
+      validRows,
+      expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+    };
+    const existing = await repo.findOne({ where: { key } });
+    await repo.save(
+      existing
+        ? { ...existing, key, value }
+        : repo.create
+          ? repo.create({ key, value })
+          : { key, value },
+    );
+  }
+  private async importPreviewRecord(
+    vendorId: string,
+    fingerprint: string,
+  ): Promise<{
+    actorId?: string;
+    validRows?: number[];
+  } | null> {
+    const repo = this.ds.getRepository(AppConfig) as unknown as {
+      findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
+    };
+    // Notify8 P2-5: fail CLOSED without a repo.
+    if (typeof repo?.findOne !== 'function') return null;
+    const row = await repo.findOne({
+      where: { key: `product-import-preview:${vendorId}:${fingerprint}` },
+    });
+    const v = row?.value as
+      | {
+          kind?: string;
+          vendorId?: string;
+          actorId?: string;
+          validRows?: number[];
+          expiresAt?: string;
+        }
+      | undefined;
+    if (
+      !v ||
+      v.kind !== 'product-import-preview' ||
+      v.vendorId !== vendorId ||
+      !v.expiresAt ||
+      new Date(v.expiresAt).getTime() <= Date.now()
+    )
+      return null;
+    return v;
+  }
+  private async hasImportPreviewRecord(
+    vendorId: string,
+    fingerprint: string,
+  ): Promise<boolean> {
+    return !!(await this.importPreviewRecord(vendorId, fingerprint));
+  }
+  /** Notify8 P2-6: honest replay/latest result after undo. */
+  private importReplayResult(rec: {
+    result: Record<string, unknown>;
+    undoneAt?: string;
+    undoneProductIds?: string[];
+  }): Record<string, unknown> {
+    if (!rec.undoneAt) return rec.result;
+    const undone = new Set(rec.undoneProductIds ?? []);
+    const created = (
+      (rec.result.created as Array<{ id: string }> | undefined) ?? []
+    ).filter((c) => !undone.has(c.id));
+    return {
+      ...rec.result,
+      created,
+      createdCount: created.length,
+      undone: true,
+      undoneAt: rec.undoneAt,
+    };
+  }
+
   /** Import batch/idempotency records live in app_config (existing
    *  table, RLS already on) keyed by idempotency key and batch id —
    *  written inside the import transaction so a batch and its
@@ -7890,28 +8497,40 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     manager?: { getRepository: (e: never) => unknown },
   ): Promise<{
     fingerprint: string;
+    selectionFingerprint?: string;
     vendorId: string;
+    actorId?: string;
+    idemKey?: string;
     productIds: string[];
+    productSnapshots?: Array<{
+      id: string;
+      nameAr: string;
+      price: number;
+      stock: number;
+      imageUrl: string | null;
+      imageAiGenerated: boolean;
+    }>;
+    undoneAt?: string;
+    undoneProductIds?: string[];
     createdAt: string;
     result: Record<string, unknown>;
   } | null> {
-    try {
-      const repo = (
-        manager
-          ? manager.getRepository(AppConfig as never)
-          : this.ds.getRepository(AppConfig)
-      ) as {
-        findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
-      };
-      if (typeof repo?.findOne !== 'function') return null;
-      const row = await repo.findOne({ where: { key } });
-      const value = row?.value as
-        { kind?: string; fingerprint?: string } | undefined;
-      if (!value || value.kind !== 'product-import-batch') return null;
-      return value as never;
-    } catch {
-      return null;
-    }
+    // Notify7 P2-5: a read failure is NOT "no prior batch" —
+    // treating it as null could double-import / lose the undo
+    // record. No catch: propagate; callers fail honestly.
+    const repo = (
+      manager
+        ? manager.getRepository(AppConfig as never)
+        : this.ds.getRepository(AppConfig)
+    ) as {
+      findOne?: (o: unknown) => Promise<{ value?: unknown } | null>;
+    };
+    if (typeof repo?.findOne !== 'function') return null;
+    const row = await repo.findOne({ where: { key } });
+    const value = row?.value as
+      { kind?: string; fingerprint?: string } | undefined;
+    if (!value || value.kind !== 'product-import-batch') return null;
+    return value as never;
   }
   private async storeImportBatchRecord(
     key: string,
@@ -7947,9 +8566,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Adv8 P2-2: same DB-re-read authority as assertAiImageVendor
+    // (named-code admin documented; a forged/stale hint grants 0).
+    const level = await this.productActorAuthority(ownerId, isAdmin);
     if (
       v.ownerId !== ownerId &&
-      !isAdmin &&
+      level !== 'platform-owner' &&
+      level !== 'admin' &&
       !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))
     )
       throw new ForbiddenException('النشاط ده مش بتاعك');
@@ -7957,7 +8580,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       `product-import-latest:${vendorId}`,
     );
     if (!rec || rec.vendorId !== vendorId) return { batch: null };
-    return { batch: rec.result };
+    // Notify8 P2-6: an undone batch is not presented as live.
+    const result = this.importReplayResult(rec);
+    if (result.undone && result.createdCount === 0)
+      return { batch: null, undoneBatchId: result.batchId ?? null };
+    return { batch: result };
   }
 
   /** تراجع عن دفعة استيراد (coverage EX-P1-3): مربوط بدفعة
@@ -8020,20 +8647,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const deleted: string[] = [];
     const skipped: Array<{ id: string; reason: string }> = [];
     const photos: Array<string | null | undefined> = [];
+    const batchCreatedAt = new Date(rec.createdAt).getTime();
+    const snapshots = new Map(
+      (rec.productSnapshots ?? []).map((x) => [x.id, x]),
+    );
     await this.ds.transaction(async (manager) => {
-      await manager
-        .query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `product-import:${vendorId}`,
-        ])
-        .catch(() => undefined);
-      // Lock the product rows so a concurrent order/stock write
-      // serialises against the reference check + delete below.
-      await manager
-        .query(
-          'SELECT id FROM products WHERE id = ANY($1::uuid[]) AND "vendorId" = $2::uuid FOR UPDATE',
-          [ids, vendorId],
-        )
-        .catch(() => undefined);
+      // Notify7 P2-5: locks fail CLOSED. The old .catch(()=>undefined)
+      // continued the reference check + delete with no lock at all.
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `product-import:${vendorId}`,
+      ]);
+      await manager.query(
+        'SELECT id FROM products WHERE id = ANY($1::uuid[]) AND "vendorId" = $2::uuid FOR UPDATE',
+        [ids, vendorId],
+      );
       const prodRepo = manager.getRepository(Product) as unknown as {
         find?: (o: unknown) => Promise<Product[]>;
         remove?: (r: Product) => Promise<unknown>;
@@ -8054,19 +8681,62 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         });
       for (const prod of rows) {
         const prodId = prod.id;
-        const countRefs = async (entity: never) => {
+        // Notify8 P1-4: a product edited since import is not an
+        // untouched batch row. Snapshot compare when available;
+        // legacy batches fall back to updatedAt vs batch time
+        // (10-minute grace for the import save itself).
+        const snap = snapshots.get(prodId);
+        const edited = snap
+          ? prod.nameAr !== snap.nameAr ||
+            Number(prod.price) !== Number(snap.price) ||
+            Number(prod.stock ?? 0) !== Number(snap.stock) ||
+            (prod.imageUrl ?? null) !== (snap.imageUrl ?? null) ||
+            !!prod.imageAiGenerated !== !!snap.imageAiGenerated
+          : !!prod.updatedAt &&
+            new Date(prod.updatedAt).getTime() > batchCreatedAt + 10 * 60_000;
+        if (edited) {
+          skipped.push({
+            id: prodId,
+            reason:
+              'المنتج اتعدل بعد الاستيراد (اسم/سعر/مخزون/صورة) — ما اتحذفش عشان تعديلك ما يضيعش، احذفه لوحده من اللوحة لو متأكد.',
+          });
+          continue;
+        }
+        const countRefs = async (
+          entity: never,
+          where: Record<string, unknown>,
+        ) => {
           const repo = manager.getRepository(entity) as unknown as {
             count?: (o: unknown) => Promise<number>;
           };
-          if (typeof repo?.count === 'function')
-            return repo.count({ where: { productId: prodId } });
-          return this.ds
-            .getRepository(entity)
-            .count({ where: { productId: prodId } });
+          if (typeof repo?.count === 'function') return repo.count({ where });
+          return this.ds.getRepository(entity).count({ where });
         };
-        const [itemRefs, bookingRefs] = await Promise.all([
-          countRefs(OrderItem as never),
-          countRefs(Booking as never),
+        // Notify8 P1-4: linked beyond orders/bookings — favorites,
+        // stock watchers, non-open quotes, and AI variants
+        // (preview/approved) all block the blind batch delete.
+        // Reviews are vendor-level (no productId column), so they
+        // cannot dangle from a product delete.
+        const [
+          itemRefs,
+          bookingRefs,
+          favoriteRefs,
+          watcherRefs,
+          chosenQuotes,
+          aiRefs,
+        ] = await Promise.all([
+          countRefs(OrderItem as never, { productId: prodId }),
+          countRefs(Booking as never, { productId: prodId }),
+          countRefs(Favorite as never, {
+            targetType: 'product',
+            targetId: prodId,
+          }),
+          countRefs(StockWatcher as never, { productId: prodId }),
+          countRefs(ServiceRequestQuote as never, {
+            productId: prodId,
+            status: 'chosen',
+          }),
+          countRefs(AiProductImageVariant as never, { productId: prodId }),
         ]);
         if (itemRefs > 0 || bookingRefs > 0) {
           skipped.push({
@@ -8076,36 +8746,85 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           });
           continue;
         }
-        await manager
-          .query(
-            `UPDATE service_request_quotes SET status = 'withdrawn'
-              WHERE "productId" = $1 AND status = 'open'`,
-            [prodId],
-          )
-          .catch(() => undefined);
+        if (favoriteRefs > 0 || watcherRefs > 0 || chosenQuotes > 0) {
+          skipped.push({
+            id: prodId,
+            reason:
+              'المنتج مرتبط بمفضلة عملاء أو مراقبي مخزون أو عرض مختار — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.',
+          });
+          continue;
+        }
+        if (aiRefs > 0 || prod.imageAiGenerated) {
+          skipped.push({
+            id: prodId,
+            reason:
+              'المنتج له صورة مولّدة بالذكاء الاصطناعي معتمدة أو معلّقة — ما اتحذفش عشان سجل الصورة ما يفضلش معلّق، احذفه لوحده من اللوحة لو متأكد.',
+          });
+          continue;
+        }
+        await manager.query(
+          `UPDATE service_request_quotes SET status = 'withdrawn'
+            WHERE "productId" = $1 AND status = 'open'`,
+          [prodId],
+        );
         if (typeof prodRepo.remove === 'function') await prodRepo.remove(prod);
         else await this.products.remove(prod);
         deleted.push(prodId);
         photos.push(prod.imageUrl);
       }
+      // Notify8 P1-4 + P2-6: audit AND batch-record update are
+      // INSIDE the transaction — a bulk delete with no audit row
+      // rolls back entirely, and latest/idem records reflect the
+      // undo atomically with the delete.
+      const actor = await this.users
+        .findOne({ where: { id: ownerId } })
+        .catch(() => null);
+      const auditRepo = manager.getRepository(AuditLog) as unknown as {
+        create?: (x: Record<string, unknown>) => unknown;
+        save?: (x: unknown) => Promise<unknown>;
+      };
+      if (typeof auditRepo?.save !== 'function')
+        throw new BadRequestException(
+          'مش قادرين نسجل التراجع في التدقيق دلوقتي — ما اتحذفش حاجة، حاول مرة أخرى بعد شوية.',
+        );
+      const auditRow = {
+        actorId: ownerId,
+        actorName: actor?.fullName ?? null,
+        action: 'product.import_undone',
+        resourceType: 'vendor',
+        resourceId: vendorId,
+        details: { batchId, deletedCount: deleted.length, skipped },
+      };
+      await auditRepo.save(
+        auditRepo.create ? auditRepo.create(auditRow) : auditRow,
+      );
+      const undoneRecord = {
+        ...rec,
+        undoneAt: new Date().toISOString(),
+        undoneProductIds: [
+          ...new Set([...(rec.undoneProductIds ?? []), ...deleted]),
+        ],
+      };
+      await this.storeImportBatchRecord(
+        `product-import-batch:${batchId}`,
+        undoneRecord,
+        manager,
+      );
+      if (rec.idemKey)
+        await this.storeImportBatchRecord(rec.idemKey, undoneRecord, manager);
+      const latest = await this.importBatchRecord(
+        `product-import-latest:${vendorId}`,
+        manager,
+      );
+      if (latest && (latest as { batchId?: string }).batchId === batchId)
+        await this.storeImportBatchRecord(
+          `product-import-latest:${vendorId}`,
+          undoneRecord,
+          manager,
+        );
     });
     for (const url of photos)
       await this.cleanupProductPhoto(url, [v.ownerId, ownerId]);
-    try {
-      const actor = await this.users.findOne({ where: { id: ownerId } });
-      await this.audit.save(
-        this.audit.create({
-          actorId: ownerId,
-          actorName: actor?.fullName ?? null,
-          action: 'product.import_undone',
-          resourceType: 'vendor',
-          resourceId: vendorId,
-          details: { batchId, deletedCount: deleted.length, skipped },
-        }),
-      );
-    } catch {
-      /* التدقيق لا يكسر تراجعًا تم فعلًا */
-    }
     return { batchId, deletedCount: deleted.length, deleted, skipped };
   }
   /** F32 DISCOVERY — star + bell state on product rows: isFavorite
@@ -8117,13 +8836,26 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  بلا حذف ولا إيقاف ولا تعديل للصف؛ صاحب الصورة يحتفظ بها. */
   private async presentProductRows<T extends Product>(
     rows: T[],
-  ): Promise<Array<T & { imageIsDefault: boolean }>> {
-    if (!rows.length) return rows as Array<T & { imageIsDefault: boolean }>;
+    privileged = false,
+  ): Promise<
+    Array<
+      { id: string } & Record<string, unknown> & { imageIsDefault: boolean }
+    >
+  > {
+    if (!rows.length) return [];
     // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
     const cats = await this.cats.find({
       select: { id: true, slug: true, nameAr: true },
     });
     const byId = new Map(cats.map((c) => [c.id, c]));
+    // i18n8 P1-1: stale manual product twins (name/description/
+    // menu section) never reach the customer as current — masked
+    // to original + label below; privileged rows keep text+marker.
+    const staleProducts = await fetchStaleTranslationFields(
+      this.ds,
+      'products',
+      rows.map((p) => p.id),
+    );
     return rows.map((p) => {
       const cat = byId.get(p.categoryId);
       // الصورة الافتراضية المضمّنة (SVG ~1.3KB/صف) لا تسافر في
@@ -8136,8 +8868,25 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       const nm = bilingualPair(p.nameAr, p.nameEn);
       const ds = bilingualPair(p.description, p.descriptionEn);
       const ms = bilingualPair(p.menuSection ?? '', p.menuSectionEn);
-      return slimProductForList({
-        ...p,
+      const presented = slimProductForList({
+        // Depths P2-4: explicit allowlist. Public rows carry no
+        // batchCode/stock/expiryDate/lastStockoutAt/sortOrder; the
+        // storefront quantity cap reads stockAvailable (capped, so
+        // exact inventory is not published). Privileged (vendor
+        // panel / owner) rows carry the inventory fields.
+        ...pickFields(
+          p,
+          privileged ? PRODUCT_VENDOR_FIELDS : PRODUCT_PUBLIC_FIELDS,
+        ),
+        id: p.id,
+        ...(privileged
+          ? {}
+          : {
+              stockAvailable:
+                p.stock == null
+                  ? null
+                  : Math.min(Math.max(Number(p.stock), 0), 999),
+            }),
         nameAr: nm.ar || p.nameAr,
         nameEn: p.nameEn?.trim()
           ? p.nameEn
@@ -8172,7 +8921,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           categorySlug: cat?.slug ?? null,
           categoryName: cat?.nameAr ?? null,
         }),
-      });
+      }) as Record<string, unknown> & {
+        id: string;
+        imageIsDefault: boolean;
+      };
+      const stale = staleFieldsMatchingRow(presented, staleProducts.get(p.id));
+      if (!stale.length) return presented;
+      if (privileged) {
+        for (const f of stale) presented[`${f}TranslationStale`] = true;
+        presented.translationStaleFields = stale;
+        return presented;
+      }
+      return maskStaleTranslationFields(presented, stale);
     });
   }
 
@@ -8265,7 +9025,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       take: pg.take,
       skip: pg.skip,
     });
-    return this.attachProductFlags(await this.presentProductRows(rows), caller);
+    return this.attachProductFlags(
+      await this.presentProductRows(rows, privileged),
+      caller,
+    );
   }
   /** Public product catalog (optional vendor filter) — the app boots its
    *  product lists from here instead of one request per vendor.
@@ -8326,7 +9089,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // adv5-sections P1-3: government/news publish no products —
       // rows carried there by a transfer leave the public catalog.
       qb.andWhere(`EXISTS (SELECT 1 FROM categories c
-        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE
+        WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE
           AND c.slug NOT IN ('government', 'news'))`);
       // adv5 P2-14: frozen / non-activated vendors' products stayed
       // public while their ads/jobs hid. SQL mirror of
@@ -8344,7 +9107,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       qb.orderBy(
         `CASE WHEN EXISTS (SELECT 1 FROM favorites f
           WHERE f."userId" = :favUser AND f."targetType" = 'product'
-            AND f."targetId" = p.id::text) THEN 0 ELSE 1 END`,
+            AND f."targetId"::text = p.id::text) THEN 0 ELSE 1 END`,
         'ASC',
       ).setParameter('favUser', caller.id);
       qb.addOrderBy('p.menuSection', 'ASC')
@@ -8360,7 +9123,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     qb.limit(pg.take).offset(pg.skip);
     const rows = await qb.getMany();
-    return this.attachProductFlags(await this.presentProductRows(rows), caller);
+    return this.attachProductFlags(
+      await this.presentProductRows(rows, ownVendor || isAdmin),
+      caller,
+    );
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
@@ -8400,7 +9166,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         throw new NotFoundException('المنتج غير موجود');
     }
     const [flagged] = await this.attachProductFlags(
-      await this.presentProductRows([p]),
+      await this.presentProductRows(
+        [p],
+        privileged || caller?.role === 'admin',
+      ),
       caller,
     );
     return flagged;
@@ -8599,8 +9368,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
     if (sizePrices !== undefined) {
       p.sizePrices = normalizeSizePrices(sizePrices);
-      if (sizes === undefined && p.sizePrices)
-        p.sizes = p.sizePrices.map((x) => x.size);
+    }
+    // ADV7 P2-F1: reconcile the FINAL merged pair on every edit that
+    // touches either field — clearing `sizes` while priced sizes
+    // remain (or listing sizes that omit a priced one) re-derives
+    // the union instead of storing a diverged, unorderable product.
+    if (sizes !== undefined || sizePrices !== undefined) {
+      const base = Array.isArray(p.sizes) ? p.sizes : [];
+      const union = [
+        ...base,
+        ...(Array.isArray(p.sizePrices) ? p.sizePrices : [])
+          .map((x) => x.size)
+          .filter((x) => !base.includes(x)),
+      ];
+      p.sizes = union.length ? union : null;
     }
     if (extras !== undefined) p.extras = normalizeProductExtras(extras);
     if (expiryDate !== undefined)
@@ -8629,16 +9410,26 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       price: p.price,
       oldPrice: p.oldPrice,
       imageUrl: p.imageUrl,
+      // Stage5 independent audit P2: the AI label recomputed above
+      // (image changed to/from an approved AI URL) must ride the
+      // patch — without it the locked row kept the stale flag, so
+      // an AI image could lose its label (or an own photo keep a
+      // false one) on every image-changing edit.
+      imageAiGenerated: p.imageAiGenerated,
       quantityType: p.quantityType,
       menuSection: p.menuSection,
       menuSectionEn: p.menuSectionEn,
       batchCode: p.batchCode,
     };
-    if (sizes !== undefined || sizePrices !== undefined) patch.sizes = p.sizes;
-    if (sizePrices !== undefined) patch.sizePrices = p.sizePrices;
+    if (sizes !== undefined || sizePrices !== undefined) {
+      patch.sizes = p.sizes;
+      patch.sizePrices = p.sizePrices;
+    }
     if (extras !== undefined) patch.extras = p.extras;
     if (expiryDate !== undefined) patch.expiryDate = p.expiryDate;
     let oldStock = Number(p.stock);
+    let lockedOldImageUrl = oldImageUrl;
+    let lockedOldAvailable = oldAvailable;
     const saved = await this.ds.transaction(async (tx) => {
       const locked = await tx.findOne(Product, {
         where: { id: p.id },
@@ -8646,17 +9437,79 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       });
       if (!locked) throw new NotFoundException('المنتج غير موجود');
       oldStock = Number(locked.stock);
+      lockedOldImageUrl = locked.imageUrl;
+      lockedOldAvailable = locked.isAvailable;
+      // ADV8 P2-5: the patch was built from a pre-lock snapshot and
+      // always carried name/description/price/image/quantityType/
+      // menu/batch — a concurrent edit to any of those was silently
+      // overwritten by this edit even though it never sent them.
+      // Only fields this edit actually sent (or derives from a sent
+      // field) are written, re-derived against the LOCKED row.
+      if (rest.nameAr === undefined) delete patch.nameAr;
+      if (rest.description === undefined) delete patch.description;
+      if (rest.price === undefined) delete patch.price;
+      if (rest.oldPrice === undefined) delete patch.oldPrice;
+      if (rest.imageUrl === undefined) delete patch.imageUrl;
+      else patch.imageAiGenerated = p.imageAiGenerated;
+      if (rest.quantityType === undefined && rest.kind === undefined)
+        delete patch.quantityType;
+      else
+        patch.quantityType = normalizeQuantityType(
+          rest.quantityType !== undefined
+            ? rest.quantityType
+            : locked.quantityType,
+          rest.kind ?? locked.kind,
+        );
+      if (rest.menuSection === undefined && rest.menuSectionEn === undefined) {
+        delete patch.menuSection;
+        delete patch.menuSectionEn;
+      }
+      if (rest.batchCode === undefined) delete patch.batchCode;
+      if (sizes !== undefined || sizePrices !== undefined) {
+        const baseSizes =
+          sizes !== undefined
+            ? (normalizeSizes(sizes) ?? [])
+            : Array.isArray(locked.sizes)
+              ? locked.sizes
+              : [];
+        const priced =
+          sizePrices !== undefined
+            ? (normalizeSizePrices(sizePrices) ?? [])
+            : Array.isArray(locked.sizePrices)
+              ? locked.sizePrices
+              : [];
+        const union = [
+          ...baseSizes,
+          ...priced.map((x) => x.size).filter((x) => !baseSizes.includes(x)),
+        ];
+        patch.sizes = union.length ? union : null;
+        patch.sizePrices = priced.length ? priced : null;
+      }
+      // Contract on the locked merged state, not the stale snapshot.
+      const lockedContractErr = productContractError({
+        nameAr: patch.nameAr ?? locked.nameAr,
+        price: patch.price ?? Number(locked.price),
+        oldPrice:
+          patch.oldPrice !== undefined ? patch.oldPrice : locked.oldPrice,
+        description: patch.description ?? locked.description,
+        imageUrl: patch.imageUrl ?? locked.imageUrl ?? '',
+      });
+      if (lockedContractErr) throw new BadRequestException(lockedContractErr);
       Object.assign(locked, patch);
       return tx.save(locked);
     });
-    if (oldImageUrl && oldImageUrl !== saved.imageUrl)
-      await this.cleanupProductPhoto(oldImageUrl, [v.ownerId, ownerId]);
+    if (lockedOldImageUrl && lockedOldImageUrl !== saved.imageUrl)
+      await this.cleanupProductPhoto(lockedOldImageUrl, [v.ownerId, ownerId]);
     // F32 DISCOVERY — restock / sell-out hook: a 0 → >0 transition
     // notifies the product's «notify me» watchers (once per stockout
     // event); a >0 → 0 transition arms the next event. Best-effort:
     // a notification failure must never fail the product save itself.
     try {
-      await this.stockWatch.noteStockChange(saved.id, oldStock, oldAvailable);
+      await this.stockWatch.noteStockChange(
+        saved.id,
+        oldStock,
+        lockedOldAvailable,
+      );
     } catch {
       /* best effort — the stock write already succeeded */
     }
@@ -8728,66 +9581,91 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       if (actor?.role !== 'admin')
         await this.people.assertFirstSubscriptionPaid(v.id);
     }
-    // Food-extra F-12: refuse deleting ordered/booked product.
-    const [itemRefs, bookingRefs] = await Promise.all([
-      this.ds.getRepository(OrderItem).count({ where: { productId: id } }),
-      this.ds.getRepository(Booking).count({ where: { productId: id } }),
-    ]);
-    if (itemRefs > 0 || bookingRefs > 0) {
-      throw new ConflictException(
-        'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
-      );
-    }
-    // Services-extra P2-2: open quotes withdrawn with it.
-    try {
-      await this.ds.query(
+    // ADV8 P2-4: count + delete in ONE transaction under the
+    // product row lock — order/service-booking creation locks the
+    // same row, so a concurrent create either commits first (and
+    // its reference is counted here) or waits and then 404s.
+    // General-waitlist rows on the product are cancelled + their
+    // owners notified, never orphaned.
+    const { watchers, waitlistRows } = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Product, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المنتج غير موجود');
+      const [itemRefs, bookingRefs] = await Promise.all([
+        tx.getRepository(OrderItem).count({ where: { productId: id } }),
+        tx.getRepository(Booking).count({ where: { productId: id } }),
+      ]);
+      if (itemRefs > 0 || bookingRefs > 0) {
+        throw new ConflictException(
+          'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
+        );
+      }
+      await tx.query(
         `UPDATE service_request_quotes SET status = 'withdrawn'
-          WHERE "productId" = $1 AND status = 'open'`,
-        [p.id],
+            WHERE "productId" = $1 AND status = 'open'`,
+        [id],
       );
-    } catch {
-      /* best effort — submitQuote also self-heals orphan quotes */
-    }
-    // Coverage1 P2-6/P2-13: deleting a product purges its favorites
-    // and stock watchers (orphan rows used to linger forever);
-    // watchers get a closure notice first. Best-effort: the delete
-    // itself must not fail on the cleanup.
-    try {
-      const watchers = await this.ds
+      const waitRows = await tx.find(BookingWaitlist, {
+        where: { productId: id, status: In(['waiting', 'notified']) },
+      });
+      for (const w of waitRows)
+        await tx.update(BookingWaitlist, { id: w.id }, { status: 'cancelled' });
+      const watcherRows = await tx
         .getRepository(StockWatcher)
         .find({ where: { productId: id }, take: 5000 });
-      for (const w of watchers) {
-        const _prep = prepareNotification(
-          w.userId,
-          'stock_watch_closed',
-          'منتج كنت بتراقبه اتشال',
-          `«${p.nameAr}» اتشال من المنصة، فمراقبة توفره اتقفلت.`,
-          { productId: id },
-        );
-        await this.notifications
-          .save(
-            this.notifications.create({
-              userId: w.userId,
-              type: 'stock_watch_closed',
-              titleAr: _prep.titleAr,
-              bodyAr: _prep.bodyAr,
-              titleEn: _prep.titleEn,
-              bodyEn: _prep.bodyEn,
-              data: _prep.data,
-            }),
-          )
-          .catch(() => undefined);
-      }
-      await this.ds.getRepository(StockWatcher).delete({ productId: id });
-      await this.ds
+      await tx.getRepository(StockWatcher).delete({ productId: id });
+      await tx
         .getRepository(Favorite)
         .delete({ targetType: 'product', targetId: id });
-    } catch {
-      /* best effort cleanup */
+      await tx.remove(locked);
+      return { watchers: watcherRows, waitlistRows: waitRows };
+    });
+    for (const w of watchers) {
+      const _prep = prepareNotification(
+        w.userId,
+        'stock_watch_closed',
+        'منتج كنت بتراقبه اتشال',
+        `«${p.nameAr}» اتشال من المنصة، فمراقبة توفره اتقفلت.`,
+        { productId: id },
+      );
+      await this.notifications
+        .save(
+          this.notifications.create({
+            userId: w.userId,
+            type: 'stock_watch_closed',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            titleEn: _prep.titleEn,
+            bodyEn: _prep.bodyEn,
+            data: _prep.data,
+          }),
+        )
+        .catch(() => undefined);
     }
-    await this.products.remove(p);
-    // R64 Path A (D19) + P2-7 — صورة المنتج تُحذف معه فقط لو مفيش
-    // سجل تاني بيستخدمها (نسخة منتج بتشارك نفس الرابط).
+    for (const w of waitlistRows) {
+      const _prep = prepareNotification(
+        w.userId,
+        'booking',
+        'اتلغى انتظارك لموعد',
+        `الخدمة «${p.nameAr}» اللي كنت منتظر موعدها اتشالت، فانتظارك ليوم ${String(w.date).slice(0, 10)} الساعة ${w.startTime} اتلغى — اختر خدمة أو موعدًا تاني.`,
+        { productId: id, vendorId: p.vendorId },
+      );
+      await this.notifications
+        .save(
+          this.notifications.create({
+            userId: w.userId,
+            type: 'booking',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            titleEn: _prep.titleEn,
+            bodyEn: _prep.bodyEn,
+            data: _prep.data,
+          }),
+        )
+        .catch(() => undefined);
+    }
     await this.cleanupProductPhoto(p.imageUrl, [v.ownerId, ownerId]);
     // R64 (D5) — صف تدقيق بعد الحذف. editedBy يفرّق حذف التاجر لمنتجه
     // عن حذف المالك (نمط R63): الدور يُقرأ من قاعدة البيانات لا من
@@ -8856,10 +9734,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // team09-r1 (2026-12-12): categories.id is uuid while
       // vendors."categoryId" is varchar — the uncast comparison
       // 500'd every compare call (uuid = character varying).
-      // Cast like admin/people do (c.id::text = v."categoryId").
+      // Cast like admin/people do (c.id::text = v."categoryId"::text).
       .andWhere(
         // adv5-sections P1-3: directory sections publish no products.
-        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
+        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
       )
       .orderBy('p.price', 'ASC')
       .addOrderBy('p.id', 'ASC');
@@ -9009,7 +9887,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async cleanTrialWording() {
-    if (!seedHealEnabled()) return { productsRenamed:0, productsRedescribed:0, vendorsRenamed:0, vendorsRedescribed:0 };
+    if (!seedHealEnabled())
+      return {
+        productsRenamed: 0,
+        productsRedescribed: 0,
+        vendorsRenamed: 0,
+        vendorsRedescribed: 0,
+      };
     const out: Record<string, number> = {
       productsRenamed: 0,
       productsRedescribed: 0,
@@ -9089,7 +9973,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  Returns counts; a failure must never fail the boot (main.ts wraps
    *  the call in try/catch). */
   async healRound8Catalog() {
-    if (!seedHealEnabled()) return { hallFixed:0, doctorsFixed:0, doctorVendorsFilled:0, productsInserted:0, skippedSeedOff:1 };
+    if (!seedHealEnabled())
+      return {
+        hallFixed: 0,
+        doctorsFixed: 0,
+        doctorVendorsFilled: 0,
+        productsInserted: 0,
+        skippedSeedOff: 1,
+      };
     // Trial wording FIRST: the sources were fixed to clean names, so the
     // insert loop below must see the renamed live rows (else it would
     // insert clean duplicates alongside the dirty originals).
@@ -9512,10 +10403,20 @@ export class CategoriesController {
  * employee with only update/delete was blocked, and a veto on
  * update/delete did not stop the vendor owner. Routes declare their
  * operation with @RequireProductPerm; default stays products.create
- * (create/copy/import/template/AI status+generate). */
+ * (create/copy/import/template).
+ * Adv8 api-matrix P2-1: a route whose SERVICE accepts create OR
+ * update (translation-status, AI status/preview/generate/cancel)
+ * declares BOTH codes — any-of, exactly the service's intent, no
+ * wider. Each code is judged on its own: a code counts only if it
+ * is granted AND not vetoed (global/user kill-switch, team deny);
+ * the operation is closed only when every named code is vetoed
+ * or ungranted (same OR-list rule as platformVetoBlocksAll). An
+ * update-only employee is no longer 403'd at the guard for an
+ * operation the service would allow, and a create-only employee
+ * gains nothing on update-only routes (retry/edit/approve). */
 export const PRODUCT_PERM_KEY = 'productOperationPerm';
-export const RequireProductPerm = (perm: string) =>
-  SetMetadata(PRODUCT_PERM_KEY, perm);
+export const RequireProductPerm = (...perms: string[]) =>
+  SetMetadata(PRODUCT_PERM_KEY, perms);
 @Injectable()
 export class CreateProductGuard implements CanActivate {
   constructor(
@@ -9524,9 +10425,23 @@ export class CreateProductGuard implements CanActivate {
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const perm =
-      this.reflector.get<string>(PRODUCT_PERM_KEY, ctx.getHandler()) ??
-      'products.create';
+    const declared = this.reflector.get<string[] | string>(
+      PRODUCT_PERM_KEY,
+      ctx.getHandler(),
+    );
+    const perms = [
+      ...new Set(
+        (Array.isArray(declared)
+          ? declared
+          : declared
+            ? [declared]
+            : ['products.create']
+        ).filter((x) => typeof x === 'string' && x),
+      ),
+    ];
+    // A declared-but-empty operation fails closed, never defaults.
+    if (!perms.length)
+      throw new ForbiddenException('ماعندكش صلاحية تنفيذ العملية دي');
     const req = ctx
       .switchToHttp()
       .getRequest<{ user?: AuthedUser; params?: { id?: string } }>();
@@ -9536,18 +10451,32 @@ export class CreateProductGuard implements CanActivate {
       this.ds,
       user,
     );
-    // Timed option toggles: a global/user disable vetoes THIS
-    // operation's permission here too (this custom guard bypasses
-    // PermissionsGuard). Coverage-API P1-1: only the Platform
-    // Owner identity is exempt — a second admin's '*' is vetoed
-    // exactly as on a RequirePermissions route.
-    if (
-      authorityLevel !== 'platform-owner' &&
-      (await platformOptionVeto(this.ds, user.id, [perm]))
-    ) {
-      throw new ForbiddenException(`الخيار ده معطّل حاليًا (${perm})`);
+    // Timed option toggles: a global/user disable vetoes a code
+    // here too (this custom guard bypasses PermissionsGuard).
+    // Coverage-API P1-1: only the Platform Owner identity is
+    // exempt — a second admin's '*' is vetoed exactly as on a
+    // RequirePermissions route. Adv8 P2-1 any-of: a vetoed code
+    // simply does not count; the route closes only when EVERY
+    // named code is vetoed.
+    const candidates: string[] = [];
+    for (const perm of perms) {
+      if (
+        authorityLevel !== 'platform-owner' &&
+        (await platformOptionVeto(this.ds, user.id, [perm]))
+      )
+        continue;
+      candidates.push(perm);
     }
-    if (permissions.includes('*') || permissions.includes(perm)) return true;
+    if (!candidates.length) {
+      throw new ForbiddenException(
+        `الخيار ده معطّل حاليًا (${perms.join(' أو ')})`,
+      );
+    }
+    if (
+      permissions.includes('*') ||
+      candidates.some((perm) => permissions.includes(perm))
+    )
+      return true;
     const vendorId = req.params?.id;
     if (vendorId && UUID_RE.test(vendorId)) {
       const v = await this.ds
@@ -9555,7 +10484,7 @@ export class CreateProductGuard implements CanActivate {
         .findOne({ where: { id: vendorId } });
       // Onboarding exception (create only): pending vendor's owner.
       if (
-        perm === 'products.create' &&
+        candidates.includes('products.create') &&
         v &&
         v.ownerId === user.id &&
         v.status === 'pending'
@@ -9563,28 +10492,35 @@ export class CreateProductGuard implements CanActivate {
         return true;
       // The vendor's own owner holds every product operation on his
       // activity (the service re-checks ownership + frozen/suspended).
-      if (perm !== 'products.create' && v && v.ownerId === user.id) return true;
-      // موظف فريق بصلاحية العملية دي عند النشاط ده.
+      if (
+        candidates.some((perm) => perm !== 'products.create') &&
+        v &&
+        v.ownerId === user.id
+      )
+        return true;
+      // موظف فريق بصلاحية العملية دي عند النشاط ده — أي كود من
+      // المعلنة يكفي بشرط منحه وعدم منعه/تعطيله (P2-1 any-of).
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
         where: { userId: user.id, vendorId },
       });
-      if (
-        row &&
-        teamMembershipActive(row) &&
-        !teamRowDenies(row, perm) &&
-        !teamRowDenies(row, null) &&
-        (await teamOptionEnabled(
-          this.ds,
-          vendorId,
-          user.id,
-          perm,
-          teamRowGrants(row, perm),
-        ))
-      )
-        return true;
+      if (row && teamMembershipActive(row) && !teamRowDenies(row, null)) {
+        for (const perm of candidates) {
+          if (
+            !teamRowDenies(row, perm) &&
+            (await teamOptionEnabled(
+              this.ds,
+              vendorId,
+              user.id,
+              perm,
+              teamRowGrants(row, perm),
+            ))
+          )
+            return true;
+        }
+      }
     }
     throw new ForbiddenException(
-      `ماعندكش صلاحية تنفيذ العملية دي على المنتجات (الصلاحية المطلوبة: ${perm})`,
+      `ماعندكش صلاحية تنفيذ العملية دي على المنتجات (الصلاحية المطلوبة: ${perms.join(' أو ')})`,
     );
   }
 }
@@ -9912,11 +10848,13 @@ export class VendorsController {
    *  نفس حارس إنشاء المنتج، والخدمة تعيد فحص الملكية والصلاحية.
    *  البوابة مقفولة افتراضيًا فالحالة disabled بلا شبكة. */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Get(':id/products/ai-image/status')
   aiImageStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.aiImageStatus(id, u.id, u.role === 'admin');
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Get(':id/products/ai-image/:variantId/preview')
   aiImagePreview(
     @Param('id') id: string,
@@ -9926,6 +10864,7 @@ export class VendorsController {
     return this.svc.aiImagePreview(id, variantId, u.id, u.role === 'admin');
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Post(':id/products/ai-image/generate')
   generateAiImage(
     @Param('id') id: string,
@@ -9958,6 +10897,7 @@ export class VendorsController {
     );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Get(':id/products/translation-status')
   translationStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.translationStatus(id, u.id, u.role === 'admin');
@@ -9997,6 +10937,7 @@ export class VendorsController {
     );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create', 'products.update')
   @Post(':id/products/ai-image/:variantId/cancel')
   cancelAiImage(
     @Param('id') id: string,
@@ -10190,7 +11131,8 @@ export class VendorsController {
       id,
       u.id,
       file,
-      this.parseImportOptions(body as unknown as Record<string, unknown>).mapping,
+      this.parseImportOptions(body as unknown as Record<string, unknown>)
+        .mapping,
       u.role === 'admin',
     );
   }
@@ -10233,6 +11175,7 @@ export class VendorsController {
   }
   /** آخر دفعة استيراد مسجلة (زر التراجع بعد تحديث الصفحة). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @RequireProductPerm('products.create')
   @Get(':id/products/import/latest')
   latestImport(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.latestImportBatch(id, u.id, u.role === 'admin');

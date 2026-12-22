@@ -417,7 +417,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'التجميد هنا يوقف توليد الصور فورًا حتى لو إعدادات الخادم مفعّلة. التفعيل الفعلي للتوليد يحتاج كمان ضبط متغيرات الخادم (AI_PRODUCT_IMAGE_*) — الخانة دي لوحدها مش بتشغّله. أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.',
+      'التجميد هنا يوقف توليد الصور فورًا حتى لو إعدادات الخادم مفعّلة. التفعيل الفعلي للتوليد يحتاج كمان ضبط متغيرات الخادم (AI_PRODUCT_IMAGE_*) — الخانة دي لوحدها مش بتشغّله. نشر الصورة المولدة بإقرار صاحبها استثناء محتاج اعتماد مالك موثق في متغيرات الخادم (AI_IMAGE_ATTESTATION_*: مين اعتمد وإمتى ونطاقه وانتهاؤه)؛ من غيره التوليد واقف قبل حرق الحصة، وإطفاء الاعتماد أو انتهاؤه يسحب الصور المنشورة. أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.',
     fields: [
       providerField('اكتب مزود الذكاء الاصطناعي الجديد.'),
       linkField(
@@ -1822,10 +1822,7 @@ export class ExpansionCenterController {
   @RequirePermissions('admin.config')
   @HttpCode(200)
   @Post('freeze')
-  freeze(
-    @CurrentUser() u: AuthedUser,
-    @Body() dto: ExpansionFreezeDto,
-  ) {
+  freeze(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionFreezeDto) {
     return this.svc.freeze(u, dto);
   }
 }

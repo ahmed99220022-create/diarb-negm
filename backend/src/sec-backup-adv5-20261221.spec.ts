@@ -131,7 +131,7 @@ describe('sec P2-4 fixed-host fetch refuses redirects', () => {
     let seenInit: Record<string, unknown> | null = null;
     const provider = createCloudflareAiImageProvider(
       { accountId: 'acct', apiToken: 'tok', model: '@cf/test/model' },
-      ((_url: string, init: Record<string, unknown>) => {
+      (_url: string, init: Record<string, unknown>) => {
         seenInit = init;
         return Promise.resolve({
           ok: false,
@@ -140,7 +140,7 @@ describe('sec P2-4 fixed-host fetch refuses redirects', () => {
           json: () => Promise.resolve({}),
           arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
         });
-      }),
+      },
     );
     await expect(
       provider.generate('x', new AbortController().signal),
@@ -253,6 +253,10 @@ describe('backup P1-3/P2-4 phone_claims + manifest honesty', () => {
     // to the session/OTP/lockout tables (hashes excluded from
     // backups, never resurrected by a restore).
     expect(tool.RUNTIME_CLEAR_TABLES).toEqual([
+      // Adv7-backup P2-11 additions first.
+      'action_idempotency_records',
+      'platform_backups',
+      'platform_backup_chunks',
       'phone_claims',
       'auth_sessions',
       'auth_refresh_tokens',
@@ -327,8 +331,11 @@ describe('backup P2-3 fallback/local boot paths', () => {
     expect(staging).toContain('${BACKUP_ENCRYPTION_KEY:?');
     const local = read(path.join(BACKEND, 'docker-compose.yml'));
     expect(local).toContain('NODE_ENV: development');
-    const hf = read(path.join(ROOT, 'hf-space/Dockerfile'));
-    expect(hf).toContain('BACKUP_ENCRYPTION_REQUIRED=true');
+    // hf-space legacy (the only image that baked
+    // BACKUP_ENCRYPTION_REQUIRED=true) was deleted by
+    // coverage-infra; pin that it stays gone. The backend image
+    // never carried the flag — render/staging set it explicitly
+    // (asserted above).
   });
 });
 

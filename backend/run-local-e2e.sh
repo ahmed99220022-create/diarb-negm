@@ -10,7 +10,7 @@ if ! command -v psql >/dev/null 2>&1; then
   echo "[local] apt-get update ..."
   sudo -n apt-get update -qq
   echo "[local] installing postgresql ..."
-  sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql postgresql-contrib
+  sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 postgresql-contrib-16
 fi
 sudo -n pg_ctlcluster 16 main start || true
 sleep 1

@@ -104,17 +104,15 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     expect(detectContentLang('Kofta')).toBe('en');
   });
 
-  it('تعديل الأصل وحده لا يمسح اليدوية (تفضل stale لمراجعة صاحبها)', () => {
-    // Coverage TR-P1-1: manual translation is preserved, lifecycle
-    // marks it stale; generated regenerates.
-    expect(
-      resolveBilingualUpdate(
-        'كفتة',
-        'My Special Kofta',
-        'فراخ',
-        'My Special Kofta',
-      ),
-    ).toEqual({ ar: 'فراخ', en: 'My Special Kofta' });
+  it('Notify7 P1-2: تعديل الأصل يجدّد التوأم ولا يعرض stale كحالي', () => {
+    const out = resolveBilingualUpdate(
+      'كفتة',
+      'My Special Kofta',
+      'فراخ',
+      'My Special Kofta',
+    );
+    expect(out.ar).toBe('فراخ');
+    expect(out.en).not.toBe('My Special Kofta');
     // إنجليزي مولد: يتجدد مع الأصل.
     expect(
       resolveBilingualUpdate('كفتة', 'Kofta', 'فراخ مشوية', 'Kofta'),
@@ -136,20 +134,22 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     // تعديل الترجمة يدويًا لا يعيد ترجمتها فوق الأصل أبدًا.
     expect(
       resolveBilingualUpdate(
-        'مطلوب موظف',
+        'عاوز موظف شاطر',
         'Employee Wanted',
-        'مطلوب موظف',
+        'عاوز موظف شاطر',
         'Senior Employee Wanted',
       ),
-    ).toEqual({ ar: 'مطلوب موظف', en: 'Senior Employee Wanted' });
-    expect(
-      resolveBilingualUpdate(
-        'R2 مالك وظيفة 7',
-        'R2 owner job 7',
-        'R2 مالك وظيفة 7',
-        'Owner Job',
-      ),
-    ).toEqual({ ar: 'R2 مالك وظيفة 7', en: 'Owner Job' });
+    ).toEqual({ ar: 'عاوز موظف شاطر', en: 'Senior Employee Wanted' });
+    // Notify7 P1-2: Arabic twin generated from old English
+    // regenerates when the English original is edited.
+    const regen = resolveBilingualUpdate(
+      'R2 مالك وظيفة 7',
+      'R2 owner job 7',
+      'R2 مالك وظيفة 7',
+      'Owner Job',
+    );
+    expect(regen.en).toBe('Owner Job');
+    expect(regen.ar).not.toBe('R2 مالك وظيفة 7');
   });
 
   it('حفظان متزامنان من نسختين قديمتين: ترجمة النسخة القديمة لا تُقرأ يدوية', () => {

@@ -44,12 +44,14 @@ import {
   InjectDataSource,
 } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
+import { returningRows } from '../returning-rows';
 import { IsString, MaxLength } from 'class-validator';
 import { randomBytes, createHmac, createHash, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
 import { maskPrivateForPush } from '../push/private-mask';
 import { redactLogString } from '../observability';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { effectiveAccountStatus } from '../grant-duration';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -118,17 +120,39 @@ export interface WhatsappSendOpts {
 /** Coverage-mail P1-2 caps (env-tunable, sane defaults): a paid
  *  channel must never mirror every chat line / retry / broadcast
  *  recipient without a ceiling. */
-function waCap(name: string, dflt: number): number {
+function waCap(name: string, dflt: number, max: number, min = 1): number {
+  // Notify7: env caps are clamped — a typo'd 10^9 must not delete
+  // the paid-channel ceiling, a negative must not lock everyone.
+  // Notify8 P1-3: dedupe/coalesce windows also have a floor — a
+  // near-zero window let a second send re-claim while the first
+  // was still in flight.
   const v = Number(process.env[name]);
-  return Number.isFinite(v) && v > 0 ? Math.floor(v) : dflt;
+  if (!Number.isFinite(v) || v <= 0) return dflt;
+  return Math.min(max, Math.max(min, Math.floor(v)));
 }
 export function whatsappCaps() {
   return {
-    perUserHour: waCap('WHATSAPP_PER_USER_HOUR_CAP', 20),
-    perUserDay: waCap('WHATSAPP_PER_USER_DAY_CAP', 50),
-    globalDay: waCap('WHATSAPP_GLOBAL_DAY_CAP', 1000),
-    dedupeWindowMs: waCap('WHATSAPP_DEDUPE_WINDOW_MS', 10 * 60_000),
-    coalesceWindowMs: waCap('WHATSAPP_COALESCE_WINDOW_MS', 5 * 60_000),
+    perUserHour: waCap('WHATSAPP_PER_USER_HOUR_CAP', 20, 200),
+    perUserDay: waCap('WHATSAPP_PER_USER_DAY_CAP', 50, 500),
+    globalDay: waCap('WHATSAPP_GLOBAL_DAY_CAP', 1000, 10000),
+    dedupeWindowMs: waCap(
+      'WHATSAPP_DEDUPE_WINDOW_MS',
+      10 * 60_000,
+      86_400_000,
+      60_000,
+    ),
+    coalesceWindowMs: waCap(
+      'WHATSAPP_COALESCE_WINDOW_MS',
+      5 * 60_000,
+      3_600_000,
+      60_000,
+    ),
+    // Notify8 P1-2: bounded background concurrency + queue. A
+    // broadcast must not launch hundreds of simultaneous Meta
+    // calls / DB claim+counter writes, and a hanging Meta must
+    // not accumulate unbounded pending promises in memory.
+    maxConcurrent: waCap('WHATSAPP_MAX_CONCURRENT', 5, 20),
+    maxQueue: waCap('WHATSAPP_MAX_QUEUE', 200, 2000),
   };
 }
 /** Meta template params reject newlines/tabs/5+ spaces; strip links
@@ -148,8 +172,17 @@ export class WhatsappService {
   // unavailable). Production path uses atomic app_config counters
   // so caps hold across instances (P2-9).
   private memCounters = new Map<string, number>();
-  private memSeen = new Map<string, number>();
+  private memSeen = new Map<string, { at: number; owner: string }>();
   private metrics = { sent: 0, failed: 0, skipped: 0 };
+  // Notify8 P1-2: durable metrics are BUFFERED and flushed in
+  // aggregate (every 20 events / 60s / status read) — never one
+  // app_config write per notification on the same day row.
+  private metricBuffer = { sent: 0, failed: 0, skipped: 0 };
+  private metricTimer: ReturnType<typeof setTimeout> | null = null;
+  // Notify8 P1-2: bounded dispatch queue (see enqueueNotification).
+  private waQueue: Array<() => Promise<void>> = [];
+  private waRunning = 0;
+  private waDropped = 0;
   private settingsCache: { at: number; s: WhatsappSettings } | null = null;
 
   constructor(
@@ -225,12 +258,22 @@ export class WhatsappService {
     s: WhatsappSettings,
   ): Promise<WhatsappSettings> {
     if (s.verifyToken && s.verifyToken.trim()) return s;
-    const next = {
-      ...s,
-      verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
-    };
-    await this.writeSettings(next);
-    return next;
+    // Sweep 2026-12-22: two first-uses each generated a token; the
+    // loser's returned token was already overwritten in settings.
+    return withEnsureAdvisoryLock(
+      this.ds,
+      'whatsapp-verify-token.ensure',
+      async () => {
+        const fresh = await this.readSettings();
+        if (fresh.verifyToken && fresh.verifyToken.trim()) return fresh;
+        const next = {
+          ...fresh,
+          verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
+        };
+        await this.writeSettings(next);
+        return next;
+      },
+    );
   }
 
   private async log(
@@ -296,6 +339,12 @@ export class WhatsappService {
       ...(await this.activationPackageFor(user, s)),
       caps: whatsappCaps(),
       metricsSinceBoot: { ...this.metrics },
+      queue: {
+        running: this.waRunning,
+        queued: this.waQueue.length,
+        dropped: this.waDropped,
+      },
+      metricsToday: await this.durableMetricsToday(),
     };
   }
 
@@ -520,7 +569,7 @@ export class WhatsappService {
          RETURNING (value->>'n')::int AS n`,
         [key],
       )) as Array<{ n?: number }>;
-      return Number(rows?.[0]?.n ?? 1);
+      return Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 1);
     }
     const n = (this.memCounters.get(key) ?? 0) + 1;
     this.memCounters.set(key, n);
@@ -535,40 +584,66 @@ export class WhatsappService {
     return n;
   }
 
-  /** Dedupe/idempotency claim: true = first time inside window. */
-  private async claimOnce(key: string, windowMs: number): Promise<boolean> {
+  /** Notify8 P1-2: aggregate metric flush — one atomic increment
+   *  by delta instead of one write per event. */
+  private async bumpCounterBy(key: string, delta: number): Promise<void> {
+    if (delta <= 0) return;
     const ds = this.ds as unknown as {
       query?: (sql: string, params: unknown[]) => Promise<unknown>;
     };
     if (ds && typeof ds.query === 'function') {
-      // Claim row keyed by hash; an expired claim is reclaimed
-      // atomically, a live one blocks. Opportunistic cleanup of
-      // day-old claim/counter rows keeps app_config bounded.
+      await ds.query(
+        `INSERT INTO app_config (key, value, description)
+         VALUES ($1, jsonb_build_object('n', $2::int), 'whatsapp rate counter')
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+$2::int),
+               "updatedAt" = now()`,
+        [key, delta],
+      );
+      return;
+    }
+    this.memCounters.set(key, (this.memCounters.get(key) ?? 0) + delta);
+  }
+
+  /** Dedupe/idempotency claim with an ownership token (Notify8
+   *  P1-3): returns the token when this caller owns the claim,
+   *  null when a live claim blocks. Release is conditional on
+   *  the token, so a slow first send can never delete a second
+   *  send's re-claim. */
+  private async claimOnce(
+    key: string,
+    windowMs: number,
+  ): Promise<string | null> {
+    const owner = randomBytes(12).toString('hex');
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    if (ds && typeof ds.query === 'function') {
       const rows = (await ds.query(
         `INSERT INTO app_config (key, value, description)
-         VALUES ($1, jsonb_build_object('at', $2::bigint), 'whatsapp dedupe claim')
+         VALUES ($1, jsonb_build_object('at', $2::bigint, 'owner', $4::text), 'whatsapp dedupe claim')
          ON CONFLICT (key) DO UPDATE
-           SET value = jsonb_build_object('at', $2::bigint), "updatedAt" = now()
+           SET value = jsonb_build_object('at', $2::bigint, 'owner', $4::text), "updatedAt" = now()
            WHERE COALESCE((app_config.value->>'at')::bigint,0) < $2::bigint - $3::bigint
          RETURNING key`,
-        [key, Date.now(), windowMs],
+        [key, Date.now(), windowMs, owner],
       )) as unknown[];
       if (Math.random() < 0.01) {
         void ds
           .query(
             `DELETE FROM app_config
-              WHERE (key LIKE 'wa-claim:%' OR key LIKE 'wa-rate:%')
-                AND "updatedAt" < now() - interval '2 days'`,
+              WHERE (key LIKE 'wa-claim:%' OR key LIKE 'wa-rate:%' OR key LIKE 'wa-metrics:%')
+                AND "updatedAt" < now() - interval '35 days'`,
             [],
           )
           .catch(() => undefined);
       }
-      return rows.length > 0;
+      return returningRows(rows).length > 0 ? owner : null;
     }
     const now = Date.now();
-    const prev = this.memSeen.get(key) ?? 0;
-    if (now - prev < windowMs) return false;
-    this.memSeen.set(key, now);
+    const prev = this.memSeen.get(key);
+    if (prev && now - prev.at < windowMs) return null;
+    this.memSeen.set(key, { at: now, owner });
     if (this.memSeen.size > 5000) {
       let i = 0;
       for (const k of this.memSeen.keys()) {
@@ -576,12 +651,203 @@ export class WhatsappService {
         this.memSeen.delete(k);
       }
     }
-    return true;
+    return owner;
+  }
+
+  /** Notify7 P2-1: release a claim/counter taken for a send that
+   *  was refused by a later cap or failed at Meta, so a legitimate
+   *  retry is not rejected as duplicate and quota is not burned
+   *  by a message that never went out. */
+  private async releaseClaim(key: string, owner?: string): Promise<void> {
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    try {
+      if (ds && typeof ds.query === 'function') {
+        // Notify8 P1-3: delete ONLY our own claim.
+        if (owner)
+          await ds.query(
+            "DELETE FROM app_config WHERE key = $1 AND value->>'owner' = $2",
+            [key, owner],
+          );
+      } else if (!owner || this.memSeen.get(key)?.owner === owner) {
+        this.memSeen.delete(key);
+      }
+    } catch (e) {
+      this.logger.warn(
+        `WhatsApp claim release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+    }
+  }
+  private async decrementCounter(key: string): Promise<void> {
+    const ds = this.ds as unknown as {
+      query?: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    try {
+      if (ds && typeof ds.query === 'function') {
+        await ds.query(
+          `UPDATE app_config
+              SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,0)-1,0)),
+                  "updatedAt" = now()
+            WHERE key = $1`,
+          [key],
+        );
+      } else {
+        this.memCounters.set(
+          key,
+          Math.max(0, (this.memCounters.get(key) ?? 0) - 1),
+        );
+      }
+    } catch (e) {
+      this.logger.warn(
+        `WhatsApp counter release failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+    }
+  }
+  /** Notify7 P2-10 + Notify8 P1-2: durable daily metrics, but
+   *  buffered/aggregated — the old per-event write put a
+   *  serialised app_config update on EVERY notification (even
+   *  skipped ones while the channel was OFF). Flush at 20
+   *  buffered events, after 60s, or before a status read.
+   *  A failed flush re-buffers instead of losing the count. */
+  private recordMetric(kind: 'sent' | 'failed' | 'skipped'): void {
+    this.metricBuffer[kind]++;
+    const total =
+      this.metricBuffer.sent +
+      this.metricBuffer.failed +
+      this.metricBuffer.skipped;
+    if (total >= 20) {
+      void this.flushMetrics();
+      return;
+    }
+    if (!this.metricTimer) {
+      this.metricTimer = setTimeout(() => {
+        this.metricTimer = null;
+        void this.flushMetrics();
+      }, 60_000);
+      this.metricTimer.unref?.();
+    }
+  }
+  async flushMetrics(): Promise<void> {
+    const buf = { ...this.metricBuffer };
+    if (!buf.sent && !buf.failed && !buf.skipped) return;
+    this.metricBuffer = { sent: 0, failed: 0, skipped: 0 };
+    const day = new Date().toISOString().slice(0, 10);
+    try {
+      for (const kind of ['sent', 'failed', 'skipped'] as const) {
+        if (buf[kind])
+          await this.bumpCounterBy(`wa-metrics:${day}:${kind}`, buf[kind]);
+      }
+    } catch (e) {
+      this.metricBuffer.sent += buf.sent;
+      this.metricBuffer.failed += buf.failed;
+      this.metricBuffer.skipped += buf.skipped;
+      this.logger.warn(
+        `WhatsApp metric flush failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+      );
+    }
+  }
+  async durableMetricsToday(): Promise<{
+    day: string;
+    sent: number;
+    failed: number;
+    skipped: number;
+    /** Notify8 P2-7: false = DB read failed; zeros are NOT
+     *  "no cost today", they are unknown. */
+    available: boolean;
+  }> {
+    await this.flushMetrics();
+    const day = new Date().toISOString().slice(0, 10);
+    let available = true;
+    const read = async (kind: string): Promise<number> => {
+      const ds = this.ds as unknown as {
+        query?: (sql: string, params: unknown[]) => Promise<unknown>;
+      };
+      const key = `wa-metrics:${day}:${kind}`;
+      if (ds && typeof ds.query === 'function') {
+        try {
+          const rows = (await ds.query(
+            `SELECT (value->>'n')::int AS n FROM app_config WHERE key = $1`,
+            [key],
+          )) as Array<{ n?: number }>;
+          return Number(rows?.[0]?.n ?? 0);
+        } catch {
+          available = false;
+          return 0;
+        }
+      }
+      return this.memCounters.get(key) ?? 0;
+    };
+    const sent = await read('sent');
+    const failed = await read('failed');
+    const skipped = await read('skipped');
+    return { day, sent, failed, skipped, available };
   }
 
   private skip(reason: string) {
     this.metrics.skipped++;
+    // Notify8 P1-2: OFF / not-connected / no-secret = ZERO durable
+    // cost. Only skips on an enabled, connected channel (muted,
+    // duplicate, caps…) enter the buffered durable metrics.
+    if (
+      reason !== 'disabled' &&
+      reason !== 'not-connected' &&
+      reason !== 'app-secret-missing'
+    )
+      this.recordMetric('skipped');
     return { ok: false, skipped: reason };
+  }
+
+  /** Notify8 P1-2: bounded background dispatch. Push fan-out
+   *  enqueues here instead of launching every send at once;
+   *  at most maxConcurrent run, at most maxQueue wait, excess
+   *  is dropped loudly (in-memory count + log, no DB write) —
+   *  the bell row is already durable, WhatsApp is best-effort. */
+  enqueueNotification(
+    userId: string,
+    titleAr: string,
+    bodyAr: string,
+    opts: WhatsappSendOpts = {},
+  ): { queued: boolean; dropped?: boolean } {
+    const caps = whatsappCaps();
+    if (this.waQueue.length >= caps.maxQueue) {
+      this.waDropped++;
+      this.metrics.skipped++;
+      this.logger.warn(
+        `WhatsApp dispatch queue full (${caps.maxQueue}) — notification dropped (bell row durable)`,
+      );
+      return { queued: false, dropped: true };
+    }
+    this.waQueue.push(async () => {
+      await this.sendNotification(userId, titleAr, bodyAr, opts).catch(
+        (e: unknown) => {
+          this.logger.warn(
+            `WhatsApp queued dispatch failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+          );
+        },
+      );
+    });
+    this.pumpQueue();
+    return { queued: true };
+  }
+  private pumpQueue(): void {
+    const caps = whatsappCaps();
+    while (this.waRunning < caps.maxConcurrent && this.waQueue.length) {
+      const job = this.waQueue.shift()!;
+      this.waRunning++;
+      void job().finally(() => {
+        this.waRunning--;
+        this.pumpQueue();
+      });
+    }
+  }
+  /** Test/ops visibility into the bounded queue. */
+  queueState(): { running: number; queued: number; dropped: number } {
+    return {
+      running: this.waRunning,
+      queued: this.waQueue.length,
+      dropped: this.waDropped,
+    };
   }
 
   /** أرسل قالبًا لمستلم E.164 — لا يرمي أبدًا (يرجع النتيجة).
@@ -593,7 +859,15 @@ export class WhatsappService {
     templateName: string,
     params: string[],
     language: 'ar' | 'en' = 'ar',
-  ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    skipped?: string;
+    error?: string;
+    /** Notify8 P1-3: true when Meta may have accepted the
+     *  message (timeout / 5xx / network) — the caller must KEEP
+     *  the dedupe claim and counters, never release for retry. */
+    ambiguous?: boolean;
+  }> {
     const s = await this.readSettings().catch(() => null);
     if (!s?.enabled) return this.skip('disabled');
     if (!this.connected()) return this.skip('not-connected');
@@ -635,20 +909,28 @@ export class WhatsappService {
       const res = await send({ url, token, body });
       if (!res.ok) {
         this.metrics.failed++;
+        this.recordMetric('failed');
         // P2-4: failure is visible (status only — never phone/text).
         this.logger.warn(
           `WhatsApp send failed: meta-http-${res.status} template=${templateName} lang=${language}`,
         );
-        return { ok: false, error: 'meta-http-' + res.status };
+        // Notify8 P1-3: 4xx (except 408) is a confirmed refusal —
+        // Meta did not accept it, releasing the claim is safe.
+        // 408/5xx may mean accepted-then-failed: ambiguous.
+        const ambiguous = res.status === 408 || res.status >= 500;
+        return { ok: false, error: 'meta-http-' + res.status, ambiguous };
       }
       this.metrics.sent++;
+      this.recordMetric('sent');
       return { ok: true };
     } catch (e) {
       this.metrics.failed++;
+      this.recordMetric('failed');
       this.logger.warn(
         `WhatsApp send failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
-      return { ok: false, error: 'send-failed' };
+      // Timeout/network: the request may have reached Meta.
+      return { ok: false, error: 'send-failed', ambiguous: true };
     }
   }
 
@@ -663,7 +945,13 @@ export class WhatsappService {
     titleAr: string,
     bodyAr: string,
     opts: WhatsappSendOpts = {},
-  ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    skipped?: string;
+    error?: string;
+    ambiguous?: boolean;
+  }> {
+    let undoClaim: (() => Promise<void>) | null = null;
     try {
       const s = await this.readSettings();
       if (!s.enabled) return this.skip('disabled');
@@ -695,45 +983,57 @@ export class WhatsappService {
       if (!to) return this.skip('no-phone');
       const caps = whatsappCaps();
       // Dedupe/idempotency/coalesce claims BEFORE counters so a
-      // duplicate never burns quota. Explicit key wins; else
-      // same user+content inside the window is one message; a
-      // coalesce key (chat tag) sends at most once per window.
+      // duplicate never burns quota. Notify7 P2-1: the claim and
+      // every counter taken are RELEASED if a later cap refuses
+      // or Meta fails — a legitimate retry must not be rejected
+      // as duplicate for 10min/24h, and sequential counters must
+      // not burn hour/day quota on a global-day refusal.
       const hash = (x: string) =>
         createHash('sha256').update(x).digest('hex').slice(0, 32);
-      if (opts.idempotencyKey) {
-        const first = await this.claimOnce(
-          `wa-claim:idem:${hash(userId + ':' + opts.idempotencyKey)}`,
-          24 * 3600_000,
-        );
-        if (!first) return this.skip('duplicate');
-      } else if (opts.coalesceKey) {
-        const first = await this.claimOnce(
-          `wa-claim:coal:${hash(userId + ':' + opts.coalesceKey)}`,
-          caps.coalesceWindowMs,
-        );
-        if (!first) return this.skip('coalesced');
-      } else {
-        const first = await this.claimOnce(
-          `wa-claim:content:${hash(userId + '\n' + titleAr + '\n' + bodyAr)}`,
-          caps.dedupeWindowMs,
-        );
-        if (!first) return this.skip('duplicate');
-      }
+      const claimKey = opts.idempotencyKey
+        ? `wa-claim:idem:${hash(userId + ':' + opts.idempotencyKey)}`
+        : opts.coalesceKey
+          ? `wa-claim:coal:${hash(userId + ':' + opts.coalesceKey)}`
+          : `wa-claim:content:${hash(userId + '\n' + titleAr + '\n' + bodyAr)}`;
+      const claimWindow = opts.idempotencyKey
+        ? 24 * 3600_000
+        : opts.coalesceKey
+          ? caps.coalesceWindowMs
+          : caps.dedupeWindowMs;
+      const claimOwner = await this.claimOnce(claimKey, claimWindow);
+      if (!claimOwner)
+        return this.skip(opts.coalesceKey ? 'coalesced' : 'duplicate');
       const now = new Date();
       const day = now.toISOString().slice(0, 10);
       const hour = now.toISOString().slice(0, 13);
-      if (
-        (await this.bumpCounter(`wa-rate:u:${userId}:h:${hour}`)) >
-        caps.perUserHour
-      )
-        return this.skip('rate-limited-user-hour');
-      if (
-        (await this.bumpCounter(`wa-rate:u:${userId}:d:${day}`)) >
-        caps.perUserDay
-      )
-        return this.skip('rate-limited-user-day');
-      if ((await this.bumpCounter(`wa-rate:g:d:${day}`)) > caps.globalDay)
-        return this.skip('rate-limited-global-day');
+      const counterKeys = [
+        `wa-rate:u:${userId}:h:${hour}`,
+        `wa-rate:u:${userId}:d:${day}`,
+        `wa-rate:g:d:${day}`,
+      ];
+      const counterCaps = [caps.perUserHour, caps.perUserDay, caps.globalDay];
+      const counterReasons = [
+        'rate-limited-user-hour',
+        'rate-limited-user-day',
+        'rate-limited-global-day',
+      ];
+      const taken: string[] = [];
+      const releaseAll = async () => {
+        await this.releaseClaim(claimKey, claimOwner);
+        for (const k of taken) await this.decrementCounter(k);
+      };
+      undoClaim = releaseAll;
+      for (let i = 0; i < counterKeys.length; i++) {
+        // Notify8 P1-3: a counter counts as taken ONLY after its
+        // bump succeeded — decrementing a bump that threw stole
+        // quota from other sends.
+        const n = await this.bumpCounter(counterKeys[i]);
+        taken.push(counterKeys[i]);
+        if (n > counterCaps[i]) {
+          await releaseAll();
+          return this.skip(counterReasons[i]);
+        }
+      }
       // Language: English-preference user gets English params +
       // en template version when a quality translation exists;
       // otherwise Arabic (original, never hidden).
@@ -757,14 +1057,26 @@ export class WhatsappService {
           body = bEn;
         }
       }
-      return await this.sendTemplate(
+      const sent = await this.sendTemplate(
         to,
         WHATSAPP_TEMPLATES[0].name,
         [maskPrivateForPush(title), maskPrivateForPush(body)],
         lang,
       );
+      // Notify8 P1-3: release ONLY on a confirmed non-send
+      // (pre-send skip or Meta 4xx refusal). An ambiguous
+      // failure keeps claim + counters: the message may already
+      // be delivered, and a retry must not send a second paid
+      // copy or re-consume the cap.
+      if (!sent.ok && !sent.ambiguous) await releaseAll();
+      return sent;
     } catch (e) {
+      // Exceptions before the Meta call (settings/user/counter
+      // reads) are confirmed non-sends — release. sendTemplate
+      // itself never throws (it classifies ambiguity above).
+      if (undoClaim) await undoClaim();
       this.metrics.failed++;
+      this.recordMetric('failed');
       this.logger.warn(
         `WhatsApp notification failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );

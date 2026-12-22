@@ -153,17 +153,38 @@ export async function assertPaymentReferenceFree(
   }
 
   if (opts.tables.includes('ad')) {
-    // Campaign receipts live on the ad row with no normalised column:
-    // same scan assertAdCampaignReceiptFree has always done.
-    const rows = await manager.getRepository(AdCampaign).find({
-      select: {
-        id: true,
-        receiptNumber: true,
-        paymentMethod: true,
-        status: true,
-        createdById: true,
-      },
-    });
+    // adv8 P1-1: campaign receipts carry a stored normalised column
+    // now — candidates are the norm match plus legacy NULL-norm rows
+    // (JS-verified below), never a whole-table scan and never a
+    // SQL-only digit folding that exotic digits evade.
+    const adRepo = manager.getRepository(AdCampaign);
+    const rows =
+      typeof adRepo.createQueryBuilder === 'function'
+        ? await adRepo
+            .createQueryBuilder('a')
+            .select([
+              'a.id',
+              'a.receiptNumber',
+              'a.receiptNumberNorm',
+              'a.paymentMethod',
+              'a.status',
+              'a.createdById',
+            ])
+            .where(
+              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL))',
+              { norm },
+            )
+            .getMany()
+        : await adRepo.find({
+            select: {
+              id: true,
+              receiptNumber: true,
+              receiptNumberNorm: true,
+              paymentMethod: true,
+              status: true,
+              createdById: true,
+            },
+          });
     for (const a of rows) {
       if (!a.receiptNumber || normalizeReceiptRef(a.receiptNumber) !== norm)
         continue;

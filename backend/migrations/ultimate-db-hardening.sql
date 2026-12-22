@@ -1,6 +1,6 @@
 -- ultimate-db-hardening.sql — FK + CHECK hardening, phase 2.
 --
--- WHAT: 23 foreign keys for the uuid-typed relationship columns
+-- WHAT: 36 foreign keys (adv8 P2-6: was '23', stale) for the uuid-typed relationship columns
 -- (class B in fk-classification.json) + domain CHECK constraints
 -- (money >= 0, percent 0..100, lat/lng ranges, stars 1..5, ...).
 -- Every constraint is added NOT VALID: existing rows are NOT scanned
@@ -84,7 +84,16 @@ BEGIN
       ('card_gateway_checkout_sessions', 'userId', 'users', 'RESTRICT', 'FK_dbh_card_session_userId'),
       ('card_gateway_refunds', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'CASCADE', 'FK_dbh_card_refund_session'),
       ('card_gateway_disputes', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'CASCADE', 'FK_dbh_card_dispute_session'),
-      ('card_gateway_webhook_events', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'SET NULL', 'FK_dbh_card_webhook_session')
+      ('card_gateway_webhook_events', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'SET NULL', 'FK_dbh_card_webhook_session'),
+      -- Semantic2 P2-1 (2026-12-21): spend_reversal -> exact
+      -- wallet_spend entry (self-FK, RESTRICT: ledger history
+      -- never vanishes). Column-exists guard below skips
+      -- pre-semantic2 DBs; restore inserts with triggers
+      -- disabled, so PK-order inserts cannot trip it.
+      ('wallet_ledger', 'reversesEntryId', 'wallet_ledger', 'RESTRICT', 'FK_dbh_wallet_ledger_reversesEntryId'),
+      -- Semantic2: orders.couponId (money-adv5) classified late;
+      -- SET NULL so order history survives coupon deletion.
+      ('orders', 'couponId', 'coupons', 'SET NULL', 'FK_dbh_orders_couponId')
     ) AS v(tbl, col, target, on_delete, conname)
   LOOP
     IF to_regclass('public.' || fk.tbl) IS NOT NULL
@@ -108,6 +117,20 @@ BEGIN
   FOR ck IN
     SELECT * FROM (VALUES
       ('products', 'price', '"price" >= 0', 'CK_dbh_products_price'),
+      ('products', 'stock', '"stock" >= 0', 'CK_dbh_products_stock'),
+      ('products', 'sortOrder', '"sortOrder" >= 0', 'CK_dbh_products_sortOrder'),
+      ('products', 'serviceDurationMinutes', '"serviceDurationMinutes" >= 0', 'CK_dbh_products_serviceDurationMinutes'),
+      ('products', 'depositAmount', '"depositAmount" >= 0', 'CK_dbh_products_depositAmount'),
+      ('orders', 'couponValue', '"couponValue" >= 0', 'CK_dbh_orders_couponValue'),
+      ('bookable_resources', 'seats', '"seats" >= 0', 'CK_dbh_bookable_resources_seats'),
+      ('bookable_resources', 'maxBookingHours', '"maxBookingHours" >= 0', 'CK_dbh_bookable_resources_maxBookingHours'),
+      ('bookings', 'guests', '"guests" >= 0', 'CK_dbh_bookings_guests'),
+      ('bookings', 'durationMinutes', '"durationMinutes" >= 0', 'CK_dbh_bookings_durationMinutes'),
+      ('bookings', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_bookings_walletCreditApplied'),
+      ('coupons', 'maxUses', '"maxUses" >= 0', 'CK_dbh_coupons_maxUses'),
+      ('coupons', 'maxUsesPerUser', '"maxUsesPerUser" >= 0', 'CK_dbh_coupons_maxUsesPerUser'),
+      ('coupons', 'minSubtotal', '"minSubtotal" >= 0', 'CK_dbh_coupons_minSubtotal'),
+      ('booking_waitlist', 'durationMinutes', '"durationMinutes" >= 0', 'CK_dbh_booking_waitlist_durationMinutes'),
       ('card_gateway_checkout_sessions', 'amountMinor', '"amountMinor" > 0', 'CK_dbh_card_session_amount'),
       ('card_gateway_checkout_sessions', 'refundedMinor', '"refundedMinor" >= 0', 'CK_dbh_card_session_refunded'),
       ('card_gateway_checkout_sessions', 'disputedMinor', '"disputedMinor" >= 0', 'CK_dbh_card_session_disputed'),
@@ -122,6 +145,13 @@ BEGIN
       ('orders', 'deliveryFee', '"deliveryFee" >= 0', 'CK_dbh_orders_deliveryFee'),
       ('orders', 'total', '"total" >= 0', 'CK_dbh_orders_total'),
       ('orders', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_orders_walletCreditApplied'),
+      -- Semantic2: numeric columns added in stage3 without CHECK
+      -- coverage (db-constraints spec): coupon floor, address
+      -- coordinates, scheduler fencing token (monotonic, >= 0).
+      ('orders', 'couponMinSubtotal', '"couponMinSubtotal" >= 0', 'CK_dbh_orders_couponMinSubtotal'),
+      ('addresses', 'lat', '"lat" BETWEEN -90 AND 90', 'CK_dbh_addresses_lat'),
+      ('addresses', 'lng', '"lng" BETWEEN -180 AND 180', 'CK_dbh_addresses_lng'),
+      ('scheduler_fencing_tokens', 'token', '"token" >= 0', 'CK_dbh_scheduler_fencing_token'),
       -- Design216 ease (553ba92): server-computed split-payment
       -- snapshot + per-unit extras total; amounts due / extras can
       -- never be negative (legacy rows default 0). Columns added by

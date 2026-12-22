@@ -94,7 +94,9 @@ describe('13 doctors booking transaction identity', () => {
     expect(h).toContain('[بيانات المريض]');
   });
   it('slot click scrolls to the booking form, not back to listing top', () => {
-    expect(HTML).toContain("dnScrollToDocBooking(\\'");
+    expect(HTML).toContain('dnDocSlotPick(');
+    expect(HTML).toContain('escJs(d.id)');
+    expect(slice('function dnDocSlotPick(id, date, from){', 'function docPriceLineHTML(d){')).toContain('dnScrollToDocBooking(id)');
     expect(
       slice('function doctorsExtraHTML()', 'function docSlotsHTMLFor'),
     ).toContain('dnDocBookingSummaryHTML() +');
@@ -181,6 +183,7 @@ describe('16 CUS-085 full vs partial + CUS-086 receipt identity', () => {
       egp,
       esc,
       dnPick: (ar: string) => ar,
+      dnPickContent: (ar: string) => ar,
     });
     vm.runInContext(SRC, ctx);
     return (

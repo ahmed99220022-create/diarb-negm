@@ -29,6 +29,8 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  Max,
+  Min,
   IsString,
   MaxLength,
 } from 'class-validator';
@@ -173,6 +175,16 @@ export class VendorStatusBodyDto {
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
 }
 
+export class AiImageApproveBodyDto {
+  @IsOptional() @Allow() confirmNoPeopleOrBrands?: unknown;
+  @IsOptional() @Allow() confirmMatchesProduct?: unknown;
+}
+
+export class CleanupOrphansBodyDto {
+  @IsOptional() @Allow() force?: unknown;
+  @IsOptional() @IsString() @MaxLength(128) confirm?: string;
+}
+
 export class AiImageBodyDto {
   @IsOptional() @Allow() nameAr?: unknown;
   @IsOptional() @Allow() description?: unknown;
@@ -187,16 +199,18 @@ export class ImportOptionsBodyDto {
   @IsOptional() @Allow() duplicateStrategy?: unknown;
   @IsOptional() @Allow() fingerprint?: unknown;
   @IsOptional() @Allow() allowDuplicates?: unknown;
+  // Notify7 proof (live DB/HTTP): the confirm form sends this key
+  // and importProducts REQUIRES it, but the whitelist pipe stripped
+  // it here — every real Excel confirm failed 400 «مفتاح منع
+  // التكرار» despite the frontend sending it. Declare it.
+  @IsOptional() @Allow() idempotencyKey?: unknown;
 }
 
 export class ProductIdsBodyDto {
   @IsOptional() @Allow() productIds?: unknown;
+  // Semantic2 P2-2: import/undo sends {batchId} via fetch();
+  // undeclared, whitelist stripped it and undo lost its batch.
   @IsOptional() @Allow() batchId?: unknown;
-}
-
-export class AiImageApproveBodyDto {
-  @IsOptional() @Allow() confirmNoPeopleOrBrands?: unknown;
-  @IsOptional() @Allow() confirmMatchesProduct?: unknown;
 }
 
 export class TranslationRetryBodyDto {
@@ -210,11 +224,6 @@ export class TranslationEditBodyDto {
 
 export class FingerprintBodyDto {
   @IsOptional() @Allow() fingerprint?: unknown;
-}
-
-export class CleanupOrphansBodyDto {
-  @IsOptional() @Allow() force?: unknown;
-  @IsOptional() @Allow() confirm?: unknown;
 }
 
 // ---- commerce -------------------------------------------------------
@@ -362,11 +371,22 @@ export class CategoryTiersBodyDto {
     size?: string;
     amount: number;
   }>;
+  // Accepted for API compatibility (mutations5); stage6 union keeps
+  // the stricter rule: an empty tier list is rejected regardless.
+  @IsOptional() @IsBoolean() confirmEmpty?: boolean;
 }
 
 export class VendorFeesBodyDto {
   @IsOptional() @coerceNumber() @IsNumber() amountMonthly?: number;
-  @IsOptional() @coerceNumber() @IsNumber() commissionPercent?: number;
+  // Semantic-stage4 P2-S4-9b: same ceiling as delivery companies
+  // (0-100, max 2 decimals) — 12.345 must not pass for a vendor
+  // activity while a company rejects it.
+  @IsOptional()
+  @coerceNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(64) revenueModel?: string;
   @IsOptional() @IsString() @MaxLength(64) effectiveDate?: string;
 }

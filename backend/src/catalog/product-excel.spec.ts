@@ -21,7 +21,7 @@ import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
 import {
   AppConfig,
-  Product,
+  AuditLog,
   User,
   Vendor,
   VendorTeamMember,
@@ -472,42 +472,48 @@ function makeService(
           getRepository: (entity?: unknown) =>
             entity === AppConfig
               ? appConfigRepo
-              : {
-                  create: (x: Record<string, unknown>) => x,
-                  save: (rows: Array<Record<string, unknown>>) => {
-                    const withIds = rows.map((r, i) => ({
-                      ...r,
-                      id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
-                    }));
-                    saved.push(...withIds);
-                    return Promise.resolve(withIds);
+              : entity === AuditLog
+                ? {
+                    // Notify8 P1-4: undo audit lives in the tx.
+                    create: (x: Record<string, unknown>) => x,
+                    save: (x: unknown) => Promise.resolve(x),
+                  }
+                : {
+                    create: (x: Record<string, unknown>) => x,
+                    save: (rows: Array<Record<string, unknown>>) => {
+                      const withIds = rows.map((r, i) => ({
+                        ...r,
+                        id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
+                      }));
+                      saved.push(...withIds);
+                      return Promise.resolve(withIds);
+                    },
+                    find: (arg?: {
+                      where?: Array<{ id?: string; vendorId?: string }>;
+                    }) =>
+                      Promise.resolve(
+                        Array.isArray(arg?.where)
+                          ? [...(opts.existing ?? []), ...saved].filter(
+                              (r: ExistingRow) =>
+                                arg.where?.some(
+                                  (w) =>
+                                    w.id === r.id && w.vendorId === r.vendorId,
+                                ),
+                            )
+                          : (opts.existing ?? []),
+                      ),
+                    remove: (row: { id?: string }) => {
+                      opts.existing?.splice(
+                        opts.existing.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      saved.splice(
+                        saved.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      return Promise.resolve();
+                    },
                   },
-                  find: (arg?: {
-                    where?: Array<{ id?: string; vendorId?: string }>;
-                  }) =>
-                    Promise.resolve(
-                      Array.isArray(arg?.where)
-                        ? [...(opts.existing ?? []), ...saved].filter(
-                            (r: ExistingRow) =>
-                              arg.where?.some(
-                                (w) =>
-                                  w.id === r.id && w.vendorId === r.vendorId,
-                              ),
-                          )
-                        : (opts.existing ?? []),
-                    ),
-                  remove: (row: { id?: string }) => {
-                    opts.existing?.splice(
-                      opts.existing.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    saved.splice(
-                      saved.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    return Promise.resolve();
-                  },
-                },
         }),
       ),
   };
@@ -545,9 +551,17 @@ function makeService(
         return Promise.resolve();
       },
     } as never,
+    // users + notifications + audit (writeAudit on import/undo;
+    // the bare {} fakes broke every successful-import test).
+    {
+      findOne: ({ where }: { where: { id: string } }) =>
+        Promise.resolve({ id: where.id, fullName: 'Owner' }),
+    } as never,
     {} as never,
-    {} as never,
-    {} as never,
+    {
+      create: (x: Record<string, unknown>) => x,
+      save: (x: unknown) => Promise.resolve(x),
+    } as never,
     {} as never,
     {} as never,
     {} as never,
@@ -860,12 +874,22 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     );
     expect(out.createdCount).toBe(2);
     // معرّفات حرة من العميل لا تُقبل (coverage EX-P1-3).
+    // out.created is unknown-typed (replay branch is a stored
+    // record); narrow at runtime instead of casting.
+    const createdRaw: unknown = out.created;
+    const createdIds: string[] = Array.isArray(createdRaw)
+      ? createdRaw.flatMap((c: unknown): string[] =>
+          typeof c === 'object' &&
+          c !== null &&
+          'id' in c &&
+          typeof c.id === 'string'
+            ? [c.id]
+            : [],
+        )
+      : [];
+    expect(createdIds).toHaveLength(2);
     await expect(
-      svc.undoImportProducts(
-        VENDOR_ID,
-        'owner-1',
-        out.created.map((c) => c.id),
-      ),
+      svc.undoImportProducts(VENDOR_ID, 'owner-1', createdIds),
     ).rejects.toThrow(/دفعة استيراد مسجلة/);
     const undone = await svc.undoImportProducts(
       VENDOR_ID,
@@ -876,5 +900,40 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     await expect(
       svc.undoImportProducts(VENDOR_ID, 'stranger', out.batchId),
     ).rejects.toMatchObject({ status: 403 });
+    // Notify8 P2-6: latest after undo is not a live batch.
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toBeNull();
+  });
+  it('Notify8 P1-4: منتج اتعدل بعد الاستيراد ما يتحذفش في التراجع', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
+    const { svc, saved } = makeService({ existing: [] });
+    const out = await svc.importProducts(
+      VENDOR_ID,
+      'owner-1',
+      FILE(csv),
+      false,
+      false,
+      await confirmOpts(svc, 'owner-1', FILE(csv)),
+    );
+    expect(out.createdCount).toBe(2);
+    saved[0].price = 999; // manual edit after import
+    const undone = await svc.undoImportProducts(
+      VENDOR_ID,
+      'owner-1',
+      out.batchId,
+    );
+    expect(undone.deleted).toHaveLength(1);
+    expect(undone.skipped).toHaveLength(1);
+    expect(undone.skipped[0].reason).toMatch(/اتعدل بعد الاستيراد/);
+    expect(saved.map((r) => r.nameAr)).toEqual(['كفتة']);
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toMatchObject({ createdCount: 1, undone: true });
+  });
+  it('Notify8 P2-5: تأكيد معاينة غيرك يترفض', async () => {
+    const { svc } = makeService({ teamPerms: ['products.create'] });
+    const opts = await confirmOpts(svc, 'owner-1', FILE(GOOD));
+    await expect(
+      svc.importProducts(VENDOR_ID, 'emp-1', FILE(GOOD), false, false, opts),
+    ).rejects.toThrow(/اعمل معاينة/);
   });
 });

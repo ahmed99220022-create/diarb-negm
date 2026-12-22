@@ -137,7 +137,9 @@ describe('R4 accessibility A3 — focus trap, Escape, focus restore', () => {
       '<div id="splash" role="dialog" aria-modal="true" aria-label="شاشة افتتاحية">',
     );
     expect(html).toContain('splashBgInert(true)');
-    expect(html).toContain('splashBgInert(!!(mz0 && mz0.innerHTML));');
+    expect(html).toContain(
+      "splashBgInert(!!((mz0 && mz0.innerHTML) || document.querySelector('[data-dn-ask]')));",
+    );
     expect(html).toContain("document.getElementById('splashStartBtn')");
     expect(html).toContain("app.setAttribute('tabindex','-1')");
   });
@@ -354,7 +356,7 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
   });
   it('recovery and retry buttons receive focus when injected', () => {
     expect(html).toContain(
-      "splashBgInert(true);\n      var hb = document.getElementById('dnHealBtn');",
+      "splashBgInert(true);\n  var hb = document.getElementById('dnHealBtn');",
     );
     expect(html).toContain('if(hb) try{ hb.focus({preventScroll:true}); }');
     expect(html).toContain(
@@ -365,13 +367,16 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
   it('inert is recomputed from splash/modal state, never blindly cleared', () => {
     const src = extract(/function dnRefreshBackgroundInert\(\)\{[\s\S]*?\n\}/);
     const calls: boolean[] = [];
-    const mk = (splashHide: boolean, modalHtml: string) =>
+    const mk = (splashHide: boolean, modalHtml: string, askOpen = false) =>
       (
         vm.compileFunction(`${src}; return dnRefreshBackgroundInert;`, [
           'document',
           'dnSetBackgroundInert',
         ]) as unknown as (
-          doc: { getElementById: (id: string) => unknown },
+          doc: {
+            getElementById: (id: string) => unknown;
+            querySelector: () => unknown;
+          },
           setInert: (on: boolean) => number,
         ) => () => void
       )(
@@ -380,14 +385,18 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
             id === 'splash'
               ? { classList: { contains: () => splashHide } }
               : { innerHTML: modalHtml },
+          querySelector: () => (askOpen ? {} : null),
         },
         (on: boolean) => calls.push(on),
       )();
     mk(false, ''); // افتتاح ظاهر
     mk(true, '<div class="overlay"></div>'); // حوار مفتوح
     mk(true, ''); // لا شيء
-    expect(calls).toEqual([true, true, false]);
-    expect(html).toContain('splashBgInert(!!(mz0 && mz0.innerHTML));');
+    mk(true, '', true); // dnAsk مفتوح (A11Y2-3)
+    expect(calls).toEqual([true, true, false, true]);
+    expect(html).toContain(
+      "splashBgInert(!!((mz0 && mz0.innerHTML) || document.querySelector('[data-dn-ask]')));",
+    );
   });
 });
 
@@ -452,9 +461,10 @@ describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
 });
 
 describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => {
-  it('every tab-btn template (41) marks the active one and is focus-restorable', () => {
-    expect((html.match(/class="tab-btn/g) || []).length).toBe(41); // +profile/settings (CUS-098)
-    expect((html.match(/aria-current="true"/g) || []).length).toBe(41);
+  it('every tab-btn template (40) marks the active one and is focus-restorable', () => {
+    // 40 on stage4 base 4b1c8b0a (pin was stale at 41; both counts equal)
+    expect((html.match(/class="tab-btn/g) || []).length).toBe(40);
+    expect((html.match(/aria-current="true"/g) || []).length).toBe(40);
     expect(
       (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
         .length,
@@ -745,8 +755,10 @@ describe('R4 folds — D435 ad pill contrast, D437 rg-code', () => {
 // بنفسجي (--green-600). الإصلاح: مؤشر التركيز للعناصر التفاعلية بس،
 // وهدف التركيز البرمجي غير التفاعلي بلا outline إطلاقًا.
 describe('BATCH4-OUTLINE — programmatic heading focus paints no outline', () => {
+  // A8-04: gold ring was 2.46-2.67:1 on light surfaces (< 3:1) for
+  // inputs outside .field; the general rule now uses --green-600.
   const GOLD_RULE =
-    'a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--gold);outline-offset:2px}';
+    'a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}';
   const GREEN_RULE =
     'button:focus-visible,a:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}';
   const SUPPRESS_RULE =

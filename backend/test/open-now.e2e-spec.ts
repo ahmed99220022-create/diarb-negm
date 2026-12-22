@@ -227,9 +227,16 @@ describe('open-now e2e: فلتر الفاتحين + شارة closedStatus', () =
     }
   });
 
-  it('التحقق بيرفض ساعات مقلوبة وأيام برّه 0–6 ونص نطاق إجازة (400)', async () => {
-    const bad1 = await req('PATCH', `/vendors/${a.id}`, token, {
+  it('التحقق بيرفض ساعات متساوية وأيام برّه 0–6 ونص نطاق إجازة (400) وبيقبل الإغلاق بعد نص الليل', async () => {
+    // OPEN16-I: 22:00->09:00 ساعات ليلية مقصودة (Food-extra F-16:
+    // كافيه بيقفل بعد نص الليل) مش مقلوبة؛ المرفوض هو from == to.
+    const overnight = await req('PATCH', `/vendors/${a.id}`, token, {
       workingHours: { from: '22:00', to: '09:00' },
+    });
+    expect(overnight.status).toBe(200);
+    expect(overnight.body.workingHours).toEqual({ from: '22:00', to: '09:00' });
+    const bad1 = await req('PATCH', `/vendors/${a.id}`, token, {
+      workingHours: { from: '09:00', to: '09:00' },
     });
     expect(bad1.status).toBe(400);
     const bad2 = await req('PATCH', `/vendors/${a.id}`, token, {

@@ -25,6 +25,7 @@ import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 
 // Exact desugaring of an async method with no await: the body runs
 // synchronously (atomicity preserved), a throw becomes a rejected
@@ -323,7 +324,7 @@ export class DbSharedLimiter implements SharedLimiter {
          RETURNING "count"`,
         [this.hash(key), limit, windowMs],
       )) as unknown[];
-      return Array.isArray(rows) && rows.length === 1;
+      return returningRows(rows).length === 1;
     } catch (e) {
       this.fail(e);
       const ok = await this.fallback.reserve(key, limit, windowMs);
@@ -344,7 +345,7 @@ export class DbSharedLimiter implements SharedLimiter {
           WHERE "keyHash" = $1 AND "count" > 1 RETURNING "count"`,
         [this.hash(key)],
       )) as unknown[];
-      if (!Array.isArray(rows) || rows.length === 0) {
+      if (returningRows(rows).length === 0) {
         await this.query(
           `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1 AND "count" <= 1`,
           [this.hash(key)],
@@ -397,7 +398,7 @@ export class DbSharedLimiter implements SharedLimiter {
          RETURNING "count"`,
         [this.hash(`claim:${key}`), ttlMs],
       )) as unknown[];
-      return Array.isArray(rows) && rows.length === 1;
+      return returningRows(rows).length === 1;
     } catch (e) {
       this.fail(e);
       return this.fallback.claimOnce(key, ttlMs);

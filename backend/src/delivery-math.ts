@@ -362,6 +362,15 @@ export function haversineKm(
  *  distance, so the write path refuses it. */
 export const SERVICE_CITY_CENTER = { lat: 30.751545, lng: 31.457491 };
 export const SERVICE_AREA_RADIUS_KM = 50;
+/** ADV7 P2-9 OPEN LIMIT (needs owner approval + data, not invented
+ *  here): the destination pin is only plausibility-checked against
+ *  this 50km radius; delivery pricing follows the declared place /
+ *  zone keywords. DeliveryFee rows carry no coordinates or polygon,
+ *  so the server cannot prove pin<->zone mismatch without an
+ *  owner-maintained per-place centre/radius dataset. Inventing
+ *  distance bands would reprice villages without Ahmed's approval.
+ *  Closure path: owner sets centre+radius per fee row/zone in the
+ *  admin panel, then order creation compares the pin to it. */
 export function isWithinServiceArea(
   lat: number,
   lng: number,

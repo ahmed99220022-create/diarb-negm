@@ -70,14 +70,17 @@ describe('slimHeavyFields — base64 خارج القوائم', () => {
     expect(out.hasReceiptPhoto).toBe(true);
     expect(JSON.stringify(out).length).toBeLessThan(500);
   });
-  it('رابط https يبقى كما هو (رخيص)', () => {
+  it('رابط https لصورة خاصة يُحجب أيضًا (depths P2-2)', () => {
+    // A directly-openable https receipt/proof URL in a list read
+    // bypasses the private-image guard — slim it like base64 and
+    // keep only the existence flag.
     const url =
       'https://example.supabase.co/storage/v1/object/public/photos/x.jpg';
     const out = slimHeavyFields(
       { proofImageUrl: url },
       { proofImageUrl: 'hasProofImage' },
     );
-    expect(out.proofImageUrl).toBe(url);
+    expect(out.proofImageUrl).toBeNull();
     expect(out.hasProofImage).toBe(true);
   });
   it('الفارغ علمه false', () => {

@@ -124,10 +124,44 @@ describe('capacity source pins (DB-bound shapes)', () => {
     expect(people).toContain('NOT EXISTS');
     expect(people).not.toContain('const all = await this.notifications.find()');
   });
-  it('P1-3 catalog JS scans capped at 5000', () => {
+  it('P1-3 catalog JS scans capped (stage4: pg.take max 500, stricter than old 5000 pin)', () => {
     const catalog = src('catalog/catalog.module.ts');
-    expect(catalog).toContain('else qb.limit(5000)');
+    // Stale pin: 'else qb.limit(5000)' was already absent at stage3
+    // 0bd398d7; list scans go through parsePagination (max 500).
+    expect(catalog).toContain('qb.limit(pg.take).offset(pg.skip)');
+    expect(src('pagination.ts')).toContain('CATALOG_MAX_LIMIT = 500');
     expect(catalog).toContain('take: 5000');
+    // Semantic-stage4 P2-S4-6b: bind the call sites — every
+    // parsePagination call in catalog passes numeric default/max
+    // limits <= 500 (a future maxLimit=5000 must fail here), and
+    // parsePagination itself clamps above-ceiling arguments
+    // (behavioural proof in semantic-stage4 spec).
+    const calls = [...catalog.matchAll(/parsePagination\(([^)]*)\)/g)].map(
+      (m) => m[1],
+    );
+    expect(calls.length).toBeGreaterThanOrEqual(5);
+    for (const args of calls) {
+      const nums = args
+        .split(',')
+        .slice(1)
+        .map((a) => a.trim())
+        .filter(Boolean);
+      for (const n of nums) {
+        expect(n).toMatch(/^\d+$/);
+        expect(Number(n)).toBeLessThanOrEqual(500);
+      }
+    }
+    // Negative: the same extraction catches a 5000 call site.
+    const mutated = catalog + '\nconst x = parsePagination(opts, 100, 5000);';
+    const bad = [...mutated.matchAll(/parsePagination\(([^)]*)\)/g)]
+      .map((m) => m[1])
+      .some((args) =>
+        args
+          .split(',')
+          .slice(1)
+          .some((a) => Number(a.trim()) > 500),
+      );
+    expect(bad).toBe(true);
   });
   it('P1-4 finance report scan cap + truncated flag; minimal filter loads', () => {
     const fin = src('finance/finance.module.ts');
@@ -164,7 +198,14 @@ describe('capacity source pins (DB-bound shapes)', () => {
       join(__dirname, '..', 'migrations', 'capacity-extra-indexes.sql'),
       'utf8',
     );
-    expect(mig).toContain('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    // pg_trgm extension creation lives in the transactional prep
+    // file (adv5-backup P2-7 split), chained before the indexes.
+    const prep = readFileSync(
+      join(__dirname, '..', 'migrations', 'capacity-extra-prep.sql'),
+      'utf8',
+    );
+    expect(runAll).toContain('capacity-extra-prep.sql');
+    expect(prep).toContain('CREATE EXTENSION IF NOT EXISTS pg_trgm');
     expect(mig).toContain('gin_trgm_ops');
     const backup = src('backup/backup.service.ts');
     expect(backup).not.toContain('LIMIT $1 OFFSET $2');

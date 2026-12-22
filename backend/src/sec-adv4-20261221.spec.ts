@@ -70,6 +70,9 @@ describe('sec-adv4 P2-1 courier cannot settle his own door cash', () => {
         orderNumber: 'DN-1',
         vendorId: VENDOR_ID,
         status: 'delivered',
+        paymentStatus: 'pending_cod',
+        total: 200,
+        walletCreditApplied: 0,
         courierCashSettledAt: null,
       },
     ]);
@@ -89,6 +92,8 @@ describe('sec-adv4 P2-1 courier cannot settle his own door cash', () => {
     ]);
     Object.assign(svc, {
       orders,
+      users,
+      couriers: fakeRepo([{ id: COURIER_ID, userId: COURIER_ID }]),
       vendors: fakeRepo([{ id: VENDOR_ID, ownerId: OWNER_ID }]),
       deliveries: fakeRepo([
         {
@@ -99,7 +104,32 @@ describe('sec-adv4 P2-1 courier cannot settle his own door cash', () => {
         },
       ]),
       audit: fakeRepo([]),
-      ds: { getRepository: () => users },
+      ds: {
+        getRepository: () => users,
+        transaction: async (fn: (tx: Row) => Promise<unknown>) => {
+          const tx = {
+            createQueryBuilder: () => ({
+              update: () => ({
+                set: (patch: Row) => ({
+                  where: () => ({
+                    execute: () => {
+                      const o = orders.rows[0] as Row;
+                      if (!o.courierCashSettledAt) {
+                        Object.assign(o, patch);
+                        return Promise.resolve({ affected: 1 });
+                      }
+                      return Promise.resolve({ affected: 0 });
+                    },
+                  }),
+                }),
+              }),
+            }),
+            create: (_e: unknown, x: Row) => ({ ...x }),
+            save: (_e: unknown, x: Row) => Promise.resolve(x),
+          };
+          return fn(tx as Row);
+        },
+      },
     });
     return { svc: svc as never as CommerceService, orders };
   }

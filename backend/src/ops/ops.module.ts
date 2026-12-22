@@ -56,7 +56,12 @@ import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { redactLogString } from '../observability';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { prepareNotification, roleAr } from '../notification-copy';
-import { fillContentI18nOnRead } from '../content-i18n';
+import {
+  fetchStaleTranslationFields,
+  fillContentI18nOnRead,
+  fillRowsWithStaleMask,
+  staleFieldsMatchingRow,
+} from '../content-i18n';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -252,6 +257,7 @@ import {
   parseGovDirectory,
 } from '../news-events-extra';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
+import { applyAdReview } from '../ad-review-tx';
 import {
   isSafePublicImageUrl,
   PUBLIC_IMAGE_URL_ERROR_AR,
@@ -364,9 +370,11 @@ function teamWindowEndCairoAr(iso: string): string {
 function publicAd(
   a: AdCampaign,
   contactVisible = false,
+  staleFields: string[] = [],
 ): Record<string, unknown> {
   const {
     receiptNumber: _rn,
+    receiptNumberNorm: _rnn,
     paymentMethod: _pm,
     receiptMethod: _rm,
     receiptAmount: _ra,
@@ -387,6 +395,7 @@ function publicAd(
     ...rest
   } = a as AdCampaign & Record<string, unknown>;
   void _rn;
+  void _rnn;
   void _pm;
   void _rm;
   void _ra;
@@ -407,7 +416,8 @@ function publicAd(
   // R3 EN residue: fill titleEn/descriptionEn/featuresEn/typeEn on
   // read for legacy listings (stored row + original untouched).
   return {
-    ...fillContentI18nOnRead(rest as Record<string, unknown>),
+    // i18n8 P1-1: stale manual ad twins masked (original + label).
+    ...fillContentI18nOnRead(rest as Record<string, unknown>, staleFields),
     contactPhone: contactVisible ? a.contactPhone : null,
     contactVisible,
   };
@@ -2185,7 +2195,15 @@ export class OpsService {
     const sById = new Map(senders.map((u) => [u.id, u]));
     const bById = new Map(bookings.map((b) => [b.id, b]));
     const oById = new Map(orders.map((o) => [o.id, o]));
-    return list.map((t) => ({
+    // i18n8 stale-rest: ticket readers are the author or tickets
+    // staff (full reader) — manual text kept + stale marker.
+    const filled = await fillRowsWithStaleMask(
+      this.ds,
+      'support_tickets',
+      list,
+      true,
+    );
+    return filled.map((t) => ({
       ...t,
       senderName: sById.get(t.createdById)?.fullName ?? null,
       // P2-7: the creator's email is staff-only data — it used to
@@ -2234,7 +2252,15 @@ export class OpsService {
       take: 501,
     });
     const repliesTruncated = recent.length > 500;
-    const replies = recent.slice(0, 500).reverse();
+    // i18n8 stale-rest: a stale manual reply twin is masked for
+    // the counterpart (original + label); its author keeps text
+    // + stale marker.
+    const replies = await fillRowsWithStaleMask(
+      this.ds,
+      'ticket_replies',
+      recent.slice(0, 500).reverse(),
+      (r) => r.authorId === user.id,
+    );
     const repliesTotal = await this.replies
       .count({ where })
       .catch(() => replies.length);
@@ -4261,14 +4287,27 @@ export class OpsService {
   }
   async listTasks(user: AuthedUser) {
     if (await this.hasPerm(user, 'tasks.manage')) {
-      return this.tasks.find({ order: { createdAt: 'DESC' }, take: 500 });
+      const rows = await this.tasks.find({
+        order: { createdAt: 'DESC' },
+        take: 500,
+      });
+      // Full manager keeps manual text + stale marker.
+      return fillRowsWithStaleMask(this.ds, 'company_tasks', rows, true);
     }
     const mine = await this.tasks.find({
       where: { assigneeId: user.id },
       order: { createdAt: 'DESC' },
       take: 500,
     });
-    if (mine.length) return mine;
+    // i18n8 stale-rest: stale task twins masked for the assignee
+    // (original + label) unless he authored the task himself.
+    if (mine.length)
+      return fillRowsWithStaleMask(
+        this.ds,
+        'company_tasks',
+        mine,
+        (t) => t.createdById === user.id,
+      );
     throw new ForbiddenException('مفيش مهام مُسندة ليك');
   }
   async updateTask(id: string, user: AuthedUser, rawDto: UpdateTaskDto) {
@@ -5344,9 +5383,24 @@ export class OpsService {
         'الإعلان ده مش منشور دلوقتي — الرد بيكون على الإعلانات المنشورة بس',
       );
     }
-    // Classifieds-extra P2-1: حد معدل للرد (كان بلا حد — إغراق
-    // إشعارات المعلن): 10 ردود/ساعة لكل مستخدم على الإعلان الواحد
-    // و30/ساعة إجمالًا.
+    // adv7 P2-8: text validation and the self-reply refusal run
+    // BEFORE the rate limiter — junk replies no longer consume
+    // the sender's hourly quota.
+    const text = (message ?? '').trim();
+    if (!text) throw new BadRequestException('اكتب ردك الأول');
+    if (text.length > 1000)
+      throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
+    const advertiserId = a.createdById ?? null;
+    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    const vendorOwnerId =
+      v && !(await this.isMergedAdsActivity(v)) ? v.ownerId : null;
+    if (user.id === advertiserId || user.id === vendorOwnerId) {
+      throw new BadRequestException(
+        'ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين',
+      );
+    }
+    // Classifieds-extra P2-1: حد معدل للرد: 10/ساعة على الإعلان
+    // الواحد و30/ساعة إجمالًا.
     this.limiter ??= sharedLimiter();
     if (
       !(await this.limiter.reserve(
@@ -5359,19 +5413,6 @@ export class OpsService {
       throw new HttpException(
         'ردود كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
         429,
-      );
-    }
-    const text = (message ?? '').trim();
-    if (!text) throw new BadRequestException('اكتب ردك الأول');
-    if (text.length > 1000)
-      throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
-    const advertiserId = a.createdById ?? null;
-    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
-    const vendorOwnerId =
-      v && !(await this.isMergedAdsActivity(v)) ? v.ownerId : null;
-    if (user.id === advertiserId || user.id === vendorOwnerId) {
-      throw new BadRequestException(
-        'ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين',
       );
     }
     const sender = await this.users.findOne({ where: { id: user.id } });
@@ -5480,18 +5521,45 @@ export class OpsService {
   ): Promise<void> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    // Classifieds-extra P2-5: لا تحميل لكل الإعلانات — الصفوف
-    // الحاملة لإيصال فقط وبأعمدة مختارة (التطبيع في JS كما كان).
-    const rows = await (mgr ? mgr.getRepository(AdCampaign) : this.ads).find({
-      where: { receiptNumber: Not(IsNull()) },
-      select: {
-        id: true,
-        receiptNumber: true,
-        paymentMethod: true,
-        status: true,
-        createdById: true,
-      },
-    });
+    // adv8 P1-1: candidates come from the stored normalised column
+    // (written at creation with the full JS folding — every Unicode
+    // Nd block + NFKC), NOT a SQL translate() that folded only
+    // Arabic/fullwidth digits and let exotic-digit receipts evade
+    // same-owner dedup. Legacy rows with receiptNumberNorm NULL are
+    // still scanned and JS-verified below, so no pre-column row is
+    // ever skipped; that set only shrinks.
+    // Stage5 catalog audit P1 union: exotic-script raw refs are
+    // also loaded (OR branch below) in case a stored norm was
+    // written by an older folding; JS re-verification is exact.
+    const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
+    const rows =
+      typeof repo.createQueryBuilder === 'function'
+        ? await repo
+            .createQueryBuilder('a')
+            .select([
+              'a.id',
+              'a.receiptNumber',
+              'a.receiptNumberNorm',
+              'a.paymentMethod',
+              'a.status',
+              'a.createdById',
+            ])
+            .where(
+              '(a."receiptNumberNorm" = :norm OR (a."receiptNumberNorm" IS NULL AND a."receiptNumber" IS NOT NULL) OR a."receiptNumber" !~ '^[A-Za-z0-9٠-٩۰-۹０-９[:space:]\\-–—_.#/:;،٬\']+$')',
+              { norm },
+            )
+            .getMany()
+        : await repo.find({
+            where: { receiptNumber: Not(IsNull()) },
+            select: {
+              id: true,
+              receiptNumber: true,
+              receiptNumberNorm: true,
+              paymentMethod: true,
+              status: true,
+              createdById: true,
+            },
+          });
     const same = rows.filter(
       (a) =>
         !!a.paymentMethod &&
@@ -6198,6 +6266,11 @@ export class OpsService {
                 : paid > 0
                   ? dto.receiptNumber?.trim() || null
                   : null,
+            // adv8 P1-1: stored dedup key, full JS folding.
+            receiptNumberNorm:
+              dto.paymentMethod?.trim() === 'card_gateway' || paid <= 0
+                ? null
+                : normalizeReceiptRef(dto.receiptNumber?.trim() || null),
             paymentMethod:
               dto.paymentMethod?.trim() === 'card_gateway'
                 ? 'card_gateway'
@@ -6388,7 +6461,8 @@ export class OpsService {
       });
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    const ids = mine.map((v) => v.id);
+    const ownIds = new Set(mine.map((v) => v.id));
+    const ids = [...ownIds];
     // Phase1A.2: scoped employee lists HIS vendor's ads.
     const effAds = await effectivePermissions(this.ds, user);
     if (
@@ -6399,6 +6473,23 @@ export class OpsService {
       !ids.includes(effAds.scopeVendorId)
     )
       ids.push(effAds.scopeVendorId);
+    // adv7 P2-4: a team member granted ads.view/ads.manage at an
+    // activity could edit/delete its ads but never saw them in
+    // his list — the grant was dead here (jobs P1-7 pattern).
+    if (this.team?.find) {
+      const teamRows = await this.team
+        .find({ where: { userId: user.id } })
+        .catch(() => []);
+      for (const row of teamRows) {
+        if (ids.includes(row.vendorId)) continue;
+        if (
+          (await teamRowGrantsWithToggles(this.ds, row, 'ads.view')) ||
+          (await teamRowGrantsWithToggles(this.ds, row, 'ads.manage'))
+        ) {
+          ids.push(row.vendorId);
+        }
+      }
+    }
     const where: Record<string, unknown>[] = ids.map((id) => ({
       vendorId: id,
     }));
@@ -6406,11 +6497,41 @@ export class OpsService {
     // shared merged-ads activity, so vendor ownership alone would
     // hide them from him — include ads he submitted himself.
     where.push({ createdById: user.id });
-    return this.ads.find({
+    const rows = await this.ads.find({
       where,
       order: { createdAt: 'DESC' },
       take: pg.take,
       skip: pg.skip,
+    });
+    // adv8 P2-10: the list returned raw rows to team ads.view
+    // holders and scoped employees — receipt evidence, review
+    // notes and idempotency keys included — while getAd hides
+    // exactly that from non-owners. Full row only for the ad's
+    // creator or the owning vendor (the getAd rule); a team/scoped
+    // reader of someone else's ad gets the operational shape
+    // without payment evidence or internal review fields.
+    return rows.map((a) => {
+      if (a.createdById === user.id || ownIds.has(a.vendorId)) return a;
+      const {
+        receiptNumber: _rn,
+        receiptNumberNorm: _rnn,
+        idempotencyKey: _ik,
+        reviewNote: _note,
+        reviewedBy: _rb,
+        createdById: _cb,
+        paidAmount: _pa,
+        paidAt: _pat,
+        ...rest
+      } = a as AdCampaign & Record<string, unknown>;
+      void _rn;
+      void _rnn;
+      void _ik;
+      void _note;
+      void _rb;
+      void _cb;
+      void _pa;
+      void _pat;
+      return rest;
     });
   }
 
@@ -6423,9 +6544,10 @@ export class OpsService {
    *  content straight from the API). Managers keep the full list
    *  through GET /news/admin below. */
   /** P2-2: public/admin news shape — never publishedBy or raw rows. */
-  private presentNews(n: NewsItem) {
+  private presentNews(n: NewsItem, staleFields: string[] = []) {
     const f = fillContentI18nOnRead(
       n as unknown as Record<string, unknown>,
+      staleFields,
     ) as unknown as NewsItem;
     return {
       id: f.id,
@@ -6504,7 +6626,20 @@ export class OpsService {
       take: pg.take,
       skip: pg.skip,
     } as never);
-    return rows.map((n) => this.presentNews(n));
+    const staleNews = await fetchStaleTranslationFields(
+      this.ds,
+      'news_items',
+      rows.map((n) => n.id),
+    );
+    return rows.map((n) =>
+      this.presentNews(
+        n,
+        staleFieldsMatchingRow(
+          n as unknown as Record<string, unknown>,
+          staleNews.get(n.id),
+        ),
+      ),
+    );
   }
   /** Manager read (GET /news/admin, categories.manage): the full list
    *  regardless of the visibility toggle, so the owner can manage
@@ -6553,23 +6688,79 @@ export class OpsService {
   async updateNews(id: string, dto: UpdateNewsDto, user?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الخبر غير موجود');
-    const n = await this.news.findOne({ where: { id } });
-    if (!n) throw new NotFoundException('الخبر غير موجود');
-    const before = {
-      title: n.title,
-      body: n.body,
-      source: n.source,
-      cat: n.cat ?? null,
-    };
+    // ADV7 P2-N3: whitespace-only title/body/source is a 400, never
+    // a silent no-op edit.
+    for (const [key, val, label] of [
+      ['title', dto.title, 'العنوان'],
+      ['body', dto.body, 'النص'],
+      ['source', dto.source, 'المصدر'],
+    ] as const) {
+      if (val !== undefined && !val?.trim())
+        throw new BadRequestException(`${label} ماينفعش يكون فاضي`);
+      void key;
+    }
     const clean = this.cleanNewsFields(dto);
-    if (dto.title?.trim()) n.title = dto.title.trim();
-    if (dto.body?.trim()) n.body = dto.body.trim();
-    if (dto.source?.trim()) n.source = dto.source.trim();
-    if (dto.cat !== undefined) n.cat = dto.cat?.trim() || undefined;
-    if (clean.eventDate !== undefined) n.eventDate = clean.eventDate;
-    if (dto.location !== undefined) n.location = dto.location?.trim() || null;
-    if (clean.expiresAt !== undefined) n.expiresAt = clean.expiresAt;
-    const saved = await this.news.save(n);
+    // ADV7 P2-N3: locked-row read-modify-write — concurrent edits
+    // serialise (no blind full-entity overwrite, no resurrection
+    // after a concurrent delete), and date validation runs on the
+    // MERGED final pair, not only the DTO pair.
+    const { saved, before } = await this.ds.transaction(async (tx) => {
+      const n = await tx.findOne(NewsItem, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!n) throw new NotFoundException('الخبر غير موجود');
+      const beforeRow = {
+        title: n.title,
+        body: n.body,
+        source: n.source,
+        cat: n.cat ?? null,
+      };
+      const finalEvent =
+        clean.eventDate !== undefined ? clean.eventDate : (n.eventDate ?? null);
+      let finalExpiry =
+        clean.expiresAt !== undefined ? clean.expiresAt : (n.expiresAt ?? null);
+      // cleanNewsFields auto-derives +24h when eventDate rides
+      // alone; against a STORED explicit expiry that would silently
+      // extend it — refuse and make the editor move expiry too.
+      if (
+        dto.eventDate !== undefined &&
+        dto.expiresAt === undefined &&
+        n.expiresAt &&
+        finalEvent &&
+        new Date(n.expiresAt).getTime() < finalEvent.getTime()
+      ) {
+        throw new BadRequestException(
+          'تاريخ الفعالية الجديد بعد انتهاء العرض المخزن — عدّل تاريخ انتهاء العرض معاه',
+        );
+      }
+      if (
+        dto.eventDate !== undefined &&
+        dto.expiresAt === undefined &&
+        n.expiresAt
+      ) {
+        finalExpiry = n.expiresAt;
+      }
+      if (
+        finalEvent &&
+        finalExpiry &&
+        new Date(finalExpiry).getTime() < new Date(finalEvent).getTime()
+      ) {
+        throw new BadRequestException(
+          'انتهاء عرض الفعالية ماينفعش يكون قبل تاريخها',
+        );
+      }
+      if (dto.title?.trim()) n.title = dto.title.trim();
+      if (dto.body?.trim()) n.body = dto.body.trim();
+      if (dto.source?.trim()) n.source = dto.source.trim();
+      // ADV7 P2-N3: cat:''/null actually clears the category.
+      if (dto.cat !== undefined) n.cat = dto.cat?.trim() || null;
+      n.eventDate = finalEvent;
+      if (dto.location !== undefined) n.location = dto.location?.trim() || null;
+      n.expiresAt = finalExpiry;
+      const savedRow = await tx.save(n);
+      return { saved: savedRow, before: beforeRow };
+    });
     // P2-1: تعديل الخبر صف تدقيق بالنص قبل/بعد.
     if (user)
       await this.log(user.id, 'news.updated', 'news', id, {
@@ -6591,9 +6782,16 @@ export class OpsService {
     await assertOwnerOrGranted(this.ds, user, ['categories.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الخبر غير موجود');
-    const n = await this.news.findOne({ where: { id } });
-    if (!n) throw new NotFoundException('الخبر غير موجود');
-    await this.news.remove(n);
+    // ADV7 P2-N3: delete under the same row lock updateNews takes.
+    const n = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(NewsItem, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row) throw new NotFoundException('الخبر غير موجود');
+      await tx.remove(row);
+      return row;
+    });
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     await this.log(user.id, 'news.deleted', 'news', id, { titleAr: n.title });
     return { deleted: true, id };
@@ -6615,30 +6813,36 @@ export class OpsService {
       throw new BadRequestException(
         'بيانات الدليل الحكومي غير صحيحة — راجع أسماء الجهات ومجموعاتها',
       );
-    const row = await this.config.findOne({
-      where: { key: 'gov_directory' },
-    });
-    if (row) {
-      // Coverage P2-12: CAS on the value read — a concurrent save
-      // 409s instead of silently overwriting.
-      const claim = await this.config.update(
-        { key: 'gov_directory', value: row.value } as never,
-        { value: { entries } } as never,
-      );
-      if (!claim.affected) {
-        throw new ConflictException(
-          'الدليل الحكومي اتعدّل في نفس اللحظة — حدّث الصفحة وراجع أحدث نسخة قبل الحفظ',
+    // ADV7 P2-N4: advisory lock serialises the FIRST save too —
+    // two concurrent first saves can no longer insert two
+    // gov_directory rows (no unique key on app_config.key) or 500
+    // on a migration index. CAS stays for the existing-row path.
+    await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        'gov_directory',
+      ]);
+      const repo = tx.getRepository(AppConfig);
+      const row = await repo.findOne({ where: { key: 'gov_directory' } });
+      if (row) {
+        const claim = await repo.update(
+          { key: 'gov_directory', value: row.value } as never,
+          { value: { entries } },
+        );
+        if (!claim.affected) {
+          throw new ConflictException(
+            'الدليل الحكومي اتعدّل في نفس اللحظة — حدّث الصفحة وراجع أحدث نسخة قبل الحفظ',
+          );
+        }
+      } else {
+        await repo.save(
+          repo.create({
+            key: 'gov_directory',
+            value: { entries },
+            description: 'Government directory (owner-managed)',
+          }),
         );
       }
-    } else {
-      await this.config.save(
-        this.config.create({
-          key: 'gov_directory',
-          value: { entries },
-          description: 'Government directory (owner-managed)',
-        }),
-      );
-    }
+    });
     await this.log(
       user.id,
       'gov_directory.updated',
@@ -6684,60 +6888,142 @@ export class OpsService {
     // truncating to the newest 2000 — an older matching ad was
     // invisible behind newer non-matching ones. NULL-target rows
     // still match every section/zone/area (existing semantics).
+    // adv7 P2-3: candidate batches keep scanning until the page
+    // is filled with SERVING ads or candidates run out — >2000
+    // newer non-serving approved ads no longer starve older
+    // serving ones off page one. Bounded: 500/batch; the SQL
+    // prefilter below is a strict superset of "serving"
+    // (paid-confirmed or listing), finishActiveAds still makes the
+    // exact decision per row.
+    // adv8 P2-9: the old flat 20k candidate cap truncated silently
+    // (bare array, no signal). The cap now scales with the page
+    // (need + 20k candidates) and hitting it with the page unfilled
+    // is EXPLICIT: `scanTruncated` on the returned array (read by
+    // unifiedAds into its body) and the X-Ads-Scan-Truncated header
+    // on GET /ads/active. A filled page or exhausted candidates
+    // report scanTruncated=false.
+    const need = pg.skip + pg.take;
+    const BATCH = 500;
+    const MAX_CANDIDATES = need + 20000;
+    const MAX_BATCHES = Math.ceil(MAX_CANDIDATES / BATCH);
+    const collect = async (
+      fetchBatch: (offset: number, take: number) => Promise<AdCampaign[]>,
+    ) => {
+      const collected: ReturnType<typeof publicAd>[] = [];
+      let scanned = 0;
+      let exhausted = false;
+      for (let b = 0; b < MAX_BATCHES && collected.length < need; b++) {
+        // classifieds8-proof: the last batch is clipped to the
+        // remaining cap — ceil(MAX/BATCH) full batches overshot
+        // candidateScanCap by up to BATCH-1 rows, so a scan that
+        // stopped at cap+400 reported scanTruncated=false and a
+        // cap it had not honoured.
+        const take = Math.min(BATCH, MAX_CANDIDATES - scanned);
+        if (take <= 0) break;
+        const rows = await fetchBatch(scanned, take);
+        if (!rows.length) {
+          exhausted = true;
+          break;
+        }
+        scanned += rows.length;
+        const serving = await this.finishActiveAds(rows, {
+          sectionId,
+          zone,
+          type,
+          area,
+          requester,
+          pg: { take: rows.length, skip: 0 },
+          today,
+          toDay,
+          collectAll: true,
+        });
+        collected.push(...(serving as typeof collected));
+        if (rows.length < take) {
+          exhausted = true;
+          break;
+        }
+      }
+      const scanTruncated = !exhausted && collected.length < need;
+      return Object.assign(collected.slice(pg.skip, pg.skip + pg.take), {
+        scanTruncated,
+        candidateScanCap: MAX_CANDIDATES,
+        candidatesScanned: scanned,
+      });
+    };
     if (typeof this.ads.createQueryBuilder !== 'function') {
-      // Unit-fake path: same filters in memory.
-      const rows = await this.ads.find({
-        where: { status: 'approved' },
-        order: { createdAt: 'DESC' },
-        take: Math.min(2000, pg.skip + pg.take + 500),
-      } as never);
-      return this.finishActiveAds(rows, {
-        sectionId,
-        zone,
-        type,
-        area,
-        requester,
-        pg,
-        today,
-        toDay,
-      });
-    }
-    const qb = this.ads
-      .createQueryBuilder('a')
-      .where('a.status = :st', { st: 'approved' })
-      .andWhere('a."startsAt" <= :today', { today })
-      .andWhere('a."endsAt" >= :today', { today });
-    if (sectionId)
-      qb.andWhere(
-        '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
-        { sectionId },
+      // Unit-fake path: same batching over find().
+      return collect((offset, take) =>
+        this.ads.find({
+          where: { status: 'approved' },
+          order: { createdAt: 'DESC' },
+          take,
+          skip: offset,
+        } as never),
       );
-    if (type) qb.andWhere('a."adType" = :type', { type });
-    if (zone)
-      qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
-        zone,
-      });
-    if (area && area !== 'الكل')
-      qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
-        area,
-      });
-    const all = await qb
-      .orderBy('a."createdAt"', 'DESC')
-      .addOrderBy('a.id', 'DESC')
-      .take(Math.min(10000, pg.skip + pg.take + 2000))
-      .getMany();
-    return this.finishActiveAds(all, {
-      sectionId,
-      zone,
-      type,
-      area,
-      requester,
-      pg,
-      today,
-      toDay,
-    });
+    }
+    const baseQb = () => {
+      const qb = this.ads
+        .createQueryBuilder('a')
+        .where('a.status = :st', { st: 'approved' })
+        .andWhere('a."startsAt" <= :today', { today })
+        .andWhere('a."endsAt" >= :today', { today })
+        // Superset of serving: paid-confirmed, or a listing (every
+        // free exemption is a listing), or legacy kind-less rows.
+        .andWhere(
+          `((a."paidAmount" > 0 AND a."paymentStatus" IN ('verified', 'paid'))
+            OR a.kind IS NULL OR a.kind = 'listing')`,
+        )
+        // Vendor gate superset: merged activity, or approved +
+        // unfrozen (activation powers stay an in-memory decision).
+        .andWhere(
+          `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = a."vendorId"
+             AND ((btrim(v."nameAr") = 'الإعلانات المبوبة'
+                    AND EXISTS (SELECT 1 FROM categories mc
+                      WHERE mc.id::text = v."categoryId"
+                        AND mc.slug = 'classifieds'))
+                  OR (v.status = 'approved'
+                      AND v."activityFrozen" IS NOT TRUE)))`,
+        )
+        // Target section, when set, must exist, be active, and not
+        // be government/news (exact rule in finishActiveAds).
+        .andWhere(
+          `(a."targetSectionId" IS NULL OR EXISTS (
+             SELECT 1 FROM categories tc
+             WHERE tc.id::text = a."targetSectionId"
+               AND tc."isActive" IS NOT FALSE
+               AND COALESCE(tc.slug, '') NOT IN ('government', 'news')))`,
+        )
+        // Creator canAds gate superset: no creator, creator row
+        // exists with canAds not-off, or the off-toggle expired.
+        .andWhere(
+          `(a."createdById" IS NULL OR EXISTS (
+             SELECT 1 FROM users u WHERE u.id::text = a."createdById"
+               AND (u."canAds" IS NOT FALSE
+                    OR (u."canAdsExpiresAt" IS NOT NULL
+                        AND u."canAdsExpiresAt" <= now()))))`,
+        );
+      if (sectionId)
+        qb.andWhere(
+          '(a."targetSectionId" IS NULL OR a."targetSectionId" = :sectionId)',
+          { sectionId },
+        );
+      if (type) qb.andWhere('a."adType" = :type', { type });
+      if (zone)
+        qb.andWhere('(a."targetZone" IS NULL OR a."targetZone" = :zone)', {
+          zone,
+        });
+      if (area && area !== 'الكل')
+        qb.andWhere("(a.area IS NULL OR a.area = 'الكل' OR a.area = :area)", {
+          area,
+        });
+      return qb
+        .orderBy('a."createdAt"', 'DESC')
+        .addOrderBy('a.id', 'DESC');
+    };
+    return collect((offset, take) =>
+      baseQb().take(take).skip(offset).getMany(),
+    );
   }
-
   private async finishActiveAds(
     allIn: AdCampaign[],
     ctx: {
@@ -6747,11 +7033,13 @@ export class OpsService {
       area?: string;
       requester?: AuthedUser;
       pg: { take: number; skip: number };
+      rawServing?: boolean;
       today: string;
       toDay: (v: unknown) => string | null;
+      collectAll?: boolean;
     },
   ) {
-    const { sectionId, zone, type, area, requester, pg, today, toDay } = ctx;
+    const { sectionId, zone, type, area, requester, pg, today, toDay, rawServing } = ctx;
     const all = allIn.filter(
       (a) =>
         a.status === 'approved' &&
@@ -6850,8 +7138,13 @@ export class OpsService {
       }
       return true;
     };
-    return paginateArray(
-      all
+    // i18n8 P1-1: stale manual ad twins masked in the public list.
+    const staleAds = await fetchStaleTranslationFields(
+      this.ds,
+      'ad_campaigns',
+      all.map((a) => a.id),
+    );
+    const servingRows = all
         .filter(serving)
         .filter(
           (a) =>
@@ -6871,12 +7164,24 @@ export class OpsService {
             Number(a.price) === 0 &&
             (a.paidAmount == null || Number(a.paidAmount) === 0);
           return slimHeavyFields(
-            { ...publicAd(a, !!requester), sponsored: !isFree, isFree },
+            {
+              ...publicAd(
+                a,
+                !!requester,
+                staleFieldsMatchingRow(
+                  a as unknown as Record<string, unknown>,
+                  staleAds.get(a.id),
+                ),
+              ),
+              sponsored: !isFree,
+              isFree,
+            },
             { imageUrl: 'hasImage' },
           );
-        }),
-      pg,
-    );
+        });
+    return ctx.collectAll || rawServing
+      ? servingRows
+      : paginateArray(servingRows, pg);
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
   /** The «النوع» list for the ONE merged ads section (AD_TYPES in
@@ -7001,6 +7306,11 @@ export class OpsService {
       sectionNameAr: 'الإعلانات المبوبة',
       mergedFrom: ['إعلانات أهالي ديرب', 'سوق ديرب المستعمل'],
       count: ads.length,
+      // adv8 P2-9: explicit truncation signal in the body.
+      scanTruncated:
+        (ads as { scanTruncated?: boolean }).scanTruncated ?? false,
+      candidateScanCap:
+        (ads as { candidateScanCap?: number }).candidateScanCap ?? null,
       ads,
     };
   }
@@ -7047,10 +7357,27 @@ export class OpsService {
     await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
       'ads.manage',
     ]);
-    // Coverage P2-12: same-status re-review is an idempotent
-    // no-op — no repeat log/bell, no duration shift.
+    // Coverage P2-12 + adv7 P1-3: same-status re-review is
+    // idempotent (no repeat log/bell, no duration shift) but no
+    // longer a blind no-op — it HEALS ledger/paymentStatus left
+    // inconsistent by a half-landed earlier attempt, in one tx.
     if (a.status === status && !banOwner) {
-      return { ...a, bannedSiblingIds: [], deduped: true };
+      const healedRes = await applyAdReview(
+        this.ds,
+        {
+          ads: this.ads,
+          adPayments: this.adPayments,
+          vendors: this.vendors,
+          categories: this.categories,
+        },
+        { adId: id, status, reviewerId: user.id, expectedPrevStatus: a.status },
+      );
+      return {
+        ...healedRes.ad,
+        bannedSiblingIds: [],
+        deduped: true,
+        healed: healedRes.healed,
+      };
     }
     // Coverage P2-12: approving into a dead section / frozen or
     // unactivated vendor / canAds-off advertiser burns the paid
@@ -7211,137 +7538,39 @@ export class OpsService {
         a.endsAt = addCalendarDays(todayD, calendarDayDiff(start, end));
       }
     }
-    // Phase4 money2 audit: conditional claim on the status read
-    // above. Read-then-save let a concurrent approve+reject both
-    // "win": the loser's full-row save resurrected its status while
-    // the winner's ledger insert/remove had already landed, leaving
-    // an approved ad with no ad_revenue row (or a rejected ad still
-    // counted as revenue). One CAS winner proceeds; the loser 409s
-    // and re-reads. Same-status re-review still claims (status
-    // unchanged), and the adPayments unique index keeps the ledger
-    // exactly-once there.
+    // adv7 P1-1/P1-2/P1-3: status claim + ledger insert/remove +
+    // paymentStatus + banOwner siblings move in ONE transaction
+    // (shared core with the reports ban path, ad-review-tx.ts).
+    // banOwner on a legacy resident ad (createdById NULL) under
+    // the shared merged activity bans NO siblings — the vendorId
+    // key there is every resident at once.
     const prevStatus = a.status;
-    const claim = await this.ads.update(
-      { id, status: prevStatus },
+    const applied = await applyAdReview(
+      this.ds,
       {
+        ads: this.ads,
+        adPayments: this.adPayments,
+        vendors: this.vendors,
+        categories: this.categories,
+      },
+      {
+        adId: id,
         status,
-        reviewedBy: user.id,
-        reviewNote: note ?? undefined,
+        reviewerId: user.id,
+        note,
+        banOwner,
         startsAt: a.startsAt ?? null,
         endsAt: a.endsAt ?? null,
+        expectedPrevStatus: prevStatus,
       },
     );
-    if (!claim.affected) {
-      throw new ConflictException(
-        'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر',
-      );
-    }
-    a.status = status;
-    a.reviewedBy = user.id;
-    a.reviewNote = note ?? undefined;
-    // Finance audit #4: ledger follows verification exactly once;
-    // rejection/ban reverses any ledger row (re-approval recreates
-    // one row only, so reject->resubmit->approve = one revenue).
-    if (
-      status === 'approved' &&
-      a.paidAmount != null &&
-      Number(a.paidAmount) > 0 &&
-      (a.receiptNumber ||
-        (a.paymentMethod === 'card_gateway' && a.paymentStatus === 'verified'))
-    ) {
-      const existing = await this.adPayments.find({ where: { adId: a.id } });
-      if (!existing.length) {
-        try {
-          await this.adPayments.save(
-            this.adPayments.create({
-              adId: a.id,
-              vendorId: a.vendorId,
-              amount: Number(a.paidAmount),
-              // adv5 P2-14: re-approval after rejection used to
-              // re-date the ledger row to today, moving revenue
-              // between periods. The money was paid at a.paidAt.
-              paidAt: a.paidAt ? new Date(a.paidAt) : new Date(),
-              source: 'live',
-            }),
-          );
-        } catch (e) {
-          // Phase2 track C: UQ_ad_payments_ad_id — a concurrent
-          // approve/backfill recorded the row first; that IS the
-          // exactly-once outcome, not an error.
-          const code =
-            (e as { code?: string; driverError?: { code?: string } })
-              .driverError?.code ?? (e as { code?: string }).code;
-          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
-        }
-      }
-      if (a.paymentStatus !== 'verified') {
-        a.paymentStatus = 'verified';
-        await this.ads.update({ id, status }, { paymentStatus: 'verified' });
-      }
-    }
-    if (status === 'rejected' || status === 'banned') {
-      const rows = await this.adPayments.find({ where: { adId: a.id } });
-      if (rows.length) await this.adPayments.remove(rows);
-      if (a.paymentStatus === 'verified') {
-        a.paymentStatus = 'receipt_submitted';
-        await this.ads.update(
-          { id, status },
-          { paymentStatus: 'receipt_submitted' },
-        );
-      }
-    }
-    // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
-    // same createdById first (resident listings), else same vendorId.
-    const bannedSiblingIds: string[] = [];
-    if (status === 'banned' && banOwner) {
-      // Classifieds-extra P2-5: استعلام مستهدف بالمعلن/النشاط
-      // بدل تحميل كل الإعلانات.
-      const sibs = await this.ads.find({
-        where: a.createdById
-          ? { createdById: a.createdById }
-          : { vendorId: a.vendorId },
+    Object.assign(a, applied.ad);
+    const bannedSiblingIds = applied.bannedSiblingIds;
+    for (const sib of applied.bannedSiblings) {
+      await this.log(user.id, 'ad.banned', 'ad_campaign', sib.id, {
+        vendorId: sib.vendorId,
+        bannedWithAdvertiser: id,
       });
-      for (const sib of sibs) {
-        if (
-          sib.id === id ||
-          sib.status === 'banned' ||
-          sib.status === 'rejected'
-        )
-          continue;
-        const sameOwner =
-          (a.createdById && sib.createdById === a.createdById) ||
-          (!a.createdById && sib.vendorId === a.vendorId);
-        if (!sameOwner) continue;
-        const sibPrev = sib.status;
-        sib.status = 'banned';
-        sib.reviewedBy = user.id;
-        sib.reviewNote = note ?? 'banned with the advertiser';
-        const sibClaim = await this.ads.update(
-          { id: sib.id, status: sibPrev },
-          {
-            status: 'banned',
-            reviewedBy: user.id,
-            reviewNote: sib.reviewNote,
-            // Coverage P2-12: banned siblings leave 'verified'
-            // payment state like the main ad does.
-            ...(sib.paymentStatus === 'verified'
-              ? { paymentStatus: 'receipt_submitted' }
-              : {}),
-          },
-        );
-        if (!sibClaim.affected) continue;
-        await this.log(user.id, 'ad.banned', 'ad_campaign', sib.id, {
-          vendorId: sib.vendorId,
-          bannedWithAdvertiser: id,
-        });
-        // A sibling that was revenue-bearing loses its ledger row too
-        // (same rule as the main rejected/banned branch above) —
-        // banning the advertiser must not leave banned ads counted
-        // as ad revenue.
-        const sibRows = await this.adPayments.find({ where: { adId: sib.id } });
-        if (sibRows.length) await this.adPayments.remove(sibRows);
-        bannedSiblingIds.push(sib.id);
-      }
     }
     await this.log(user.id, `ad.${status}`, 'ad_campaign', id, {
       vendorId: a.vendorId,
@@ -7392,7 +7621,12 @@ export class OpsService {
         { adId: id, merchantName: v.nameAr, vendorId: a.vendorId },
       );
     }
-    return { ...a, bannedSiblingIds };
+    return {
+      ...a,
+      bannedSiblingIds,
+      healed: applied.healed,
+      banOwnerSkippedNoIdentity: applied.banOwnerSkippedNoIdentity,
+    };
   }
   /** F32 api-contract (F3): a single-ad read serves the PUBLIC shape
    *  unless the reader is the owner, the ad's creator, or the owning
@@ -7415,7 +7649,16 @@ export class OpsService {
     if (!requester) {
       if (!(await this.isAdCurrentlyServing(a)))
         throw new NotFoundException('الإعلان غير موجود');
-      return publicAd(a);
+      return publicAd(
+        a,
+        false,
+        staleFieldsMatchingRow(
+          a as unknown as Record<string, unknown>,
+          (
+            await fetchStaleTranslationFields(this.ds, 'ad_campaigns', [a.id])
+          ).get(a.id),
+        ),
+      );
     }
     const me = await this.users.findOne({ where: { id: requester.id } });
     if (me?.role === 'admin') return a;
@@ -7426,7 +7669,16 @@ export class OpsService {
       throw new NotFoundException('الإعلان غير موجود');
     // القارئ مسجَّل بس مش صاحب الإعلان — الشكل العام مع رقم
     // التواصل ظاهر (أحمد 2026-12-09: أرقام للمسجلين بس).
-    return publicAd(a, true);
+    return publicAd(
+      a,
+      true,
+      staleFieldsMatchingRow(
+        a as unknown as Record<string, unknown>,
+        (
+          await fetchStaleTranslationFields(this.ds, 'ad_campaigns', [a.id])
+        ).get(a.id),
+      ),
+    );
   }
   /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
    *  can delete ANYTHING). Removes the campaign row entirely — it
@@ -8093,13 +8345,13 @@ export class OpsService {
            (SELECT COALESCE(SUM("paidAmount"),0) FROM ad_campaigns
              WHERE status='pending') AS revenue_pending,
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id::text = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"::text
              WHERE a.status IN ('approved','stopped')) AS revenue_paid,
            (SELECT COUNT(*) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id::text = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"::text
              WHERE a.status IN ('approved','stopped')) AS ledger_rows,
            (SELECT COALESCE(SUM(p.amount),0) FROM ad_payments p
-             JOIN ad_campaigns a ON a.id::text = p."adId"
+             JOIN ad_campaigns a ON a.id::text = p."adId"::text
              WHERE a.status='approved'
                AND (a."endsAt" IS NULL OR a."endsAt" >= CURRENT_DATE)
                AND (a."startsAt" IS NULL OR a."startsAt" <= CURRENT_DATE)) AS approved_revenue`,
@@ -8806,7 +9058,7 @@ export class OpsService {
     const pg = parsePagination(opts, 500, 500);
     const qb = this.employees
       .createQueryBuilder('e')
-      .leftJoin('users', 'u', 'u.id::text = e."userId"');
+      .leftJoin('users', 'u', 'u.id::text = e."userId"::text');
     if (opts.q?.trim()) {
       const like = `%${escapeLikePattern(opts.q.trim().slice(0, 200))}%`; // R4-D463 search ceiling
       qb.andWhere(
@@ -10945,7 +11197,7 @@ export class AdsController {
   }
   @UseGuards(OptionalJwtGuard)
   @Get('active')
-  active(
+  async active(
     @CurrentUser() u: AuthedUser,
     @Query('sectionId') sectionId?: string,
     @Query('zone') zone?: string,
@@ -10954,12 +11206,23 @@ export class AdsController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
     @Query('page') page?: string,
+    @Res({ passthrough: true }) res?: Response,
   ) {
-    return this.svc.activeAds(sectionId, zone, type, area, u, {
+    const ads = await this.svc.activeAds(sectionId, zone, type, area, u, {
       limit,
       offset,
       page,
     });
+    // adv8 P2-9: array body shape is the frontend contract, so the
+    // truncation signal travels in a header (unified carries it in
+    // the body too).
+    res?.setHeader(
+      'X-Ads-Scan-Truncated',
+      String(
+        (ads as { scanTruncated?: boolean }).scanTruncated ?? false,
+      ),
+    );
+    return ads;
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('ads.manage')

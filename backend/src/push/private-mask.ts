@@ -188,8 +188,63 @@ export function maskPrivateForPush(text: string): string {
       )
       // Amount after a financial label (بمبلغ/قيمة/راتب/إيجار/الفعلي…)
       .replace(
-        /(بمبلغ|المبلغ|مبلغ|بقيمة|قيمة|بسعر|السعر|سعر|الإجمالي|إجمالي|المستحق|المتبقي|المدفوع|الراتب|راتب|الإيجار|إيجار|المصروف الفعلي|الفعلي|المخطط|المنفق|الرصيد|العمولة|الخصم|الاسترداد|الدفعة|القسط|المقدم|العربون)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?/gi,
+        /(بمبلغ|المبلغ|مبلغ|بقيمة|قيمة|بسعر|السعر|سعر|الإجمالي|إجمالي|المستحق|المتبقي|المدفوع|الراتب|راتب|الإيجار|إيجار|المصروف الفعلي|الفعلي|المخطط|المنفق|الرصيد|العمولة|الخصم|الاسترداد|الدفعة|القسط|المقدم|العربون)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?(\s+(?:منتج|منتجات|قطعة|قطع|طلب|طلبات|يوم|أيام|ساعة|ساعات|عميل|عملاء|مقعد|مقاعد|تذكرة|تذاكر))?/gi,
+        (whole, label: string, sep: string, countNoun?: string) =>
+          countNoun ? whole : `${label}${sep}مبلغ مخفي`,
+      )
+      // Notify7 P2-2: English financial labels without EGP leaked
+      // («total 5000», «salary: 9000») to lock screen / EN WhatsApp.
+      // Notify8 P2-3 over-mask guard: a count/year after a soft
+      // label is not money («remaining 3 items», «actual 2026»,
+      // «paid 2») — mask soft labels only for money-shaped
+      // numbers (currency, decimal/comma, k-suffix, or >= 100),
+      // and never when a count noun follows.
+      .replace(
+        /\b(total|subtotal|amount|salary|rent|balance|price|cost|fee|fees|due|owed|payment|paid|deposit|commission|discount|refund|installment|budget|spent|planned|actual|remaining|debt)(\s*(?:is|:|=)?\s*)(\$|€|£)?\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*)(\s*(?:k|K|EGP|pounds?|LE|dollars?|USD|euros?|EUR))?(\s+(?:items?|units?|pieces?|orders?|days?|hours?|minutes?|people|customers?|products?|seats?|tickets?|%))?/gi,
+        (
+          whole,
+          label: string,
+          sep: string,
+          symbol: string | undefined,
+          num: string,
+          suffix: string | undefined,
+          countNoun: string | undefined,
+        ) => {
+          if (countNoun) return whole;
+          const soft = [
+            'paid',
+            'planned',
+            'actual',
+            'remaining',
+            'spent',
+            'due',
+          ].includes(label.toLowerCase());
+          const plain = normalizeDigits(num).replace(/[,٬]/g, '');
+          const value = Number(plain);
+          const moneyShaped =
+            !!symbol ||
+            !!suffix ||
+            /[.,٫]/.test(num) ||
+            (Number.isFinite(value) && value >= 100);
+          const yearLike = /^(19|20)\d{2}$/.test(plain) && !symbol && !suffix;
+          if (soft && (yearLike || !moneyShaped)) return whole;
+          return `${label}${sep}مبلغ مخفي`;
+        },
+      )
+      // Bare owing amount, no currency/label («عليك 5000»).
+      .replace(
+        /(عليك|عليكي|عليه|عليها|مديون(?:\s+ب)?|you owe|owes you|owe you)(\s*[:：]?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*/gi,
         '$1$2مبلغ مخفي',
+      )
+      // Spelled-out amount + currency («خمسة آلاف جنيه»,
+      // «five thousand pounds») — numeric rules never saw it.
+      .replace(
+        /(?:(?:واحد|اثنان|اثنين|ثلاثة|ثلاث|أربعة|أربع|خمسة|خمس|ستة|ست|سبعة|سبع|ثمانية|ثماني|تسعة|تسع|عشرة|عشر|عشرين|ثلاثين|أربعين|خمسين|ستين|سبعين|ثمانين|تسعين|مائة|مئة|مائتين|ألف|الف|آلاف|الاف|مليون|و)\s+){1,6}(?:جنيهًا|جنيها|جنيه)/g,
+        'مبلغ مخفي',
+      )
+      .replace(
+        /\b(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|and)\s+){1,6}(?:pounds?|EGP)\b/gi,
+        'مبلغ مخفي',
       )
       // Bare amount + currency, either order.
       .replace(
@@ -197,6 +252,26 @@ export function maskPrivateForPush(text: string): string {
         'مبلغ مخفي',
       )
       .replace(/\b(?:EGP|ج\.م\.?)\s*[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*/gi, 'مبلغ مخفي')
+      // Notify8 P2-3: $/€/£ amounts, k-abbreviations and
+      // dollars/USD/euros leaked («total: $5,000», «5k EGP»,
+      // «5000 dollars», «$5k»).
+      .replace(
+        /(?:\$|€|£)\s*[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:k|K|thousand|million)?\b/gi,
+        'مبلغ مخفي',
+      )
+      .replace(
+        /[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:k|K)\s*(?:EGP|pounds?|dollars?|USD|euros?|EUR|جنيهًا|جنيها|جنيه)\b/gi,
+        'مبلغ مخفي',
+      )
+      .replace(
+        /[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*\s*(?:dollars?|USD|euros?|EUR)\b/gi,
+        'مبلغ مخفي',
+      )
+      .replace(/\b(?:USD|EUR)\s*[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*/gi, 'مبلغ مخفي')
+      .replace(
+        /\b(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|and)\s+){1,6}(?:dollars?|euros?)\b/gi,
+        'مبلغ مخفي',
+      )
       .replace(
         /(من ميزانية)(\s+)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?/gi,
         '$1$2مبلغ مخفي',

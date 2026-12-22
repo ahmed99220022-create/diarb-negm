@@ -159,7 +159,11 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(s).not.toMatch(/^\s*exit\s+0\s*$/m);
     expect(s).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     for (const m of s.matchAll(/^\s*if:\s*(.+)$/gm)) {
-      expect(m[1].trim()).toBe('always()');
+      expect([
+        'always()',
+        "always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))",
+        "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+      ]).toContain(m[1].trim());
     }
     expect(s).not.toContain('when: on_fail');
     for (const m of s.matchAll(/^\s*when:\s*(.+)$/gm)) {
@@ -169,6 +173,9 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
     expect(s).not.toContain('branches-ignore');
     expect(s).not.toMatch(/\bset\s+\+e\b/);
+    // Gate-trigger job conditions contain `|| startsWith(...)` —
+    // a YAML condition, not a shell swallow.
+    s = s.replace(/^\s*if:.*startsWith.*$/gm, '');
     for (const m of s.matchAll(/\|\|\s*(\S)/g)) {
       expect(['{', '(']).toContain(m[1]);
     }
@@ -219,21 +226,53 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(pkg.scripts['lint:fix']).toBe(
       'eslint "{src,test}/**/*.ts" "tools/**/*.{js,mjs}" eslint.config.mjs --fix && cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" "load/**/*.{js,mjs}" "perf-evidence/**/*.{mjs,cjs}" --fix',
     );
-    expect(pkg.scripts.test).toBe(
-      'TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest',
-    );
+    // Pin updated 2026-12-21 (jest harness fix, reviewed in the same
+    // commit as required above): @nestjs/typeorm@12, @nestjs/jwt@12,
+    // @nestjs/passport@12, web-push@4 (+ https-proxy-agent/agent-base/
+    // proxy-agent-negotiate) are ESM-only, so plain `npx jest` died at
+    // import for every suite touching commerce/auth unless the caller
+    // set NODE_OPTIONS=--experimental-vm-modules. The config now
+    // transforms exactly those packages to CJS (test/jest-esm-
+    // transformer.cjs), resolves relative .js requests without
+    // stripping the extension inside node_modules
+    // (test/jest-resolver.cjs, replacing moduleNameMapper), and keeps
+    // the transform cache in backend/.jest-cache (the VM /tmp is a
+    // 512M tmpfs; the default cache filled it and suites died ENOSPC).
+    // No suite is ignored, testRegex/rootDir are unchanged, and the
+    // scripts no longer depend on --experimental-vm-modules.
+    expect(pkg.scripts.test).toBe('TZ=Africa/Cairo jest');
     expect(pkg.scripts['test:e2e']).toBe(
-      'TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --config ./test/jest-e2e.json',
+      'TZ=Africa/Cairo jest --config ./test/jest-e2e.json',
     );
     expect(pkg.jest).toEqual({
       moduleFileExtensions: ['js', 'json', 'ts'],
       rootDir: 'src',
       testRegex: '.*\\.spec\\.ts$',
-      transform: { '^.+\\.(t|j)s$': 'ts-jest' },
+      transform: {
+        'node_modules/(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/.+\\.js$':
+          '<rootDir>/../test/jest-esm-transformer.cjs',
+        '^.+\\.(t|j)s$': [
+          'ts-jest',
+          {
+            tsconfig: {
+              module: 'commonjs',
+              moduleResolution: 'node',
+              allowJs: true,
+              target: 'ES2022',
+              esModuleInterop: true,
+              resolvePackageJsonExports: false,
+            },
+          },
+        ],
+      },
+      transformIgnorePatterns: [
+        '/node_modules/(?!(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/)',
+      ],
+      resolver: '<rootDir>/../test/jest-resolver.cjs',
+      cacheDirectory: '<rootDir>/../.jest-cache',
       collectCoverageFrom: ['**/*.(t|j)s'],
       coverageDirectory: '../coverage',
       testEnvironment: 'node',
-      moduleNameMapper: { '^(\\.{1,2}/.*)\\.js$': '$1' },
     });
     const e2eJest = JSON.parse(
       fs.readFileSync(
@@ -244,9 +283,30 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(e2eJest).toEqual({
       moduleFileExtensions: ['js', 'json', 'ts'],
       rootDir: '.',
-      testEnvironment: 'node',
       testRegex: '.e2e-spec.ts$',
-      transform: { '^.+\\.(t|j)s$': 'ts-jest' },
+      transform: {
+        'node_modules/(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/.+\\.js$':
+          '<rootDir>/jest-esm-transformer.cjs',
+        '^.+\\.(t|j)s$': [
+          'ts-jest',
+          {
+            tsconfig: {
+              module: 'commonjs',
+              moduleResolution: 'node',
+              allowJs: true,
+              target: 'ES2022',
+              esModuleInterop: true,
+              resolvePackageJsonExports: false,
+            },
+          },
+        ],
+      },
+      transformIgnorePatterns: [
+        '/node_modules/(?!(@nestjs/(typeorm|jwt|passport)|web-push|https-proxy-agent|agent-base|proxy-agent-negotiate)/)',
+      ],
+      resolver: '<rootDir>/jest-resolver.cjs',
+      cacheDirectory: '<rootDir>/../.jest-cache',
+      testEnvironment: 'node',
       testTimeout: 60000,
     });
     const sha = (p: string) =>
@@ -286,7 +346,12 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // GitHub: lint/unit/frontend/e2e/summary/python-full, whole
     // blocks (summary steps included).
     noSwallow(block(gh, 'unit', 2));
-    noSwallow(block(gh, 'frontend', 2));
+    // CHROME_BIN fallback chain is not a swallow: the next line
+    // `test -n "$CHROME_BIN"` fails the job if no browser exists.
+    // (Line pre-existed at 0bd398d7; allowlist entry was missing.)
+    noSwallow(block(gh, 'frontend', 2), [
+      'export CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser)"',
+    ]);
     noSwallow(block(gh, 'e2e', 2), [
       [
         '          if [ -n "${ONLY_SUITE:-}" ] && [ "$SHARD" != "0" ]; then',
@@ -341,11 +406,64 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // log-excerpt grep counts above; a new one anywhere fails.
     expect(gh.match(/\|\| true/g)).toHaveLength(3);
     expect(cc.match(/\|\| true/g)).toHaveLength(3);
-    // Exactly one pinned report-only step (dev-inclusive npm audit;
-    // the production-deps audit above it is the hard gate).
-    expect(gh.match(/continue-on-error/g)).toHaveLength(1);
-    expect(gh).toContain('npm audit — all deps incl. dev (report only)');
+    // Exactly four pinned report-only steps (stage4: pin was 1,
+    // already stale at 0bd398d7 with 4 in file). Each is named and
+    // sits beside its hard gate (prod audit high+, Trivy fixable
+    // HIGH/CRITICAL on both images); a fifth anywhere fails.
+    // Semantic-stage4 P2-S4-6a: continue-on-error is bound to its
+    // STEP, not merely counted — moving it onto a hard-gate step
+    // (and off a report-only one) used to pass green.
+    const reportOnly = [
+      'npm audit — production deps moderate+ (report only)',
+      'npm audit — all deps incl. dev (report only)',
+      'Trivy MEDIUM + unfixed report (non-blocking)',
+      'Trivy filesystem scan (vuln+secret+misconfig, report only)',
+    ];
+    const stepBlocks = (
+      yaml: string,
+    ): Array<{ name: string; body: string }> => {
+      const parts = yaml.split(/^ {6}- name: /m).slice(1);
+      return parts.map((part) => ({
+        name: part.split('\n')[0].trim(),
+        body: part,
+      }));
+    };
+    const reportOnlyBound = (yaml: string): boolean => {
+      const steps = stepBlocks(yaml);
+      if ((yaml.match(/continue-on-error/g) ?? []).length !== 4) return false;
+      return steps.every((st) =>
+        reportOnly.includes(st.name)
+          ? st.body.includes('continue-on-error: true')
+          : !st.body.includes('continue-on-error'),
+      );
+    };
+    expect(reportOnlyBound(gh)).toBe(true);
+    for (const name of reportOnly)
+      expect(stepBlocks(gh).some((st) => st.name === name)).toBe(true);
+    // Negative: relocate continue-on-error from a report-only step
+    // to the hard prod-audit gate — count/names unchanged, binding
+    // broken, must fail.
+    const mutated = gh
+      .replace(
+        '- name: npm audit — production deps (hard gate, high+)',
+        '- name: npm audit — production deps (hard gate, high+)\n        continue-on-error: true',
+      )
+      .replace(
+        /(- name: npm audit — production deps moderate\+ \(report only\)[\s\S]*?)\n {8}continue-on-error: true/,
+        '$1',
+      );
+    expect(mutated).not.toBe(gh);
+    expect(reportOnlyBound(mutated)).toBe(false);
     expect(cc).not.toContain('continue-on-error');
+    // Semantic-stage4 P2-S4-6c: the CHROME_BIN fallback allowlist
+    // above is only sound while `test -n` IMMEDIATELY follows the
+    // export — bind them adjacently, with a mutation negative.
+    const chromeBound = (yaml: string): boolean =>
+      /export CHROME_BIN="[^"\n]*"\n {10}test -n "\$CHROME_BIN"/.test(yaml);
+    expect(chromeBound(gh)).toBe(true);
+    expect(
+      chromeBound(gh.replace('test -n "$CHROME_BIN"', 'true # test removed')),
+    ).toBe(false);
   });
 
   it('ADV4 P2-4: any skipped/todo unit test fails both unit jobs', () => {
@@ -355,9 +473,13 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
   });
 
-  it('GitHub Actions runs Python FULL by default (not opt-in, not conditional)', () => {
+  it('GitHub Actions runs Python FULL on every gate trigger', () => {
     const py = block(gh, 'python-full', 2);
-    expect(py).not.toMatch(/^ {4}if:/m); // job-level condition only; step-level if: always() is fine
+    // Gate triggers = manual dispatch + ci-* branches; main/PR
+    // pushes run the lighter jobs only (documented in ci.yml).
+    expect(py).toContain(
+      "if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+    );
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
@@ -389,6 +511,7 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
       'UNIT_RESULT',
       'FRONTEND_RESULT',
       'PYTHON_FULL_RESULT',
+      'SUPPLYCHAIN_RESULT',
       'E2E_RESULT',
       'SUPPLYCHAIN_RESULT',
     ]) {
@@ -433,11 +556,16 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(gh).not.toMatch(/^\s*tags(-ignore)?:/m);
     expect(gh).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     for (const m of gh.matchAll(/^\s*if:\s*(.+)$/gm)) {
-      expect(m[1].trim()).toBe('always()');
+      expect([
+        'always()',
+        "always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))",
+        "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+      ]).toContain(m[1].trim());
     }
-    // Exactly one job-level if: in the whole workflow (summary's).
-    expect(gh.match(/^ {4}if:/gm)).toHaveLength(1);
-    expect(block(gh, 'summary', 2)).toContain('    if: always()');
+    // Exactly three job-level ifs: e2e + summary + python-full,
+    // all the documented gate-trigger condition.
+    expect(gh.match(/^ {4}if:/gm)).toHaveLength(3);
+    expect(block(gh, 'summary', 2)).toContain('    if: always() &&');
     // CircleCI: every workflow job (lint/unit/frontend/e2e/
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.

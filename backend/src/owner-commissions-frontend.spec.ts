@@ -48,6 +48,16 @@ function runComm(opts: {
     Promise,
     Date,
     esc: (s: string | number | null | undefined) => String(s ?? ''),
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
     egp: (n: unknown) => `${Number(n || 0)} ج.م`,
     fmt: (n: unknown) => String(Number(n || 0)),
     icon: () => '',

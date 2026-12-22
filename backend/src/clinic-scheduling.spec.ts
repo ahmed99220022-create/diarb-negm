@@ -177,4 +177,27 @@ describe('clinic emergency scheduling core', () => {
       ['2027-01-12', '11:00'],
     ]);
   });
+
+  it('ADV8 P2-B3b: workingDays=[] means every day, not no day', () => {
+    const absence = validateAbsenceWindow(
+      {
+        startsAt: '2027-01-10T07:00:00.000Z',
+        endsAt: '2027-01-10T10:00:00.000Z',
+      },
+      's',
+      'w1',
+    );
+    const moves = proposeSequentialMoves({
+      affected: [
+        { id: 'b1', date: '2027-01-10', startTime: '10:00', durationMins: 30 },
+      ],
+      existing: [],
+      absence,
+      workingFrom: '09:00',
+      workingTo: '17:00',
+      slotMinutes: 30,
+      workingDays: [],
+    });
+    expect(moves[0]).not.toBeNull();
+  });
 });

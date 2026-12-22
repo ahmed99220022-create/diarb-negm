@@ -136,7 +136,7 @@ describe('orders-extra pure rules', () => {
       "@RequirePermissions('orders.create')\n  @Post(':id/edit')",
     );
     expect(commerce).toContain('if (!p.isAvailable && it.quantity > oldQty)');
-    expect(commerce).toContain("editCat?.slug !== 'food'");
+    expect(commerce).toContain("!['restaurants', 'food'].includes(_editSlug)");
   });
 
   it('P2-3 partial line identity + extras-inclusive value', () => {

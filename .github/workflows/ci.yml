@@ -10,8 +10,7 @@ name: CI heavy suites
 # includes lint (fails on any eslint error) and Python FULL as its own
 # parallel job (test-stack rate-limit ceilings, see that job) — both
 # were missing/opt-in before the 2026-12-21 adversarial audit, so
-# their numbers were not CI numbers. Widening to main
-# pushes is a later coordinator decision.
+# their numbers were not CI numbers.
 # NOTE: GitHub only registers workflow_dispatch from the default branch,
 # so until this file lands on main the working triggers are pushes:
 # full gate = push ci-github-actions carrying the commit under test;
@@ -36,7 +35,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Supply-adv8 P2-9: never cancel a gate run on main with a later
+  # push (a cancelled main gate is not a passed gate); PR/verify
+  # branches may still supersede their own stale runs.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # Fake CI-only values. Never put real credentials here.
@@ -113,7 +115,7 @@ jobs:
         run: npm run build
       - name: Unit tests
         run: >-
-          NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
+          NODE_OPTIONS='--max-old-space-size=4096'
           ./node_modules/.bin/jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
       - name: Summary
         if: always()
@@ -198,10 +200,16 @@ jobs:
       # behind --audit-level=high; report them (non-blocking until
       # the current moderate set is triaged — flipping this to a
       # hard gate is a reviewed decision, not a silent red CI).
+      # REVIEW-BY 2027-01-22 (owner: platform owner; adv8 P1-4):
+      # triage the moderate set, then flip to hard gate or renew
+      # this date with a reason in SECURITY.md's report-only ledger.
       - name: npm audit — production deps moderate+ (report only)
         working-directory: backend
         continue-on-error: true
         run: npm audit --package-lock-only --omit=dev --audit-level=moderate
+      # REVIEW-BY 2027-01-22 (owner: platform owner; adv8 P1-4):
+      # dev-inclusive high+ stays report-only only while the known
+      # dev-only advisories are the sole findings; re-triage then.
       - name: npm audit — all deps incl. dev (report only)
         working-directory: backend
         continue-on-error: true
@@ -210,6 +218,9 @@ jobs:
         working-directory: backend
         run: |
           npm sbom --package-lock-only --sbom-format cyclonedx > /tmp/diarb-negm-sbom.cdx.json
+          # Adv8 P2-6: also emit a production-only SBOM so dev/prod
+          # are distinguishable without parsing scopes by hand.
+          npm sbom --package-lock-only --omit=dev --sbom-format cyclonedx > /tmp/diarb-negm-sbom-prod.cdx.json
           # Supply-adv5 P2-6: npm sbom cannot see the vendored
           # tesseract OCR or Google Fonts the browser runs.
           node ../.github/ci/sbom-merge.mjs /tmp/diarb-negm-sbom.cdx.json
@@ -218,7 +229,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sbom-cyclonedx
-          path: /tmp/diarb-negm-sbom.cdx.json
+          path: |
+            /tmp/diarb-negm-sbom.cdx.json
+            /tmp/diarb-negm-sbom-prod.cdx.json
           retention-days: 90
           if-no-files-found: error
       # Image scan (P1-3): build the production image exactly as
@@ -240,39 +253,42 @@ jobs:
           ignore-unfixed: true
           vuln-type: os,library
           exit-code: '1'
-      # Supply-adv5 P2-3 (capacity-debt): the hf-space image was
-      # digest-pinned but never scanned; MEDIUM + unfixed findings
+      # Supply-adv5 P2-3 (capacity-debt): MEDIUM + unfixed findings
       # and a repo filesystem scan were invisible. Hard gate stays
-      # fixable HIGH/CRITICAL on both images; the rest is reported
-      # (non-blocking) instead of silent. Staging compose images
-      # (postgres/redis/pgbouncer) remain unscanned here — they are
-      # digest-pinned and not built by us; documented limit.
-      - name: Build hf-space image for scan
-        run: docker build -t diarb-negm-hf:ci hf-space
-      - name: Trivy hf-space image scan (HIGH/CRITICAL, fixable only)
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
-        with:
-          image-ref: diarb-negm-hf:ci
-          format: table
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          vuln-type: os,library
-          exit-code: '1'
+      # fixable HIGH/CRITICAL on the backend image; the rest is
+      # reported (non-blocking) instead of silent. The hf-space
+      # image scan from capacity-debt is gone with the hf-space
+      # legacy itself (coverage-infra removed the stale tarball
+      # deployment; union merge kept this build step pointing at a
+      # deleted directory, which would fail this job). Staging
+      # compose images (postgres/redis/pgbouncer) remain unscanned
+      # here — they are digest-pinned and not built by us;
+      # documented limit.
+      # REVIEW-BY 2027-01-22 (owner: platform owner; adv8 P1-4):
+      # MEDIUM/unfixed report-only; re-triage before renewing.
       - name: Trivy MEDIUM + unfixed report (non-blocking)
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         continue-on-error: true
         with:
           image-ref: diarb-negm-backend:ci
+          # Adv8 P1-1: pin the Trivy binary here too — the action's
+          # floating default was the exact compromised-release
+          # surface the hard-gate step pins against. All Trivy
+          # steps must carry the same version (supplychain-check).
+          version: v0.69.3
           format: table
           severity: MEDIUM,HIGH,CRITICAL
           ignore-unfixed: false
           vuln-type: os,library
           exit-code: '0'
+      # REVIEW-BY 2027-01-22 (owner: platform owner; adv8 P1-4):
+      # filesystem scan report-only; re-triage before renewing.
       - name: Trivy filesystem scan (vuln+secret+misconfig, report only)
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
         continue-on-error: true
         with:
           scan-type: fs
+          version: v0.69.3 # adv8 P1-1: same pin as every Trivy step
           scan-ref: .
           format: table
           severity: HIGH,CRITICAL

@@ -140,6 +140,10 @@ describe('rate limit store + middleware', () => {
         seen.push({ key, limit });
         return Promise.resolve(true);
       },
+      hitWithRetry: (key: string, limit: number) => {
+        seen.push({ key, limit });
+        return Promise.resolve({ allowed: true, retryAfterMs: 0 });
+      },
     };
     const run = (opts: {
       ipLimit?: number;
@@ -164,13 +168,14 @@ describe('rate limit store + middleware', () => {
     await run({ ipLimit: Number.POSITIVE_INFINITY, userLimit: 999_999_999 });
     expect(seen).toEqual([
       { key: 'ip:1.2.3.4', limit: GLOBAL_RATE_LIMIT_IP_MAX },
-      { key: 'u:u1', limit: GLOBAL_RATE_LIMIT_USER_MAX },
+      // reliability7 P1-4: IP-bound user key
+      { key: 'u:1.2.3.4:u1', limit: GLOBAL_RATE_LIMIT_USER_MAX },
     ]);
     seen.length = 0;
     await run({ ipLimit: 0, userLimit: NaN });
     expect(seen).toEqual([
       { key: 'ip:1.2.3.4', limit: GLOBAL_RATE_LIMIT_IP_DEFAULT },
-      { key: 'u:u1', limit: GLOBAL_RATE_LIMIT_USER_DEFAULT },
+      { key: 'u:1.2.3.4:u1', limit: GLOBAL_RATE_LIMIT_USER_DEFAULT },
     ]);
   });
 });

@@ -182,7 +182,7 @@ describe('email uniqueness + return restores data + owner delete frees email', (
     token = v.body.token ?? '';
     expect(token).toBeTruthy();
   });
-  it('duplicate same email (any case) rejected; same phone rejected', async () => {
+  it('duplicate same email (any case) rejected; same phone goes to claim path, original keeps it', async () => {
     const dup = await req('POST', '/auth/register-email', undefined, {
       fullName: name,
       email: email.toUpperCase(),
@@ -196,7 +196,18 @@ describe('email uniqueness + return restores data + owner delete frees email', (
       password: pw,
       phone,
     });
-    expect(dupPhone.status).toBe(400);
+    // OPEN16-I: الحامل هنا soft (إيميل موثّق، هاتف غير موثّق) فمش
+    // proven — التسجيل الجديد بيعدّي بلا هاتف والرقم بيركب كود
+    // التفعيل كـpending claim (Team L/Adv5 P1-3 ضد احتجاز الرقم)،
+    // والحساب الأصلي بيحتفظ برقمه لحد حسم المطالبة. الرفض 400
+    // للحامل proven بس.
+    expect([200, 201]).toContain(dupPhone.status);
+    expect(dupPhone.body.id).toBeTruthy();
+    const backOriginal = await req('POST', '/auth/login-email', undefined, {
+      email,
+      password: pw,
+    });
+    expect([200, 201]).toContain(backOriginal.status);
   });
   it('no self-delete endpoint; returning login restores same account/data', async () => {
     expect(

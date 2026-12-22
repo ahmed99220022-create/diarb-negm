@@ -84,6 +84,22 @@ describe('coverage-db convergent wiring (P1-4/P1-7/P1-8)', () => {
     expect(convergent).not.toContain("''awaiting_customer_confirmation''");
   });
 
+  it('stage5 DB audit P1: CHECK convergence compares definitions, not just names', () => {
+    // A DB that applied this file before 'expired' joined
+    // CK_cov_service_requests_status kept the old constraint
+    // forever under name-existence checks; the token + re-run
+    // changed nothing and expired writes failed the CHECK
+    // (proven on isolated PG 16, 2026-12-22). The loop must
+    // compare the live literal set and drop + re-add on drift.
+    expect(convergent).toContain("'expired'");
+    expect(convergent).toContain('pg_get_constraintdef');
+    expect(convergent).toContain('want_lits IS DISTINCT FROM have_lits');
+    expect(convergent).toContain('DROP CONSTRAINT %I');
+    expect(convergent).not.toContain(
+      'AND NOT EXISTS (SELECT 1 FROM pg_constraint\n                        WHERE conname = ck.conname)',
+    );
+  });
+
   it('validate-attempts every NOT VALID constraint and drops the duplicate FK', () => {
     expect(convergent).toContain("contype IN ('f', 'c')");
     expect(convergent).toContain('VALIDATE CONSTRAINT');
@@ -223,11 +239,11 @@ describe('coverage-db parity/docs (P1-6/P2-4/P2-5/P2-6/P2-7)', () => {
       _classes: Record<string, string>;
       _counts: Record<string, number>;
     };
-    expect(manifest._classes['B-uuid-ready']).toContain('(34)');
-    expect(manifest._classes['C-varchar-convert-first']).toContain('(108)');
+    expect(manifest._classes['B-uuid-ready']).toContain('(36)'); // +wallet_ledger.reversesEntryId +orders.couponId (semantic2)
+    expect(manifest._classes['C-varchar-convert-first']).toContain('(112)'); // +4 late-classified stage3 columns (semantic2)
     expect(manifest._classes['D-non-fk']).toContain('(24)');
     const orphan = read('validation', 'orphan-scan.sql');
-    expect(orphan).toContain('190 scanned in all');
+    expect(orphan).toContain('197 scanned in all'); // +7 semantic2 rows
     expect(readme.indexOf('emergency-delegation.sql')).toBeLessThan(
       readme.indexOf('gap-ops-d-delivery-snapshots.sql'),
     );

@@ -170,7 +170,7 @@ describe('assistant role from the real session, not the panel-view var', () => {
 describe('owner wallet wired into the current subs tab', () => {
   it('current adminSubs renders the wallet behind subscriptions.manage', () => {
     const current = slice(
-      'adminSubs = function(){\n  if(!W4.subsLoaded',
+      'adminSubs = function(){\nif(!W4.subsLoaded',
       'function w4CreatePlan()',
     );
     expect(current).toContain('w4OwnerWalletHTML()');

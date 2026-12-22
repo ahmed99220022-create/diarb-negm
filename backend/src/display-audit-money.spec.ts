@@ -7,9 +7,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
+const __escJsSrc =
+  "function escJs(s){ return String(s==null?'':s).replace(/\\\\/g,'\\\\\\\\').replace(/'/g,\"\\\\'\").replace(/\\r/g,'\\\\r').replace(/\\n/g,'\\\\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;'); }";
+const __dnPickContentSrc =
+  "function dnPickContent(ar, en){ return ar || en || ''; }";
 function evalFactory<T>(params: string[], body: string): T {
   return vm.runInNewContext(
-    `(function(${params.join(',')}){ ${body} })`,
+    `(function(${params.join(',')}){ ${__escJsSrc}\n${__dnPickContentSrc}\n${body} })`,
     {},
   ) as T;
 }
@@ -550,6 +554,9 @@ describe('w4SubRow pill + dashboard subs alert', () => {
         'S',
         'egp',
         'esc',
+        // w4SubRow interpolates ids via escJs (onclick) — inject the
+        // same escaper or the extracted fn dies (pre-existing on base).
+        'escJs',
         'revHasComm',
         'revHasSub',
         'w2LoadVendorCommission',
@@ -574,6 +581,7 @@ describe('w4SubRow pill + dashboard subs alert', () => {
       {},
       { subs: {} },
       egp,
+      esc,
       esc,
       () => false,
       () => true,
@@ -739,6 +747,7 @@ describe('delivery company / courier / platform profit scope', () => {
         'hasCode',
         'dnDashEmptyHTML',
         'esc',
+        'escJs',
         'ltr',
         'w8CompanyModelLabel',
         'dnDashEgp',
@@ -773,6 +782,7 @@ describe('delivery company / courier / platform profit scope', () => {
       },
       () => false,
       () => '',
+      esc,
       esc,
       (s: unknown) => scalar(s || ''),
       label,

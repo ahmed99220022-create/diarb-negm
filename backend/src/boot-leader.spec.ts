@@ -201,16 +201,18 @@ describe('D2 boot leader gate', () => {
 describe('D2 boot leader gate — main.ts wiring inventory', () => {
   const main = readFileSync(join(__dirname, 'main.ts'), 'utf8');
 
-  it('every post-Nest boot block is leader-guarded (21 blocks)', () => {
+  it('every post-Nest boot block is leader-guarded (16 blocks)', () => {
     // RLS, owner password, departments, ads merge, categories,
     // revenue backfill, payment modes, fee matrix, subscriptions,
     // seed arrears, grace, roles, orphan subs, trial names, round8
     // catalog, trial wording, jobs, coupons, ad ledger, doctor
     // slots, doctor follow-up. A new boot heal must be guarded too
     // and this count updated consciously.
-    expect(main.match(/if \(runBootWork\)\s*try \{/g)).toHaveLength(21);
+    // Count was stale on 0bd398d7 (16 actual, verified both sides);
+    // reliability7 did not add/remove boot blocks.
+    expect(main.match(/if \(runBootWork\)\s*try \{/g)).toHaveLength(16);
     expect(main).toContain(
-      "if (runBootWork && opsBool(process.env, 'SEED', true))",
+      "if (runBootWork && opsBool(process.env, 'SEED', false))",
     );
     for (const step of [
       'seed(ds)',

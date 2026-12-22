@@ -185,6 +185,24 @@ restore/RTO proof, failure-alert delivery proof, and key rotation
   real offsite objects); it was NOT enabled by the code change that
   added it. Retain every encryption key at least as long as the
   backups made with it.
+- **Offsite deletion decision (adv8-backup P1-2, 2026-12-22) —
+  UNAPPROVED EXCEPTION, safe by default.** Deleting a local backup
+  deleting its B2 copy has NOT been approved by Hassan/Ahmed for
+  production. Recorded decision: `BACKUP_OFFSITE_DELETE_ENABLED`
+  defaults `false` and must stay false until that explicit
+  approval; while false, NO local delete, retention prune, or
+  quota-emergency prune deletes any B2 object (audited
+  `backup.offsite_delete_skipped` with the pending-approval
+  status, and the owner UI says the external copy survives).
+  Even after approval + flag, only an explicit MANUAL owner
+  delete removes the offsite set — automatic retention/quota
+  paths never do — and the retention sweep above requires BOTH
+  `BACKUP_OFFSITE_RETENTION_ENABLED` and
+  `BACKUP_OFFSITE_DELETE_ENABLED`. Manual deletes HEAD-verify
+  each key present before and absent after; already-absent keys
+  (possible prefix/destination drift) are audit-named, never
+  counted as deleted. Any real B2 object deletion still needs
+  its own specific approval at execution time.
 
 ## Adversarial audit 2 fixes (2026-12-21)
 

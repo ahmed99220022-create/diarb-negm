@@ -33,7 +33,7 @@ function slice(startMarker: string, endMarker: string): string {
 describe('P1-1 fashion sizes cannot break out of the <option> (XSS)', () => {
   it('frontend renders size value and text escaped', () => {
     expect(html).toContain(
-      `sizeOpts.map(function(s){ return '<option value="'+esc(s)+'">'+esc(s)+'</option>'; })`,
+      `return '<option value="'+esc(s)+'">'+esc(s)+(_sp ? ' — '+egp(Number(_sp.price)) : '')+'</option>';`,
     );
     expect(html).not.toContain(`'<option value="'+s+'">'+s+'</option>'`);
   });
@@ -74,7 +74,7 @@ describe('P1-1 fashion sizes cannot break out of the <option> (XSS)', () => {
 
 describe('P2-1 composite dnPick pairs never rewrite to "undefined"', () => {
   it('mergePickPairs builds phrase regexes from accepted pairs only', () => {
-    const code = slice('var pickMergedCount', 'var AR =');
+    const code = slice('var pickPhraseRes', 'var AR =');
     const dict: Record<string, string> = { 'تسجيل الدخول': 'Sign in' };
     const sandbox: Record<string, unknown> = {
       DICT: dict,
@@ -226,7 +226,7 @@ describe('P2-5 gate summary fails on a missing job result', () => {
   it('empty results are MISSING failures, never a green summary', () => {
     const r = runSummary({});
     expect(r.code).toBe(1);
-    for (const job of ['e2e', 'lint', 'unit', 'frontend', 'python-full']) {
+    for (const job of ['e2e', 'lint', 'unit', 'frontend', 'python-full', 'supplychain']) {
       expect(r.out).toContain(`${job} job result: MISSING`);
     }
   });
@@ -238,6 +238,7 @@ describe('P2-5 gate summary fails on a missing job result', () => {
       UNIT_RESULT: 'success',
       FRONTEND_RESULT: 'success',
       PYTHON_FULL_RESULT: 'success',
+      SUPPLYCHAIN_RESULT: 'success',
     });
     // Empty artifacts dir: coverage verification must still fail.
     expect(r.code).toBe(1);

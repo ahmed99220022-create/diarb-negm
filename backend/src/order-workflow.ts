@@ -43,10 +43,11 @@ export function orderTransitionAllowed(from: string, to: string): boolean {
   return (ORDER_TRANSITIONS[from] ?? []).includes(to);
 }
 
-/** «مع مسؤول التوصيل» / «في الطريق» عبر PATCH لازم مندوب حقيقي
- *  قبل المهمة — الواجهة كانت تحرس ده لوحدها (QA-fix C06) والخادم
- *  يقبل طلب استلام أو مهمة لسه في المجمّع. on_way أشد: المندوب
- *  استلم فعلًا (picked_up) أو على الطريق. */
+/** «مع مسؤول التوصيل» / «في الطريق» عبر PATCH لازم المندوب يكون
+ *  استلم فعلًا (picked_up) أو على الطريق — القبول وحده (accepted)
+ *  لا يعني أن البضاعة معه (P2 جولة الطفرات 2، 2026-12-21: التاجر
+ *  كان ينقل الطلب with_courier والمهمة accepted ثم يُرفض استلام
+ *  المندوب لعدم حلول readyAt — حالة متناقضة للعميل). */
 export function courierStageAllowsOrderStatus(
   delivery:
     { status?: string | null; courierId?: string | null } | null | undefined,
@@ -54,9 +55,6 @@ export function courierStageAllowsOrderStatus(
 ): boolean {
   if (target !== 'with_courier' && target !== 'on_way') return true;
   if (!delivery?.courierId) return false;
-  if (target === 'with_courier') {
-    return ['accepted', 'picked_up', 'on_way'].includes(delivery.status ?? '');
-  }
   return ['picked_up', 'on_way'].includes(delivery.status ?? '');
 }
 

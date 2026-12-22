@@ -82,12 +82,30 @@ describe('capacity-adv5 P1-2 cashflow single-pass + narrow selects', () => {
 describe('supply-adv5 P1-2/P2-1/P2-2/P2-5/P2-9 CI gates', () => {
   const ci = read('.github/workflows/ci.yml');
 
-  it('heavy e2e + Python FULL run on Dependabot PRs', () => {
-    const hits = ci.match(
-      /github\.event_name == 'pull_request' && github\.actor == 'dependabot\[bot\]'/g,
+  it('heavy e2e + Python FULL run on Dependabot PRs (full gate, unconditional)', () => {
+    // Coverage-infra P1-8 superseded supply-adv5 P1-2: instead of
+    // heavy jobs only for dependabot[bot] PRs, EVERY PR to main and
+    // push to main runs the full gate and the heavy jobs carry no
+    // job-level if: at all — strictly stronger. Restoring the old
+    // dependabot-actor conditions would re-weaken regular PRs to
+    // the light gate, so pin the stronger shape.
+    expect(ci).toContain('pull_request:\n    branches: [main]');
+    expect(ci).toMatch(/push:\n {4}branches: \[main,/);
+    expect(ci).not.toContain("github.actor == 'dependabot[bot]'");
+    const jobBlock = (name: string) => {
+      const start = ci.indexOf(`\n  ${name}:\n`);
+      expect(start).toBeGreaterThan(-1);
+      const rest = ci.slice(start + 1);
+      const next = rest.search(/\n {2}[a-z][a-z0-9-]*:\n/);
+      return next === -1 ? rest : rest.slice(0, next);
+    };
+    for (const job of ['e2e', 'python-full']) {
+      expect(jobBlock(job)).not.toMatch(/^ {4}if:/m);
+    }
+    expect(jobBlock('summary')).toContain('if: always()');
+    expect(jobBlock('summary')).toContain(
+      'needs: [lint, unit, frontend, e2e, python-full, supplychain]',
     );
-    // e2e job + python-full job + summary job
-    expect(hits?.length).toBe(3);
   });
 
   it('moderate prod audit is reported; jest runs from local bin only', () => {
@@ -118,18 +136,23 @@ describe('supply-adv5 P1-2/P2-1/P2-2/P2-5/P2-9 CI gates', () => {
 
   it('dependabot cooldown on every ecosystem; CODEOWNERS widened', () => {
     const dep = read('.github/dependabot.yml');
-    expect(dep.match(/default-days: 7/g)?.length).toBe(6);
+    // Every ecosystem entry carries the 7-day cooldown. 5 entries,
+    // not 6: the docker /hf-space entry left with the hf-space
+    // legacy itself (coverage-infra deleted the stale tarball
+    // deployment) — resurrecting it to satisfy a count would
+    // reintroduce the removed risk. Pin coverage, not just count.
+    const ecosystems = dep.match(/- package-ecosystem:/g)?.length;
+    expect(ecosystems).toBe(5);
+    expect(dep.match(/default-days: 7/g)?.length).toBe(ecosystems);
+    expect(dep).not.toContain('directory: /hf-space');
+    expect(existsSync(join(root, 'hf-space'))).toBe(false);
     const owners = read('.github/CODEOWNERS');
-    for (const p of [
-      '/hf-space/',
-      '/frontend/index.html',
-      '/frontend/_headers',
-      '/backend/.npmrc',
-      '/.nvmrc',
-      '/tools/',
-    ]) {
+    // /frontend/ (coverage-infra) subsumes the capacity
+    // /frontend/index.html + /frontend/_headers entries.
+    for (const p of ['/frontend/', '/backend/.npmrc', '/.nvmrc', '/tools/']) {
       expect(owners).toContain(p);
     }
+    expect(owners).not.toContain('/hf-space/');
   });
 
   it('dockerignore mirrors credential exclusions; committed .pyc gone', () => {

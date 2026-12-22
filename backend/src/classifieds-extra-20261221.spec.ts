@@ -58,14 +58,14 @@ function opsSvc(ads: Row[], vendors: Row[], creators: Row[]) {
     find: () =>
       Promise.resolve([
         { id: CARS, slug: 'cars', isActive: true },
-        { id: ESTATE, slug: 'real-estate', isActive: true },
+        { id: ESTATE, slug: 'events', isActive: true },
         { id: CLASSIFIEDS, slug: 'classifieds', isActive: true },
       ]),
     findOne: ({ where }: { where: { id?: string; slug?: string } }) =>
       Promise.resolve(
         [
           { id: CARS, slug: 'cars', isActive: true },
-          { id: ESTATE, slug: 'real-estate', isActive: true },
+          { id: ESTATE, slug: 'events', isActive: true },
           { id: CLASSIFIEDS, slug: 'classifieds', isActive: true },
         ].find((c) => c.id === where.id || c.slug === where.slug) ?? null,
       ),
@@ -359,13 +359,40 @@ describe('P2-2: updateAd validation + no free-type conversion', () => {
   });
 });
 
-function jobsSvc(vendor: Row) {
+function jobsSvc(
+  vendor: Row,
+  opts: {
+    vendorCatActive?: boolean;
+    jobsCatActive?: boolean;
+    jobStatus?: string;
+    jobExpiresAt?: Date | null;
+  } = {},
+) {
   const svc = Object.create(JobsService.prototype) as Row & {
     createJob: JobsService['createJob'];
     listJobs: JobsService['listJobs'];
     applyJob: JobsService['applyJob'];
     listSeekers: JobsService['listSeekers'];
     createSeeker: JobsService['createSeeker'];
+    listJobsClauses: string[];
+  };
+  // Semantic3 P2-1: every where/andWhere clause listJobs actually
+  // builds, captured verbatim. The fake below EXECUTES those clauses
+  // against the fixture row (like Postgres would) instead of
+  // hard-coding the gate: delete or weaken a predicate in
+  // jobs.module.ts and the ineligible row leaks into getMany, so the
+  // behavioural assertions fail. The old fake returned [] for a
+  // non-approved vendor unconditionally, which passed even with the
+  // real SQL gate removed.
+  const clauses: string[] = [];
+  svc.listJobsClauses = clauses;
+  const jobRow: Row = {
+    id: AD,
+    vendorId: vendor.id,
+    title: 'وظيفة',
+    companyName: 'x',
+    status: opts.jobStatus ?? 'open',
+    expiresAt: opts.jobExpiresAt ?? null,
   };
   svc.vendors = {
     findOne: () => Promise.resolve(vendor),
@@ -387,17 +414,70 @@ function jobsSvc(vendor: Row) {
     save: (x: Row) => Promise.resolve({ ...x, id: AD }),
     count: () => Promise.resolve(1),
     // Coverage P2-4: listJobs scans via a cloned query builder.
+    // Semantic3 P2-1: getMany applies ONLY the predicates present in
+    // the captured SQL text — a predicate the service stops emitting
+    // stops filtering here too, exactly as in Postgres.
     createQueryBuilder: () => {
       const qb: Row = {};
-      for (const m of ['where', 'andWhere', 'orderBy', 'addOrderBy', 'skip', 'take'])
+      for (const m of ['orderBy', 'addOrderBy', 'skip', 'take'])
         qb[m] = () => qb;
+      for (const m of ['where', 'andWhere'])
+        qb[m] = (clause: unknown) => {
+          clauses.push(String(clause));
+          return qb;
+        };
       qb.clone = () => qb;
-      qb.getMany = () =>
-        Promise.resolve(
-          vendor.status === 'approved'
-            ? [{ id: AD, vendorId: vendor.id, title: 'وظيفة', companyName: 'x' }]
-            : [],
-        );
+      qb.getMany = () => {
+        const sql = clauses.join('\n');
+        const vendorCatActive = opts.vendorCatActive !== false;
+        const jobsCatActive = opts.jobsCatActive !== false;
+        // EXISTS vendor gate (jobs.module.ts listJobs).
+        if (
+          /v\.status\s*=\s*'approved'/.test(sql) &&
+          vendor.status !== 'approved'
+        )
+          return Promise.resolve([]);
+        if (
+          /v\."activityFrozen"\s+IS NOT TRUE/.test(sql) &&
+          vendor.activityFrozen === true
+        )
+          return Promise.resolve([]);
+        // JOB_VENDOR_POWERS_SQL: activation powers must be on.
+        if (
+          /v\."activationState"/.test(sql) &&
+          vendor.activationState !== 'active' &&
+          !(
+            vendor.activationState === 'trial' &&
+            typeof vendor.trialEndsAt === 'string' &&
+            vendor.trialEndsAt.slice(0, 10) >= today
+          )
+        )
+          return Promise.resolve([]);
+        // Vendor's own section enabled (alias c, joined on categoryId).
+        if (
+          /FROM categories c[\s\S]*?c\."isActive"\s+IS NOT FALSE/.test(sql) &&
+          !vendorCatActive
+        )
+          return Promise.resolve([]);
+        // Jobs section itself enabled (alias jc, slug 'jobs').
+        if (
+          /FROM categories jc[\s\S]*?jc\.slug\s*=\s*'jobs'[\s\S]*?jc\."isActive"\s+IS NOT FALSE/.test(
+            sql,
+          ) &&
+          !jobsCatActive
+        )
+          return Promise.resolve([]);
+        // Open + unexpired board gate.
+        if (/COALESCE\(j\.status, 'open'\) = 'open'/.test(sql)) {
+          if ((jobRow.status ?? 'open') !== 'open') return Promise.resolve([]);
+          if (
+            jobRow.expiresAt instanceof Date &&
+            jobRow.expiresAt.getTime() <= Date.now()
+          )
+            return Promise.resolve([]);
+        }
+        return Promise.resolve([{ ...jobRow }]);
+      };
       return qb;
     },
   };
@@ -427,8 +507,16 @@ function jobsSvc(vendor: Row) {
       findOne: ({ where }: { where: { slug?: string } }) =>
         Promise.resolve(
           where.slug === 'jobs'
-            ? { id: 'jobs-cat', slug: 'jobs', isActive: true }
-            : { id: 'vendor-cat', slug: 'restaurants', isActive: true },
+            ? {
+                id: 'jobs-cat',
+                slug: 'jobs',
+                isActive: opts.jobsCatActive !== false,
+              }
+            : {
+                id: 'vendor-cat',
+                slug: 'restaurants',
+                isActive: opts.vendorCatActive !== false,
+              },
         ),
     }),
   };
@@ -440,6 +528,7 @@ const jobVendor = (status: string): Row => ({
   nameAr: 'شركة',
   ownerId: 'vendor-owner',
   status,
+  categoryId: 'cat-1',
   activationState: 'active',
   trialEndsAt: null,
   pendingTerms: null,
@@ -469,6 +558,22 @@ describe('P1-3/P2-5/P2-6: jobs gate, seekers bounded + one profile', () => {
   it('suspended vendor jobs hidden from list and apply refused', async () => {
     const svc = jobsSvc(jobVendor('suspended'));
     expect((await svc.listJobs()).length).toBe(0);
+    // Semantic3 P2-1: pin the actual SQL predicates listJobs emitted
+    // — the behavioural 0 above is produced by executing these
+    // clauses in the fake, so removing/weakening any of them in
+    // jobs.module.ts fails this test (proven by temporary mutation,
+    // see semantic3 fix report).
+    const sql = svc.listJobsClauses.join('\n');
+    expect(sql).toMatch(/v\.status\s*=\s*'approved'/);
+    expect(sql).toMatch(/v\."activityFrozen"\s+IS NOT TRUE/);
+    expect(sql).toMatch(/v\."activationState"/);
+    expect(sql).toMatch(
+      /FROM categories c[\s\S]*?c\."isActive"\s+IS NOT FALSE/,
+    );
+    expect(sql).toMatch(
+      /FROM categories jc[\s\S]*?jc\.slug\s*=\s*'jobs'[\s\S]*?jc\."isActive"\s+IS NOT FALSE/,
+    );
+    expect(sql).toMatch(/COALESCE\(j\.status, 'open'\) = 'open'/);
     expect(
       statusOf(
         await errOf(
@@ -479,6 +584,38 @@ describe('P1-3/P2-5/P2-6: jobs gate, seekers bounded + one profile', () => {
         ),
       ),
     ).toBe(404);
+  });
+  it('listJobs SQL gate: only eligible employer/section/open rows surface', async () => {
+    // Positive control: approved + unfrozen + both sections on +
+    // open job is listed (the fake is not just always-empty).
+    const ok = jobsSvc(jobVendor('approved'));
+    expect((await ok.listJobs()).length).toBe(1);
+    // Each ineligible variant must be filtered by the emitted SQL —
+    // if its predicate is deleted from jobs.module.ts the row leaks
+    // through the clause-executing fake and this fails.
+    const frozen = jobsSvc({ ...jobVendor('approved'), activityFrozen: true });
+    expect((await frozen.listJobs()).length).toBe(0);
+    const powersOff = jobsSvc({
+      ...jobVendor('approved'),
+      activationState: 'paused_terms',
+    });
+    expect((await powersOff.listJobs()).length).toBe(0);
+    const vendorCatOff = jobsSvc(jobVendor('approved'), {
+      vendorCatActive: false,
+    });
+    expect((await vendorCatOff.listJobs()).length).toBe(0);
+    const jobsCatOff = jobsSvc(jobVendor('approved'), {
+      jobsCatActive: false,
+    });
+    expect((await jobsCatOff.listJobs()).length).toBe(0);
+    const closed = jobsSvc(jobVendor('approved'), { jobStatus: 'closed' });
+    expect((await closed.listJobs()).length).toBe(0);
+    const expired = jobsSvc(jobVendor('approved'), {
+      jobExpiresAt: new Date(Date.now() - 60_000),
+    });
+    expect((await expired.listJobs()).length).toBe(0);
+    const pending = jobsSvc(jobVendor('pending'));
+    expect((await pending.listJobs()).length).toBe(0);
   });
   it('listSeekers is paginated (take bounded)', async () => {
     const svc = jobsSvc(jobVendor('approved'));
@@ -553,6 +690,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           save: (x: Row) => Promise.resolve(Object.assign(x, { id: 'vr-1' })),
         }),
     };
+    svc.people = { assertVendorActivated: () => Promise.resolve(undefined) };
     svc.customerPersonOf = () =>
       Promise.resolve({ name: 'عميل', gender: null });
     svc.notify = () => Promise.resolve(undefined);
@@ -567,7 +705,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
       resourceId: '44444444-4444-4444-8444-444444444444',
       date: addCalendarDays(today, 2),
       startTime: '17:00',
-      purpose: 'meeting',
+      purpose: 'viewing',
     } as never);
     expect((out as Row).id).toBe('vr-1');
     expect(queries.some((q) => q.includes('pg_advisory_xact_lock'))).toBe(true);
@@ -580,7 +718,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
         resourceId: '44444444-4444-4444-8444-444444444444',
         date: addCalendarDays(today, 120),
         startTime: '17:00',
-        purpose: 'meeting',
+        purpose: 'viewing',
       } as never),
     );
     expect(statusOf(err)).toBe(400);

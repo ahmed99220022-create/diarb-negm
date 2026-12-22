@@ -52,6 +52,17 @@ export interface BackupAutomationConfig {
     /** BACKUP_OFFSITE_RETENTION_KEEP — complete offsite sets kept
      *  when retention is enabled (owner-adjustable, 1..365). */
     retentionKeep: number;
+    /** BACKUP_OFFSITE_DELETE_ENABLED — default OFF (adv8-backup
+     *  P1-2, UNAPPROVED EXCEPTION made safe-by-default): deleting
+     *  a local backup must NOT delete its offsite (B2) copy
+     *  until Hassan/Ahmed explicitly approve that behaviour and
+     *  the owner sets this flag. Even when ON, only an explicit
+     *  MANUAL owner delete may remove the offsite set —
+     *  retention and quota-emergency pruning never delete
+     *  offsite objects (irreversible, no per-delete owner
+     *  decision). The offsite retention sweep additionally
+     *  requires BOTH this flag and retentionEnabled. */
+    deleteEnabled: boolean;
   };
   alerts: {
     /** BACKUP_ALERT_WEBHOOK_ENABLED — default OFF. */
@@ -290,6 +301,7 @@ export function parseBackupAutomationConfig(
         errors,
       ),
       retentionKeep: offsiteRetentionKeep,
+      deleteEnabled: boolEnv(env, 'BACKUP_OFFSITE_DELETE_ENABLED', errors),
     },
     alerts: { webhookEnabled, webhookConfigured },
     keyCustody: { keyConfigured, bothKeyVarsSet, oldKeyConfigured },
@@ -325,6 +337,13 @@ export function backupAutomationStatus(env: NodeJS.ProcessEnv = process.env) {
     offsiteConfigured: c.offsite.configured,
     offsiteRetentionEnabled: c.offsite.retentionEnabled,
     offsiteRetentionKeep: c.offsite.retentionKeep,
+    // Adv8-backup P1-2: offsite deletion is an unapproved
+    // exception kept OFF by default; status names it so the
+    // owner panel never implies B2 copies follow local deletes.
+    offsiteDeleteEnabled: c.offsite.deleteEnabled,
+    offsiteDeleteApproval: c.offsite.deleteEnabled
+      ? 'owner-enabled-manual-delete-only'
+      : 'pending-hassan-ahmed-approval-default-off',
     alertWebhookEnabled: c.alerts.webhookEnabled,
     alertWebhookConfigured: c.alerts.webhookConfigured,
     configErrors: c.errors,

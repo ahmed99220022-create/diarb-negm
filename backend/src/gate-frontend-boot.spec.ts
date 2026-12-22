@@ -24,7 +24,7 @@ describe('gate-fix frontend — guest catalog / boot / receipt / dues', () => {
     const body = sliceBetween('function enterApp(){', 'function setRole(r){');
     expect(body).toContain('__restored = !!dnRestoreScreen()');
     expect(body).toContain(
-      "if(!__restored){ try{ if(typeof render === 'function') render(); }catch(e){} }",
+      "if(!__restored){ try{ if(typeof render === 'function') render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }",
     );
     expect(body).toContain(
       "if(typeof dnEnsureCatalog === 'function') dnEnsureCatalog();",

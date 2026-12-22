@@ -34,13 +34,13 @@ describe('capacity-debt: owner reports aggregate in SQL', () => {
       PEOPLE.indexOf('private monthsHaveGap'),
     );
     expect(jr).not.toContain('this.users.find()');
-    expect(jr).toContain('_jrUserIds');
+    expect(jr).toContain('neededUserIds');
     const rc = PEOPLE.slice(
       PEOPLE.indexOf('async listPendingSubscriptionReceipts'),
       PEOPLE.indexOf('async ownerWallet'),
     );
     expect(rc).not.toContain('this.users.find()');
-    expect(rc).toContain('_rcOwnerIds');
+    expect(rc).toContain('In(ownerIds)');
   });
 
   it('cashflow forecast: DISTINCT ON + GROUP BY, no full payment scan in JS', () => {
@@ -114,7 +114,8 @@ describe('capacity-debt: tesseract self-hosted, hash-pinned', () => {
     const sh = read('.github/ci/supplychain-check.sh');
     expect(sh).toContain('vendored asset hash mismatch');
     expect(sh).toContain('node tag drifts from .nvmrc');
-    expect(read('.github/CODEOWNERS')).toContain('/frontend/vendor/');
+    // /frontend/ (coverage-infra) subsumes /frontend/vendor/.
+    expect(read('.github/CODEOWNERS')).toContain('/frontend/');
   });
 });
 
@@ -135,8 +136,12 @@ describe('capacity-debt: frontend size + minify guard', () => {
 });
 
 describe('capacity-debt: Trivy / apt / SBOM / Node drift', () => {
-  it('Trivy covers hf-space image + MEDIUM/unfixed + fs report', () => {
-    expect(CI).toContain('docker build -t diarb-negm-hf:ci hf-space');
+  it('Trivy covers MEDIUM/unfixed + fs report; hf-space legacy gone', () => {
+    // hf-space was deleted by coverage-infra; the union merge kept
+    // a docker build step for the deleted directory (would fail
+    // the supplychain job). Pin its absence, keep the reports.
+    expect(CI).not.toContain('diarb-negm-hf:ci');
+    expect(CI).not.toContain('docker build -t diarb-negm-hf');
     expect(CI).toContain('Trivy MEDIUM + unfixed report');
     expect(CI).toContain('scan-type: fs');
     expect(CI).toContain('scanners: vuln,secret,misconfig');
@@ -144,7 +149,12 @@ describe('capacity-debt: Trivy / apt / SBOM / Node drift', () => {
 
   it('apt installs are recommends-free; CircleCI tokens validated', () => {
     expect(CI).not.toContain('apt-get install -y -qq postgresql');
-    expect(CI).toContain('--no-install-recommends postgresql-client-16');
+    // Version-pinned too (coverage-infra): stronger than the
+    // original unpinned substring this pin used to expect.
+    const aptPins = CI.match(
+      /--no-install-recommends 'postgresql-client-16=16\*'/g,
+    );
+    expect(aptPins?.length).toBe(2);
     expect(CIRCLE).toContain('refusing non-package token');
     expect(CIRCLE).toContain('--no-install-recommends');
   });
@@ -159,7 +169,7 @@ describe('capacity-debt: Trivy / apt / SBOM / Node drift', () => {
 
   it('Dockerfile node tags name the exact .nvmrc version', () => {
     const nvmrc = read('.nvmrc').trim();
-    for (const df of ['backend/Dockerfile', 'hf-space/Dockerfile']) {
+    for (const df of ['backend/Dockerfile']) {
       for (const line of read(df).split('\n')) {
         if (line.startsWith('FROM node:')) {
           expect(line).toContain(`FROM node:${nvmrc}-alpine@sha256:`);

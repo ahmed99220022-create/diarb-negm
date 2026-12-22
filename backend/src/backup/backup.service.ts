@@ -23,6 +23,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
@@ -53,10 +54,12 @@ import {
   loadBackupKeysFromEnv,
   encryptionRequiredFromEnv,
   keyFingerprint,
+  parseEncryptedBackupHeader,
 } from './backup-crypto';
 import { envBool } from '../env-bool';
 import { isProductionLike } from '../prod-env';
 import { buildRlsDenyPostureSql } from '../rls';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import {
   backupAutomationStatus,
   dispatchBackupAlert,
@@ -72,6 +75,12 @@ import { OffsiteUploader, parseOffsiteDestination } from './offsite-upload';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { auditChainVerificationStatus } from '../audit-hash-chain';
 import { PushService } from '../push/push.module';
+import {
+  dispatchExternalAlert,
+  insertDedupedNotification,
+  recordOpsOutcome,
+  type FencingContext,
+} from '../reliability';
 
 export interface BackupActor {
   id: string | null;
@@ -276,6 +285,55 @@ export const EXCLUDED_TABLE_REASONS: Record<string, string> = {
   auth_lockout_counters:
     'auth runtime state (login lockout counters; recreated empty)',
 };
+/** Adv7-backup P2-9: the three offsite object keys belonging
+ *  to one backup file under a prefix (object + sha256 sidecar
+ *  + manifest). Pure; deletion execution is gated on the
+ *  offsite config actually being enabled/configured. */
+export function offsiteObjectKeysForBackup(
+  fileName: string,
+  prefix: string,
+): string[] {
+  const objectKey = `${prefix}/database/${fileName}`;
+  return [objectKey, `${objectKey}.sha256`, `${objectKey}.manifest.json`];
+}
+
+/** Adv8-backup P1-2 (UNAPPROVED EXCEPTION, safe by default):
+ *  offsite (B2) deletion following a local backup delete has
+ *  NOT been approved by Hassan/Ahmed for production. Decision
+ *  recorded 2026-12-22: it stays OFF unless the owner
+ *  explicitly sets BACKUP_OFFSITE_DELETE_ENABLED=true after
+ *  that approval, and even then ONLY an explicit manual owner
+ *  delete may remove the offsite set — retention and
+ *  quota-emergency pruning NEVER delete offsite objects (they
+ *  are automatic, irreversible, and have no per-delete owner
+ *  decision; quota-prune before a restore safety backup must
+ *  not be able to erase the external copy of an old manual).
+ *  Pure decision so the gate is unit-pinned without B2. */
+export function offsiteDeleteDecision(
+  reason: string,
+  cfg: {
+    offsiteEnabled: boolean;
+    configErrors: number;
+    deleteEnabled: boolean;
+  },
+): { allowed: boolean; status: string } {
+  if (!cfg.offsiteEnabled)
+    return { allowed: false, status: 'offsite-disabled' };
+  if (cfg.configErrors > 0)
+    return { allowed: false, status: 'offsite-config-invalid' };
+  if (reason !== 'manual')
+    return {
+      allowed: false,
+      status: 'offsite-delete-skipped-automatic-pending-approval',
+    };
+  if (!cfg.deleteEnabled)
+    return {
+      allowed: false,
+      status: 'offsite-delete-disabled-pending-approval',
+    };
+  return { allowed: true, status: 'delete-allowed-manual-owner' };
+}
+
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];
 // Adv5-backup P2-4: EVERY documented env var name (mirrors
@@ -389,6 +447,7 @@ export const ENV_VAR_NAMES_EXPECTED = [
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
   'BACKUP_OFFSITE_RETENTION_ENABLED',
   'BACKUP_OFFSITE_RETENTION_KEEP',
+  'BACKUP_OFFSITE_DELETE_ENABLED',
   'BACKUP_ALERT_WEBHOOK_ENABLED',
   'BACKUP_ALERT_WEBHOOK_URL',
   'BACKUP_APP_COMMIT',
@@ -496,6 +555,9 @@ export class BackupService {
   // Phase6 Team C: shared per-actor budget across replicas (flag-gated).
   private limiter?: SharedLimiter;
   private deniedAuditAt = new Map<string, number>();
+  /** Reliability7 P2-5: watchdog overlap guard (incl. the
+   *  config-invalid/disabled paths that run before the DB lock). */
+  private watchdogInFlight: Promise<string> | null = null;
 
   constructor(
     @InjectDataSource() private ds: DataSource,
@@ -536,31 +598,34 @@ export class BackupService {
    *  هجرات في مسار الإقلاع (درس rls.ts)، والهجرة SQL توثيق موازٍ. */
   ensureSchema(): Promise<void> {
     if (!this.schemaReady) {
-      this.schemaReady = (async () => {
-        const exists = await this.ds.query<RegclassRow[]>(
-          `SELECT to_regclass('public.platform_backups') AS b,
+      this.schemaReady = withEnsureAdvisoryLock(
+        this.ds,
+        'boot-ddl.ensure',
+        async () => {
+          const exists = await this.ds.query<RegclassRow[]>(
+            `SELECT to_regclass('public.platform_backups') AS b,
                   to_regclass('public.platform_backup_chunks') AS c`,
-        );
-        if (!exists[0]?.b || !exists[0]?.c) {
-          // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
-          // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
-          // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
-          console.error(
-            '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
           );
-          throw new Error('backup-tables-missing');
-        }
-        await this.ds.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
+          if (!exists[0]?.b || !exists[0]?.c) {
+            // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
+            // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
+            // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
+            console.error(
+              '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
+            );
+            throw new Error('backup-tables-missing');
+          }
+          await this.ds.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
              ON public.platform_backups ((1)) WHERE "status" = 'running'`,
-        );
-        await this.ds.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
+          );
+          await this.ds.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
              ON public.platform_backups ("nightlyDateCairo")
              WHERE "kind" = 'nightly' AND "status" IN ('running', 'ready')`,
-        );
-        await this.ds.query(
-          `DO $$ BEGIN
+          );
+          await this.ds.query(
+            `DO $$ BEGIN
              IF NOT EXISTS (SELECT 1 FROM pg_constraint
                             WHERE conname = 'FK_platform_backup_chunks_backup') THEN
                ALTER TABLE public.platform_backup_chunks
@@ -569,17 +634,18 @@ export class BackupService {
                  ON DELETE CASCADE;
              END IF;
            END $$`,
-        );
-        // Same explicit deny posture as boot (src/rls.ts): ENABLE +
-        // REVOKE PUBLIC/anon/authenticated + deny policy, via the
-        // shared builder so this path can never drift narrower.
-        await this.ds.query(
-          buildRlsDenyPostureSql([
-            'platform_backups',
-            'platform_backup_chunks',
-          ]),
-        );
-      })().catch((e) => {
+          );
+          // Same explicit deny posture as boot (src/rls.ts): ENABLE +
+          // REVOKE PUBLIC/anon/authenticated + deny policy, via the
+          // shared builder so this path can never drift narrower.
+          await this.ds.query(
+            buildRlsDenyPostureSql([
+              'platform_backups',
+              'platform_backup_chunks',
+            ]),
+          );
+        },
+      ).catch((e) => {
         this.schemaReady = null;
         throw e;
       });
@@ -717,7 +783,7 @@ export class BackupService {
             RETURNING id`,
           [row.id, String(STALE_RUNNING_MS)],
         );
-        if (!upd.length) return false;
+        if (!returningRows(upd).length) return false;
         await em.query(
           'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
           [row.id],
@@ -1057,7 +1123,7 @@ export class BackupService {
             : null,
         ],
       );
-      if (!upd.length) throw new Error('lease-lost');
+      if (!returningRows(upd).length) throw new Error('lease-lost');
       await this.audit(
         actor,
         'backup.created',
@@ -1091,7 +1157,10 @@ export class BackupService {
         fileName,
         result.sha256,
         result.sizeBytes,
-        encryptionKey,
+        {
+          encrypted: !!encryptionKey,
+          keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+        },
       );
       // BACKUP_OFFSITE_REQUIRED actually requires (audit
       // 2026-12-21), but adv3 P1-4: a required-offsite failure must
@@ -1146,7 +1215,7 @@ export class BackupService {
                 : 'فشل إنشاء النسخة',
             ],
           );
-          if (upd.length) {
+          if (returningRows(upd).length) {
             await em.query(
               'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
               [id],
@@ -1305,7 +1374,7 @@ export class BackupService {
            RETURNING seq`,
           [id, seq, buf, lease],
         );
-        if (!ins.length) {
+        if (!returningRows(ins).length) {
           cancel.aborted = true;
           cancel.reason = 'lease-lost';
           throw new Error('lease-lost');
@@ -1695,6 +1764,86 @@ export class BackupService {
   }
 
   // ---------- احتفاظ ----------
+  /** Adv7-backup P2-9 + Adv8-backup P1-2/P2-1: offsite (B2)
+   *  deletion is an UNAPPROVED exception kept safe by default
+   *  (see offsiteDeleteDecision): no B2 object is deleted
+   *  unless the owner explicitly enabled
+   *  BACKUP_OFFSITE_DELETE_ENABLED after Hassan/Ahmed approval
+   *  AND this is an explicit manual owner delete. Retention /
+   *  quota-prune never delete offsite. Every outcome is
+   *  audited + returned, never silent. When a delete IS
+   *  allowed, each key is HEAD-verified present before and
+   *  absent after (S3 DELETE of a missing key succeeds
+   *  silently — a changed prefix must not produce a false
+   *  'deleted'); deletedObjects counts only keys proven
+   *  present-then-absent, a partial failure reports the real
+   *  count with status 'delete-partial', and keys that were
+   *  already absent are named in the audit (possible prefix/
+   *  destination drift — the real copy may live elsewhere). */
+  private async deleteOffsiteCopy(
+    row: BackupRow,
+    reason: string,
+  ): Promise<{ status: string; deletedObjects: number }> {
+    const cfg = parseBackupAutomationConfig(process.env);
+    const decision = offsiteDeleteDecision(reason, {
+      offsiteEnabled: cfg.offsite.enabled,
+      configErrors: cfg.errors.length,
+      deleteEnabled: cfg.offsite.deleteEnabled,
+    });
+    if (!decision.allowed) {
+      if (decision.status !== 'offsite-disabled') {
+        await this.audit(
+          { id: null, label: 'system' },
+          'backup.offsite_delete_skipped',
+          row.id,
+          { reason, status: decision.status },
+        ).catch(() => undefined);
+      }
+      return { status: decision.status, deletedObjects: 0 };
+    }
+    let deletedObjects = 0;
+    const alreadyAbsent: string[] = [];
+    try {
+      const uploader = new OffsiteUploader(
+        parseOffsiteDestination(process.env),
+      );
+      const keys = offsiteObjectKeysForBackup(row.fileName, cfg.offsite.prefix);
+      for (const key of keys) {
+        if (!(await uploader.headObjectExists(key))) {
+          alreadyAbsent.push(key);
+          continue;
+        }
+        await uploader.deleteObject(key);
+        if (await uploader.headObjectExists(key)) {
+          throw new Error('offsite-delete-unverified:still-present');
+        }
+        deletedObjects++;
+      }
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_deleted',
+        row.id,
+        { reason, deletedObjects, alreadyAbsent },
+      );
+      return {
+        status: alreadyAbsent.length ? 'deleted-partially-absent' : 'deleted',
+        deletedObjects,
+      };
+    } catch (e) {
+      const code = (e as Error).message.split(':').slice(0, 2).join(':');
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_delete_failed',
+        row.id,
+        { reason, code, deletedObjects, alreadyAbsent },
+      ).catch(() => undefined);
+      return {
+        status: deletedObjects > 0 ? 'delete-partial' : 'delete-failed',
+        deletedObjects,
+      };
+    }
+  }
+
   /** Delete one backup row + chunks, audited. Shared by retention
    *  and the safety-quota emergency prune. */
   private async deleteBackupRow(id: string, reason: string): Promise<boolean> {
@@ -1717,14 +1866,17 @@ export class BackupService {
         "DELETE FROM platform_backups WHERE id = $1 AND status <> 'running' RETURNING id",
         [id],
       );
-      return del.length > 0;
+      return returningRows(del).length > 0;
     });
     if (!deleted) return false;
+    const offsite = await this.deleteOffsiteCopy(row, reason);
     await this.audit({ id: null, label: 'system' }, 'backup.deleted', id, {
       kind: row.kind,
       reason,
       createdAt: row.createdAt,
       sizeBytes: Number(row.sizeBytes ?? 0),
+      offsiteDelete: offsite.status,
+      offsiteDeletedObjects: offsite.deletedObjects,
     });
     return true;
   }
@@ -1948,7 +2100,11 @@ export class BackupService {
     id: string,
     ip?: string,
     ua?: string,
-  ): Promise<{ deleted: true }> {
+  ): Promise<{
+    deleted: true;
+    offsiteDelete: string;
+    offsiteDeletedObjects: number;
+  }> {
     this.assertBackupOwner(actor);
     this.assertEnabled();
     await this.ensureSchema();
@@ -1980,6 +2136,7 @@ export class BackupService {
     if (deleted === 'running') {
       throw new ConflictException('النسخة دي شغالة دلوقتي — استنى لما تخلص');
     }
+    const offsite = await this.deleteOffsiteCopy(row, 'manual');
     await this.audit(
       actor,
       'backup.deleted',
@@ -1989,11 +2146,17 @@ export class BackupService {
         reason: 'manual',
         createdAt: row.createdAt,
         sizeBytes: Number(row.sizeBytes),
+        offsiteDelete: offsite.status,
+        offsiteDeletedObjects: offsite.deletedObjects,
       },
       ip,
       ua,
     );
-    return { deleted: true };
+    return {
+      deleted: true,
+      offsiteDelete: offsite.status,
+      offsiteDeletedObjects: offsite.deletedObjects,
+    };
   }
 
   /** بثّ التنزيل من القطع بترتيبها — بلا رابط عام ولا موقّع.
@@ -2106,19 +2269,16 @@ export class BackupService {
         `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`,
       );
       for (const o of owners) {
-        const dup = await this.ds.query<unknown[]>(
-          `SELECT 1 FROM notifications
-            WHERE "userId" = $1 AND type = $2 AND data->>'dedupeKey' = $3 LIMIT 1`,
-          [o.id, type, dedupeKey],
+        // Reliability7 P2-10: atomic dedupe (unique index, weekly
+        // window) instead of check-then-insert racing replicas.
+        const inserted = await insertDedupedNotification(
+          (sql, params) =>
+            this.ds.query(sql, params).then((rows) => ({
+              rows: rows as Array<Record<string, unknown>>,
+            })),
+          { userId: o.id, type, titleAr, bodyAr, dedupeKey },
         );
-        if (dup.length) continue;
-        await this.ds.query(
-          `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
-           VALUES ($1, $2, $3, $4, $5::jsonb)`,
-          [o.id, type, titleAr, bodyAr, JSON.stringify({ dedupeKey })],
-        );
-        // P2-3 push + SSE signal, best-effort (unconfigured VAPID
-        // throws inside sendToUser — swallow, bell row is durable).
+        if (!inserted) continue;
         try {
           await this.push?.sendToUser(o.id, {
             title: titleAr,
@@ -2134,6 +2294,13 @@ export class BackupService {
         '[backup] owner notify failed:',
         redactLogString((e as Error).message),
       );
+      // P1-2: the bell lives in the DB that may be down — fire the
+      // DB-independent external channel (OFF by default).
+      void dispatchExternalAlert({
+        type: 'backup_owner_notify_failed',
+        dedupeKey,
+        reasonCode: 'owner-notify-db-failed',
+      });
     }
   }
   private async notifyOwnerQuota(): Promise<void> {
@@ -2177,7 +2344,13 @@ export class BackupService {
     fileName: string,
     sha256: string,
     sizeBytes: number,
-    encryptionKey: Buffer | null,
+    // Adv7-backup P2-10: encryption state OF THE FILE (header
+    // key_id for an existing backup, the encrypting key for a
+    // fresh one) — never "a current key happens to be
+    // configured", which mislabelled pre-rotation exports with
+    // the current keyId and refused encrypted files as
+    // plaintext when no current key was set.
+    encryption: { encrypted: boolean; keyId: string | null },
   ): Promise<{ ok: boolean; required: boolean; reason?: string }> {
     const cfg = parseBackupAutomationConfig(process.env);
     const plan = offsiteExportPlan(
@@ -2186,8 +2359,8 @@ export class BackupService {
         fileName,
         sha256,
         sizeBytes,
-        encrypted: !!encryptionKey,
-        keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+        encrypted: encryption.encrypted,
+        keyId: encryption.keyId,
       },
       cfg,
     );
@@ -2267,7 +2440,7 @@ export class BackupService {
           fileName,
           sizeBytes,
           encrypted: true,
-          keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+          keyId: encryption.keyId,
           uploadedAt: new Date().toISOString(),
         },
       );
@@ -2286,13 +2459,17 @@ export class BackupService {
         `[backup] offsite uploaded size=${uploaded.sizeBytes} sha256=${uploaded.sha256.slice(0, 12)} verified=true`,
       );
       // Offsite lifecycle (owner-gated, OFF by default): only when
-      // BACKUP_OFFSITE_RETENTION_ENABLED=true does anything delete
-      // offsite objects — newest BACKUP_OFFSITE_RETENTION_KEEP
-      // complete sets stay, older sets + orphaned partial sets go
-      // (newest partial spared: possibly in flight). A retention
-      // failure never un-readies the local backup or the verified
-      // upload above; it audits and alerts instead.
-      if (cfg.offsite.retentionEnabled) {
+      // BACKUP_OFFSITE_RETENTION_ENABLED=true AND (adv8-backup
+      // P1-2) BACKUP_OFFSITE_DELETE_ENABLED=true does anything
+      // delete offsite objects — offsite deletion as a behaviour
+      // is pending Hassan/Ahmed approval, so the retention sweep
+      // must not become a back door around the manual-delete
+      // gate. Newest BACKUP_OFFSITE_RETENTION_KEEP complete sets
+      // stay, older sets + orphaned partial sets go (newest
+      // partial spared: possibly in flight). A retention failure
+      // never un-readies the local backup or the verified upload
+      // above; it audits and alerts instead.
+      if (cfg.offsite.retentionEnabled && cfg.offsite.deleteEnabled) {
         try {
           const keys = await uploader.listKeys(
             `${cfg.offsite.prefix}/database/`,
@@ -2374,20 +2551,25 @@ export class BackupService {
   async exportExistingBackup(id: string): Promise<boolean> {
     const row = await this.getRow(id);
     if (!row || !['ready', 'local-only'].includes(row.status)) return false;
-    let encryptionKey: Buffer | null = null;
-    try {
-      encryptionKey = loadBackupKeysFromEnv(process.env, {
-        required: encryptionRequiredFromEnv(process.env),
-      }).current;
-    } catch {
-      return false;
-    }
+    // Adv7-backup P2-10: the file's own envelope header decides
+    // encrypted/keyId. A pre-rotation backup exports with the
+    // OLD key's id in the offsite manifest (the key an external
+    // restore actually needs), and an encrypted file is never
+    // refused as plaintext because the current key is absent.
+    // A genuinely plaintext/malformed file still refuses via
+    // the plan's plaintext-backup verdict, accurately.
+    const first = await this.ds.query<ChunkRow[]>(
+      `SELECT seq, data FROM platform_backup_chunks
+        WHERE "backupId" = $1 AND seq = 0`,
+      [id],
+    );
+    const header = first[0] ? parseEncryptedBackupHeader(first[0].data) : null;
     const offsite = await this.executeOffsiteExport(
       id,
       row.fileName,
       row.sha256 ?? '',
       Number(row.sizeBytes),
-      encryptionKey,
+      { encrypted: !!header, keyId: header?.keyId ?? null },
     );
     if (offsite.ok) {
       await this.ds.query(
@@ -2528,6 +2710,19 @@ export class BackupService {
    *  nightly by alert hour / last ready >36h, local-only copies,
    *  audit-chain stale or broken. */
   async watchdogTick(now = new Date()): Promise<string> {
+    if (this.watchdogInFlight) return 'already-running';
+    const run = this.watchdogTickInner(now);
+    this.watchdogInFlight = run;
+    try {
+      const result = await run;
+      recordOpsOutcome('watchdog', result !== 'failed');
+      return result;
+    } finally {
+      if (this.watchdogInFlight === run) this.watchdogInFlight = null;
+    }
+  }
+
+  private async watchdogTickInner(now = new Date()): Promise<string> {
     let enabledNow = false;
     try {
       enabledNow = this.enabled();
@@ -2666,6 +2861,12 @@ export class BackupService {
         '[backup-watchdog] failed:',
         redactLogString((e as Error).message),
       );
+      // P1-2: DB failure inside the watchdog must not be log-only.
+      void dispatchExternalAlert({
+        type: 'backup_watchdog_failed',
+        dedupeKey: `watchdog-failed-${cairoParts(now).date}`,
+        reasonCode: 'watchdog-tick-failed',
+      });
       return 'failed';
     } finally {
       if (locked) {
@@ -2696,7 +2897,7 @@ export class BackupService {
     }
   }
 
-  async nightlyTick(now = new Date()): Promise<string> {
+  async nightlyTick(now = new Date(), ctx?: FencingContext): Promise<string> {
     try {
       if (!this.enabled()) return 'disabled';
       // مفتاح إيقاف الليلية وحدها (اليدوية تفضل شغالة): ستاك الاختبار
@@ -2749,7 +2950,9 @@ export class BackupService {
       );
       return 'schema-missing';
     }
+    ctx?.assertCurrent();
     await this.reapStale();
+    ctx?.assertCurrent();
     const today = cairoParts(now).date;
     const tonight = await this.ds.query<TonightRow[]>(
       `SELECT id, "attemptNo", status, error, "finishedAt", "createdAt" FROM platform_backups
@@ -2776,6 +2979,7 @@ export class BackupService {
         now.getTime() - lastMs >= 15 * 60 * 1000 &&
         cairoParts(now).hour >= cfg.schedule.hourCairo
       ) {
+        ctx?.assertCurrent();
         const ok = await this.exportExistingBackup(localOnly.id);
         return ok ? 'local-only-uploaded' : 'local-only-retry-failed';
       }
@@ -2822,6 +3026,11 @@ export class BackupService {
       );
       return 'alert-missing';
     }
+    // P1-1: verify (round-trip) right before the long create
+    // commit; create() itself is lease/index fenced, and the
+    // heartbeat aborts ctx if the lock dies during it — the
+    // scheduler then refuses to report success.
+    await ctx?.verifyCurrent();
     try {
       await this.create(
         'nightly',
