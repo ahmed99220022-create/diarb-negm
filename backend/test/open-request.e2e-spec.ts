@@ -479,8 +479,11 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     expect(r1.created).toBe(true);
     expect(r1.courierId).toBe(courierA.courierId);
     expect(r1.review.stars).toBe(5);
-    const { status: gs } = await req('GET', `/reviews?orderId=${order.id}`);
-    expect(gs).toBe(404);
+    const { status: guestStatus } = await req(
+      'GET',
+      `/reviews?orderId=${order.id}`,
+    );
+    expect(guestStatus).toBe(404);
     const { status: ls, body: list } = await req(
       'GET',
       `/reviews?orderId=${order.id}`,
