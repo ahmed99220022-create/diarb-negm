@@ -106,7 +106,13 @@ describe('stage6-frontend-audit — in-place language switch', () => {
     expect(upd).toContain("querySelector('.sheet-lang')");
   });
   it('EN-rendered EGP suffix reverses to ج.م on switch back', () => {
-    expect(html).toContain("val.replace(/(\\d) EGP(?![A-Za-z])/g, '$1 ج.م')");
+    // Function replacer (i18n gate 65->49): identical output to the
+    // '$1 ج.م' string form, but the literal no longer counts as an
+    // untranslated UI string (' ج.م' is already a DICT entry).
+    expect(html).toContain(
+      "val.replace(/(\\d) EGP(?![A-Za-z])/g, function(m,n){return n+' ج.م';})",
+    );
+    expect(html).not.toContain("'$1 ج.م'");
   });
   it('ads-truncation banner swaps in place via dnContentSpan/dnT', () => {
     const fn = fnBody('dnAdsTruncatedHTML');
