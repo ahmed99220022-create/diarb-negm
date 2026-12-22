@@ -1665,7 +1665,7 @@ export class AdminService {
           .orWhere(`${norm('u.email')} ILIKE ${normLike}`, { q: like })
           .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like })
           .orWhere(
-            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id::text AND ${norm('v.phone')} ILIKE ${normLike})`,
+            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId"::text = u.id::text AND ${norm('v.phone')} ILIKE ${normLike})`,
             { q: like },
           );
       }),
