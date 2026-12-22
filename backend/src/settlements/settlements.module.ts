@@ -858,7 +858,12 @@ export class SettlementsService {
     }
     const rows = await this.settlements.find({
       where: scopeVendorId ? { vendorId: scopeVendorId } : {},
-      order: { createdAt: 'DESC' },
+      // Stable total order: createdAt alone leaves same-timestamp
+      // rows in unspecified order, so take/skip pages could repeat
+      // one settlement and drop another across a page boundary
+      // (frontend concatenates pages; STL-<id8> numbering then
+      // duplicates/misses). id is the PK — unique tiebreak.
+      order: { createdAt: 'DESC', id: 'DESC' },
       take,
       skip,
     });
