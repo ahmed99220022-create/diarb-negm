@@ -6311,6 +6311,22 @@ export class AdminService {
       // dropped the intended customer behind a common name.
       const needle = normName(opts.customerName);
       if (needle && typeof this.users.createQueryBuilder === 'function') {
+<<<<<<< HEAD
+=======
+        const cands = await this.users
+          .createQueryBuilder('u')
+          .select(['u.id', 'u.fullName', 'u.gender'])
+          .where(
+            // Stage5 money audit: fold whitespace exactly like
+            // normName (\s+ -> one space) so this prefilter stays
+            // a superset of nameMatches, and no unordered cap —
+            // a silent take() dropped exact matches beyond the
+            // cut and the money report undercounted unflagged.
+            `regexp_replace(translate(lower(regexp_replace(COALESCE(u."fullName", ''), '[ً-ٰٟـ]', '', 'g')), 'إأآةىؤئ', 'اااهيوي'), '\\s+', ' ', 'g') LIKE :needle`,
+            { needle: `%${needle.replace(/[%_\\]/g, '\\$&')}%` },
+          )
+          .getMany();
+>>>>>>> fba3ee9e
         const seen = new Set(users.map((u) => u.id));
         const BATCH = 5000;
         for (let offset = 0; ; offset += BATCH) {
@@ -7105,8 +7121,15 @@ export class AdminService {
     // team rows) keep the platform counters their grant implies.
     let scope: string[] | null = eff.scopeVendorId ? [eff.scopeVendorId] : null;
     if (!scope && u.role !== 'admin') {
+<<<<<<< HEAD
       // adv8 P2-3: confinement fails CLOSED — a team-query error
       // used to read as "no team rows" = platform-wide counters.
+=======
+      // Stage5 money audit: no .catch(()=>[]) here — a failed
+      // confinement lookup read as "no team rows" and widened a
+      // team-confined delegate to platform-wide counters. Fail
+      // the request instead of widening scope.
+>>>>>>> fba3ee9e
       const team = await this.ds
         .getRepository(VendorTeamMember)
         .find({ where: { userId: caller.id } });
@@ -7172,11 +7195,18 @@ export class AdminService {
     // platform summary his admin.reports grant implies, and the
     // platform admin always reads all.
     const me = await this.users.findOne({ where: { id: caller.id } });
+<<<<<<< HEAD
     // adv8 P2-3: unknown caller / team-query failure must never
     // fall through to the platform-wide dues summary.
     if (!me)
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (me.role !== 'admin') {
+=======
+    if (me && me.role !== 'admin') {
+      // Stage5 money audit: same fail-closed rule as the counters
+      // twin — a swallowed lookup error must never turn a
+      // team-confined delegate into an unscoped dues reader.
+>>>>>>> fba3ee9e
       const team = await this.ds
         .getRepository(VendorTeamMember)
         .find({ where: { userId: caller.id } });
