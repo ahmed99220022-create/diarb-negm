@@ -162,11 +162,20 @@ async function confirmedCodOrder(
   return { order, delivery };
 }
 async function courierPickedUp(deliveryId: string, courierToken: string) {
-  const acc = await req('POST', `/deliveries/${deliveryId}/accept`, courierToken);
+  const acc = await req(
+    'POST',
+    `/deliveries/${deliveryId}/accept`,
+    courierToken,
+  );
   expect([200, 201]).toContain(acc.status);
-  const stage = await req('PATCH', `/deliveries/${deliveryId}/status`, courierToken, {
-    status: 'picked_up',
-  });
+  const stage = await req(
+    'PATCH',
+    `/deliveries/${deliveryId}/status`,
+    courierToken,
+    {
+      status: 'picked_up',
+    },
+  );
   expect([200, 201]).toContain(stage.status);
   expect(stage.body.status).toBe('picked_up');
 }
@@ -310,7 +319,12 @@ describe('stage5 bookings/delivery P1 live proof', () => {
       idempotencyKey: `stage5-proof-${Date.now()}`,
       notes: 'إثبات إعادة إرسال باقة',
     };
-    const made = await req('POST', '/bookings/service', customer.token, payload);
+    const made = await req(
+      'POST',
+      '/bookings/service',
+      customer.token,
+      payload,
+    );
     expect([200, 201]).toContain(made.status);
     const sessions = asRows(made.body.sessions);
     expect(sessions.length).toBe(3);

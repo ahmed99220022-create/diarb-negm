@@ -19713,15 +19713,12 @@ export class CommerceService {
           throw new ConflictException('العرض ده اتحسم أصلًا');
         offer.status = 'accepted';
         offer.decidedAt = new Date();
-        let cancelledAll;
-        try {
-          cancelledAll = await this.doCancelOrder(
-            o,
-            { id: v?.ownerId ?? user.id } as AuthedUser,
-            'كل أصناف الطلب غير متوفرة — إلغاء كامل بدل عرض جزئي فارغ',
-            { vendorRefused: true, autoApprove: true },
-          );
-        } catch (e) {
+        const cancelledAll = await this.doCancelOrder(
+          o,
+          { id: v?.ownerId ?? user.id } as AuthedUser,
+          'كل أصناف الطلب غير متوفرة — إلغاء كامل بدل عرض جزئي فارغ',
+          { vendorRefused: true, autoApprove: true },
+        ).catch(async (e: unknown) => {
           // Stage5 audit: a failed cancel must not leave the offer
           // claimed accepted on a live order — restore pending.
           await this.partialOffers.update(
@@ -19729,7 +19726,7 @@ export class CommerceService {
             { status: 'pending', decidedAt: null },
           );
           throw e;
-        }
+        });
         return {
           ...cancelledAll,
           partialOffer: await this.presentPartialOffer(offer, o),
@@ -20043,22 +20040,19 @@ export class CommerceService {
         details: { orderNumber: o.orderNumber, offerId: offer.id },
       }),
     );
-    let cancelled;
-    try {
-      cancelled = await this.doCancelOrder(
-        o,
-        { id: v?.ownerId ?? user.id } as AuthedUser,
-        'رفض العميل العرض الجزئي — أُلغي الطلب كله',
-        { autoApprove: true },
-      );
-    } catch (e) {
+    const cancelled = await this.doCancelOrder(
+      o,
+      { id: v?.ownerId ?? user.id } as AuthedUser,
+      'رفض العميل العرض الجزئي — أُلغي الطلب كله',
+      { autoApprove: true },
+    ).catch(async (e: unknown) => {
       // Stage5 audit: failed cancel restores the pending offer.
       await this.partialOffers.update(
         { id: offer.id, status: 'rejected' },
         { status: 'pending', decidedAt: null },
       );
       throw e;
-    }
+    });
     return {
       ...cancelled,
       partialOffer: await this.presentPartialOffer(offer, o),
@@ -26916,9 +26910,9 @@ export class CommerceService {
         );
         liveShifted.push(...generalHolds.filter((h) => h.resourceId === r.id));
         if (salonPoolCap)
-        salonPoolShifted.push(
-          ...generalHolds.filter((h) => isSalonPoolHold(h, salonPoolIds)),
-        );
+          salonPoolShifted.push(
+            ...generalHolds.filter((h) => isSalonPoolHold(h, salonPoolIds)),
+          );
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
@@ -27489,10 +27483,7 @@ export class CommerceService {
           // failing (e.g. sections7 cancelled-original 409) used to
           // roll back — cancel — those replayed sessions. Only
           // sessions created by THIS request roll back.
-          if (
-            typeof one.id === 'string' &&
-            one.idempotentReplay !== true
-          ) {
+          if (typeof one.id === 'string' && one.idempotentReplay !== true) {
             await this.rollbackPackageSession(one.id, user).catch(
               () => undefined,
             );
@@ -27536,9 +27527,7 @@ export class CommerceService {
           quoteId: dto.quoteId ?? null,
           // Stage5 audit: package rollback must never cancel a
           // replayed (pre-existing) session.
-          ...(internal?.packageSessions
-            ? { idempotentReplay: true }
-            : {}),
+          ...(internal?.packageSessions ? { idempotentReplay: true } : {}),
         };
       }
     }
@@ -28330,9 +28319,7 @@ export class CommerceService {
             : allSalonResources.length
               ? [
                   ...live.filter((b) => isSalonPoolBooking(b, salonIds)),
-                  ...generalHolds.filter((h) =>
-                    isSalonPoolHold(h, salonIds),
-                  ),
+                  ...generalHolds.filter((h) => isSalonPoolHold(h, salonIds)),
                 ]
               : [...live, ...generalHolds];
         const poolLive =
@@ -28550,9 +28537,7 @@ export class CommerceService {
             ...(await this.presentPriorBooking(winner)),
             timeSlot: dto.timeSlot,
             quoteId: dto.quoteId ?? null,
-            ...(internal?.packageSessions
-              ? { idempotentReplay: true }
-              : {}),
+            ...(internal?.packageSessions ? { idempotentReplay: true } : {}),
           };
         }
       }

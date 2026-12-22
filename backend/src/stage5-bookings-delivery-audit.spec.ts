@@ -7,10 +7,7 @@ import * as path from 'path';
 import { isSalonPoolBooking, isSalonPoolHold } from './salon-booking';
 
 const commerce = () =>
-  fs.readFileSync(
-    path.join(__dirname, 'commerce/commerce.module.ts'),
-    'utf8',
-  );
+  fs.readFileSync(path.join(__dirname, 'commerce/commerce.module.ts'), 'utf8');
 const seg = (s: string, from: string, len: number) => {
   const i = s.indexOf(from);
   expect(i).toBeGreaterThanOrEqual(0);
@@ -52,9 +49,9 @@ describe('P1 partial offer is not a back door after courier receipt', () => {
 describe('P1 package replay never rolls back replayed sessions', () => {
   it('replay returns are flagged for package sessions only', () => {
     const s = commerce();
-    expect(
-      s.split('idempotentReplay: true').length - 1,
-    ).toBeGreaterThanOrEqual(2);
+    expect(s.split('idempotentReplay: true').length - 1).toBeGreaterThanOrEqual(
+      2,
+    );
     expect(s).toContain('internal?.packageSessions');
   });
   it('rollback skips flagged sessions', () => {
@@ -81,11 +78,14 @@ describe('P2 salon pool counts only pool members (proof slice)', () => {
   const chairs = new Set(['chair-1', 'chair-2']);
   it('chair and unassigned untyped service bookings are pool members', () => {
     expect(
-      isSalonPoolBooking({ resourceId: 'chair-1', resourceType: 'salon' }, chairs),
+      isSalonPoolBooking(
+        { resourceId: 'chair-1', resourceType: 'salon' },
+        chairs,
+      ),
     ).toBe(true);
-    expect(isSalonPoolBooking({ resourceId: null, resourceType: null }, chairs)).toBe(
-      true,
-    );
+    expect(
+      isSalonPoolBooking({ resourceId: null, resourceType: null }, chairs),
+    ).toBe(true);
     expect(
       isSalonPoolBooking({ resourceId: null, resourceType: 'salon' }, chairs),
     ).toBe(true);
@@ -98,10 +98,16 @@ describe('P2 salon pool counts only pool members (proof slice)', () => {
       isSalonPoolBooking({ resourceId: null, resourceType: 'doctor' }, chairs),
     ).toBe(false);
     expect(
-      isSalonPoolBooking({ resourceId: 'doc-1', resourceType: 'doctor' }, chairs),
+      isSalonPoolBooking(
+        { resourceId: 'doc-1', resourceType: 'doctor' },
+        chairs,
+      ),
     ).toBe(false);
     expect(
-      isSalonPoolBooking({ resourceId: 'table-1', resourceType: 'table' }, chairs),
+      isSalonPoolBooking(
+        { resourceId: 'table-1', resourceType: 'table' },
+        chairs,
+      ),
     ).toBe(false);
   });
   it('holds: unassigned/chair count, other-resource holds do not', () => {
