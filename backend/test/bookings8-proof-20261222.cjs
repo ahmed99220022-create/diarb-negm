@@ -413,6 +413,13 @@ function cairoDatePlus(days) {
         resourceId: docA.id, date, startTime, hoursCount: 1,
         paymentMethod: 'orange_cash', patientName: 'مريض إثبات انتظار حجوزات', patientPhone: cust.phone,
       });
+      if (r.status === 409) { // resource snapshot changed (absence) — retry once
+        const r2 = await req('POST', '/bookings', cust.token, {
+          resourceId: docA.id, date, startTime, hoursCount: 1,
+          paymentMethod: 'orange_cash', patientName: 'مريض إثبات انتظار حجوزات', patientPhone: cust.phone,
+        });
+        if (ok(r2.status)) return r2.body;
+      }
       if (!ok(r.status)) throw new Error('booking ' + r.status + JSON.stringify(r.body).slice(0, 250));
       return r.body;
     };
