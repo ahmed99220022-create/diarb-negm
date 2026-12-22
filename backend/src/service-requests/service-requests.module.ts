@@ -40,6 +40,7 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  HttpException,
   ValidationPipe,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
@@ -59,6 +60,7 @@ import {
   IsNull,
   LessThan,
   LessThanOrEqual,
+  MoreThanOrEqual,
 } from 'typeorm';
 import {
   IsString,
@@ -79,6 +81,7 @@ import {
   Category,
   Notification,
   ServiceRequestQuote,
+  VendorTeamMember,
   AuditLog,
   AppConfig,
 } from '../entities';
@@ -91,7 +94,11 @@ import {
   stampNotificationEventKey,
 } from '../company-notify';
 import type { ServiceRequestStatus } from '../entities';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import {
+  activationPowersOn,
+  normalizePendingTerms,
+} from '../vendor-activation';
 import {
   vendorTitleFor,
   normalizeGender,
@@ -105,6 +112,7 @@ import {
   assertOwnerOrGrantedForVendor,
   effectivePermissions,
   staffMayReadAll,
+  teamRowGrantsWithToggles,
 } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
 import { cairoDayStr } from '../calendar';
@@ -418,6 +426,36 @@ export class ServiceRequestsService {
    *  with only service_requests.view is included for READS; writes
    *  pass needManage=true so a view-only employee's vendor set is
    *  empty and every accept/assign/done/reject 403s. */
+  /** ADV9-JS P2-4: activation powers (trial/fee-change pause) gate NEW
+   *  service work exactly like jobs/catalog — a powers-off activity
+   *  keeps reading/finishing pinned work, but takes no new requests,
+   *  offers or quotes while its storefront is inactive. */
+  private vendorPowersOn(v: Vendor | null | undefined): boolean {
+    if (!v) return false;
+    return activationPowersOn(
+      v.activationState,
+      v.trialEndsAt,
+      dayStr(new Date())!,
+      v.status,
+      normalizePendingTerms(v.pendingTerms),
+    );
+  }
+  /** ADV9-JS P1-2: active team membership of an activity (any grant) —
+   *  the self-dealing check jobs.apply already applies to the team. */
+  private async isTeamMemberOf(
+    userId: string,
+    vendorId: string,
+  ): Promise<boolean> {
+    try {
+      const row = await this.ds
+        .getRepository(VendorTeamMember)
+        .findOne({ where: { vendorId, userId } });
+      return !!row && row.status !== 'inactive';
+    } catch {
+      return false;
+    }
+  }
+
   private async myServiceVendors(
     userId: string,
     needManage = false,
@@ -448,6 +486,44 @@ export class ServiceRequestsService {
         where: { id: eff.scopeVendorId, status: 'approved' },
       });
       if (scoped) mine.push(scoped);
+    }
+    // ADV9-JS P1-1: a vendor-team grant was DEAD here — notifications
+    // went to team members with service_requests.view/manage and the
+    // route guard honoured the team row, but this resolver only knew
+    // owners + scoped custom roles, so the granted employee saw an
+    // empty inbox and every quote/accept 403'd (Ahmed's rule: a vendor
+    // may grant any permission to his employees inside his own work;
+    // jobs fixed the same hole in adv5 P1-7). View reads, manage writes.
+    try {
+      const teamRows = await this.ds
+        .getRepository(VendorTeamMember)
+        .find({ where: { userId } });
+      for (const row of teamRows) {
+        if (mine.some((v) => v.id === row.vendorId)) continue;
+        const granted = needManage
+          ? await teamRowGrantsWithToggles(
+              this.ds,
+              row,
+              'service_requests.manage',
+            )
+          : (await teamRowGrantsWithToggles(
+              this.ds,
+              row,
+              'service_requests.view',
+            )) ||
+            (await teamRowGrantsWithToggles(
+              this.ds,
+              row,
+              'service_requests.manage',
+            ));
+        if (!granted) continue;
+        const tv = await this.vendors.findOne({
+          where: { id: row.vendorId, status: 'approved' },
+        });
+        if (tv) mine.push(tv);
+      }
+    } catch {
+      /* team read failure: owner/scoped paths above still stand */
     }
     return mine.filter((v) => catIds.has(v.categoryId));
   }
@@ -481,7 +557,10 @@ export class ServiceRequestsService {
       take: 1000,
     });
     vendors = vendors.filter(
-      (v) => !isActivityFrozen(v) && (!vendorId || v.id === vendorId),
+      (v) =>
+        !isActivityFrozen(v) &&
+        this.vendorPowersOn(v) &&
+        (!vendorId || v.id === vendorId),
     );
     if (!vendors.length) return [];
     const vById = new Map(vendors.map((v) => [v.id, v]));
@@ -855,7 +934,15 @@ export class ServiceRequestsService {
       }
       if (isActivityFrozen(target))
         throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
-      if (target.ownerId === user.id) {
+      if (!this.vendorPowersOn(target)) {
+        throw new BadRequestException(
+          'النشاط ده صلاحياته مش مفعّلة حاليًا — اختر نشاطًا تاني أو ابعت طلبًا عامًا',
+        );
+      }
+      if (
+        target.ownerId === user.id ||
+        (await this.isTeamMemberOf(user.id, target.id))
+      ) {
         throw new ForbiddenException(
           'ده نشاطك — ماينفعش تطلب خدمة من نشاطك بنفس حسابك',
         );
@@ -923,42 +1010,101 @@ export class ServiceRequestsService {
     }
     // The request number is random (collision-safe via the unique
     // index + one retry); the frontend keys its local mirror on `no`.
+    // ADV9-JS P2-5: caps/dedupe above are check-then-insert — parallel
+    // creates each passed the 10-open/10-hourly caps and the identical-
+    // request dedupe, flooding up to 100 vendors per extra row. The
+    // insert now re-proves open-cap + dedupe under a per-user advisory
+    // lock in one transaction (same pattern as job apply).
+    const buildRow = (repo: Repository<ServiceRequest>) =>
+      repo.create({
+        requestNumber: requestNumber(),
+        userId: user.id,
+        type: dto.type,
+        area: dto.area.trim(),
+        date: dto.date,
+        timeHour: dto.timeHour,
+        description: dto.description.trim(),
+        pickup: dto.pickup?.trim() || undefined,
+        destination: dto.destination?.trim() || undefined,
+        vendorId: target ? target.id : undefined,
+        status: 'open',
+        idempotencyKey: idemKey,
+      });
     let saved: ServiceRequest | null = null;
-    for (let attempt = 0; attempt < 3 && !saved; attempt++) {
-      try {
-        saved = await this.requests.save(
-          this.requests.create({
-            requestNumber: requestNumber(),
+    let savedIsExisting = false;
+    const insertWithRetry = async (
+      repo: Repository<ServiceRequest>,
+    ): Promise<ServiceRequest | null> => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          return await repo.save(buildRow(repo));
+        } catch (e) {
+          if (
+            e instanceof QueryFailedError &&
+            (e as QueryFailedError & { code?: string }).code === '23505'
+          ) {
+            if (idemKey) {
+              const winner = await repo.findOne({
+                where: { userId: user.id, idempotencyKey: idemKey },
+              });
+              if (winner) {
+                savedIsExisting = true;
+                return winner;
+              }
+            }
+            continue;
+          }
+          throw e;
+        }
+      }
+      return null;
+    };
+    if (typeof this.ds?.transaction === 'function') {
+      saved = await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `svc-create:${user.id}`,
+        ]);
+        const repo = tx.getRepository(ServiceRequest);
+        const dupLocked = await repo.findOne({
+          where: {
             userId: user.id,
             type: dto.type,
             area: dto.area.trim(),
             date: dto.date,
             timeHour: dto.timeHour,
-            description: dto.description.trim(),
-            pickup: dto.pickup?.trim() || undefined,
-            destination: dto.destination?.trim() || undefined,
-            vendorId: target ? target.id : undefined,
             status: 'open',
-            idempotencyKey: idemKey,
-          }),
-        );
-      } catch (e) {
+            ...(target ? { vendorId: target.id } : {}),
+          },
+          order: { createdAt: 'DESC' },
+        });
         if (
-          e instanceof QueryFailedError &&
-          (e as QueryFailedError & { code?: string }).code === '23505'
+          dupLocked &&
+          Date.now() - new Date(dupLocked.createdAt).getTime() < 10 * 60000 &&
+          (target ? dupLocked.vendorId === target.id : !dupLocked.vendorId)
         ) {
-          // Concurrent replay under the same idempotency key: the
-          // winner row is the answer, not a retry with a new number.
-          if (idemKey) {
-            const winner = await this.requests.findOne({
-              where: { userId: user.id, idempotencyKey: idemKey },
-            });
-            if (winner) return this.present(winner);
-          }
-          continue;
+          savedIsExisting = true;
+          return dupLocked;
         }
-        throw e;
-      }
+        const openLocked = await repo.find({
+          where: { userId: user.id, status: 'open' },
+          select: { id: true, date: true, timeHour: true },
+          take: 100,
+        });
+        if (
+          openLocked.filter((r) => !serviceRequestExpired(r)).length >= 10
+        ) {
+          throw new BadRequestException(
+            'عندك 10 طلبات خدمة مفتوحة — اقفل أو ألغي طلبًا قبل ما تفتح جديد',
+          );
+        }
+        return insertWithRetry(repo);
+      });
+      // A deduped/idempotent winner inside the lock is the answer,
+      // un-notified (the original create already broadcast it).
+      if (saved && savedIsExisting) return this.present(saved);
+    } else {
+      saved = await insertWithRetry(this.requests);
+      if (saved && savedIsExisting) return this.present(saved);
     }
     if (!saved)
       throw new BadRequestException('ماقدرناش ننشئ طلب الخدمة — حاول مرة أخرى');
@@ -1019,8 +1165,22 @@ export class ServiceRequestsService {
           .setParameter('seed', saved.id)
           .take(500)
           .getMany();
+        const myTeamVendorIds = new Set<string>();
+        try {
+          const rows = await this.ds
+            .getRepository(VendorTeamMember)
+            .find({ where: { userId: user.id } });
+          for (const row of rows)
+            if (row.status !== 'inactive') myTeamVendorIds.add(row.vendorId);
+        } catch {
+          /* owner exclusion above still stands */
+        }
         const candidates = vs.filter(
-          (v) => !isActivityFrozen(v) && v.ownerId !== user.id,
+          (v) =>
+            !isActivityFrozen(v) &&
+            this.vendorPowersOn(v) &&
+            v.ownerId !== user.id &&
+            !myTeamVendorIds.has(v.id),
         );
         if (candidates.length) {
           const typeLike = `%${saved.type.replace(/[%_\\]/g, '\\$&')}%`;
@@ -1050,6 +1210,16 @@ export class ServiceRequestsService {
         }
       }
       const notified = new Set<string>();
+      // ADV9-JS P1-3: pre-assign privacy — presentMany hides the
+      // customer name from matching vendors until the job is pinned,
+      // but this bell named him to up to 100 activities (body + data).
+      // Vendor/team notices carry type/area/number only; admins keep
+      // the full reqData above.
+      const vendorReqData = {
+        ...reqData,
+        customerName: null,
+        customerTitle: null,
+      };
       const notifyOne = async (v: Vendor) => {
         if (!notified.has(v.ownerId)) {
           notified.add(v.ownerId);
@@ -1057,8 +1227,8 @@ export class ServiceRequestsService {
             v.ownerId,
             'service_request',
             'طلب خدمة جديد في تخصصك',
-            `طلب خدمة جديد (${saved.type}) من «${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» — ${saved.area} — ${saved.requestNumber}`,
-            { ...reqData, vendorId: v.id, actorId: user.id },
+            `طلب خدمة جديد (${saved.type}) — ${saved.area} — ${saved.requestNumber}`,
+            { ...vendorReqData, vendorId: v.id, actorId: user.id },
           );
         }
         await notifyVendorTeamWithPermShared(
@@ -1069,7 +1239,7 @@ export class ServiceRequestsService {
           'service_request',
           'طلب خدمة جديد في تخصصكم',
           `طلب خدمة جديد (${saved.type}) — ${saved.area} — ${saved.requestNumber}`,
-          { ...reqData, vendorId: v.id },
+          { ...vendorReqData, vendorId: v.id },
           user.id,
         );
       };
@@ -1355,6 +1525,11 @@ export class ServiceRequestsService {
       );
     }
     assertActivityNotFrozen(quoteVendor);
+    if (!this.vendorPowersOn(quoteVendor)) {
+      throw new BadRequestException(
+        'صلاحيات نشاطك مش مفعّلة حاليًا — عروض الأسعار بتتقدم بعد تفعيل صلاحيات التاجر',
+      );
+    }
     if (!(dto.price > 0))
       throw new BadRequestException('سعر العرض لازم يكون أكبر من صفر');
     assertMoneyCap(dto.price, 'سعر العرض');
@@ -1430,6 +1605,63 @@ export class ServiceRequestsService {
         throw new BadRequestException(
           `ماينفعش تقدّم عرض سعر وطلبك حالته «${fresh?.status ?? r.status}»`,
         );
+      }
+      // ADV9-JS P2-1: eligibility re-proven INSIDE the insert
+      // transaction — suspension/freeze/powers-off/product-off/
+      // section-off/expiry between the pre-checks and the insert no
+      // longer lands a quote. A null fresh row (deleted meanwhile /
+      // fake tx in unit specs) falls back to the pre-check row; a
+      // present-but-disqualified row refuses.
+      if (fresh.date && serviceRequestExpired(fresh)) {
+        throw new BadRequestException(
+          'موعد الطلب ده فات — ماينفعش تقدّم عرض سعر عليه',
+        );
+      }
+      const freshVendor = await tx.findOne(Vendor, {
+        where: { id: product.vendorId },
+      });
+      if (
+        freshVendor &&
+        (freshVendor.status !== 'approved' ||
+          isActivityFrozen(freshVendor) ||
+          !this.vendorPowersOn(freshVendor))
+      ) {
+        throw new BadRequestException(
+          'النشاط لازم يكون معتمدًا وصلاحياته مفعّلة وغير مجمّد عشان يقدم عرض سعر',
+        );
+      }
+      const freshProduct = await tx.findOne(Product, {
+        where: { id: product.id },
+      });
+      if (
+        freshProduct &&
+        (freshProduct.kind !== 'service' ||
+          !freshProduct.isAvailable ||
+          !this.productNamesType(freshProduct, fresh.type ?? r.type))
+      ) {
+        throw new BadRequestException(
+          'منتج عرض السعر لازم يكون خدمة متاحة من نوع الخدمة المطلوب',
+        );
+      }
+      // ADV9-JS P2-2: withdraw/resubmit flood — quote rows persist
+      // (withdrawn included), so 3 submissions per vendor+request per
+      // day caps customer/admin bell flooding (jobs apply: same cap).
+      if (typeof tx.count === 'function') {
+        const recentQuotes = await tx.count(ServiceRequestQuote, {
+          where: {
+            requestId,
+            vendorId: product.vendorId,
+            createdAt: MoreThanOrEqual(
+              new Date(Date.now() - 24 * 60 * 60 * 1000),
+            ),
+          },
+        });
+        if (recentQuotes >= 3) {
+          throw new HttpException(
+            'قدمت وسحبت عرضك على الطلب ده كتير النهاردة — حاول مرة أخرى بكرة',
+            429,
+          );
+        }
       }
       const existing = await tx.findOne(ServiceRequestQuote, {
         where: { requestId, vendorId: product.vendorId, status: 'open' },
@@ -1590,6 +1822,11 @@ export class ServiceRequestsService {
         );
       }
       assertActivityNotFrozen(quoteVendor);
+      if (!this.vendorPowersOn(quoteVendor)) {
+        throw new BadRequestException(
+          'صلاحيات نشاطك مش مفعّلة حاليًا — تعديل عرض السعر بعد تفعيل صلاحيات التاجر',
+        );
+      }
     }
     const patch: Partial<ServiceRequestQuote> = {};
     if (dto.price !== undefined) {
@@ -1687,6 +1924,11 @@ export class ServiceRequestsService {
         if (!target || target.status !== 'approved') {
           throw new BadRequestException('النشاط لازم يكون معتمدًا');
         }
+        if (isActivityFrozen(target) || !this.vendorPowersOn(target)) {
+          throw new BadRequestException(
+            'النشاط ده مجمّد أو صلاحياته مش مفعّلة — ماينفعش يتثبّت عليه طلب جديد',
+          );
+        }
         const cats = await this.categories.find({
           where: this.categorySlugsForType(r.type).map((slug) => ({ slug })),
         });
@@ -1757,6 +1999,12 @@ export class ServiceRequestsService {
             throw new ForbiddenException('الطلب ده موجّه لنشاط تاني');
           }
           if (['accepted', 'assigned'].includes(dto.status)) {
+            const pinnedVendor = mine.find((v) => v.id === r.vendorId);
+            if (pinnedVendor && !this.vendorPowersOn(pinnedVendor)) {
+              throw new ForbiddenException(
+                'صلاحيات نشاطك مش مفعّلة حاليًا — قبول طلبات جديدة بعد تفعيل صلاحيات التاجر',
+              );
+            }
             const catMap = await this.serviceCategoryMap();
             const cat = catMap.get(
               mine.find((v) => v.id === r.vendorId)?.categoryId ?? '',
@@ -1805,6 +2053,7 @@ export class ServiceRequestsService {
             const cat = catMap.get(v.categoryId);
             return (
               (!catMap.size || !!cat?.isActive) &&
+              this.vendorPowersOn(v) &&
               this.vendorServiceTypes(v, serviceProducts, cat?.slug).includes(
                 r.type,
               )
@@ -2372,7 +2621,7 @@ export class ServiceRequestsService {
         'طلب الخدمة المؤكد بحجز ماينفعش يتمسح — ألغي الحجز أو اقفل دورة الطلب الأول',
       );
     }
-    const { requestNumber, type, status } = r;
+    const { requestNumber, type } = r;
     const notifyVendorId = r.vendorId ?? null;
     const notifyCustomerId = r.userId;
     const actor = await this.users.findOne({ where: { id: admin.id } });
