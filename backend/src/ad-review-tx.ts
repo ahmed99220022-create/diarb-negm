@@ -96,27 +96,49 @@ async function healLedger(
     // Insert only on approval: rejected→stopped must not resurrect
     // revenue; stopped keeps whatever approval recorded.
     if (status === 'approved' && paid && !rows.length) {
-      try {
-        await payments.save(
-          payments.create({
-            adId: ad.id,
-            vendorId: ad.vendorId,
-            amount: Number(ad.paidAmount),
-            // Revenue belongs to when the money was paid, not to
-            // the healing date (adv5 P2-14).
-            paidAt: ad.paidAt ? new Date(ad.paidAt) : new Date(),
-            source: 'live',
-          }),
-        );
-        changed = true;
-      } catch (e) {
-        // UQ_ad_payments_ad_id: a concurrent writer recorded the
-        // row first — that IS the exactly-once outcome.
-        const code =
-          (e as { driverError?: { code?: string } }).driverError?.code ??
-          (e as { code?: string }).code;
-        if (!(e instanceof QueryFailedError && code === '23505')) throw e;
-      }
+      // Typed against the entity so `source` stays the
+      // 'live' | 'backfill' union on BOTH insert paths below
+      // (QueryBuilder values + save(create())); an untyped row
+      // widens it to string and breaks tsc (2026-12-22).
+      const row: Pick<
+        AdPayment,
+        'adId' | 'vendorId' | 'amount' | 'paidAt' | 'source'
+      > = {
+        adId: ad.id,
+        vendorId: ad.vendorId,
+        amount: Number(ad.paidAmount),
+        // Revenue belongs to when the money was paid, not to
+        // the healing date (adv5 P2-14).
+        paidAt: ad.paidAt ? new Date(ad.paidAt) : new Date(),
+        source: 'live',
+      };
+      if (typeof payments.createQueryBuilder === 'function') {
+        // Proof race (2026-12-21): catching the UQ violation from
+        // save() inside a Postgres transaction leaves the tx
+        // ABORTED — the next statement 500s ("current transaction
+        // is aborted") even though exactly-once held. ON CONFLICT
+        // DO NOTHING is the same exactly-once outcome with the
+        // transaction still alive.
+        const res = await payments
+          .createQueryBuilder()
+          .insert()
+          .into(AdPayment)
+          .values(row)
+          .orIgnore()
+          .execute();
+        if (res.identifiers?.length) changed = true;
+      } else
+        try {
+          await payments.save(payments.create(row));
+          changed = true;
+        } catch (e) {
+          // UQ_ad_payments_ad_id: a concurrent writer recorded the
+          // row first — that IS the exactly-once outcome.
+          const code =
+            (e as { driverError?: { code?: string } }).driverError?.code ??
+            (e as { code?: string }).code;
+          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
+        }
     }
     if (paid && ad.paymentStatus !== 'verified') {
       await ads.update({ id: ad.id, status }, { paymentStatus: 'verified' });
