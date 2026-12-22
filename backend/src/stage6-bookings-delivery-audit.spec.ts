@@ -83,7 +83,11 @@ describe('stage6 audit P2 admin delete-user is not a cancel-after-receipt door',
 
 describe('stage6 delete-races round3 courier-user delete is not a job-stranding door', () => {
   it('preview fingerprint binds courier job statuses', () => {
-    const preview = seg(admin(), 'private async deleteUserPreviewState(', 12000);
+    const preview = seg(
+      admin(),
+      'private async deleteUserPreviewState(',
+      12000,
+    );
     expect(preview).toContain('courierDeliveryStatuses');
     expect(preview).toContain('FROM couriers WHERE "userId" = $1');
   });
@@ -92,7 +96,9 @@ describe('stage6 delete-races round3 courier-user delete is not a job-stranding 
     const courierLock = s.indexOf(
       'FROM couriers WHERE "userId" = $1 ORDER BY id FOR UPDATE',
     );
-    const jobLock = s.indexOf('WHERE "courierId" = ANY($1) ORDER BY id FOR UPDATE');
+    const jobLock = s.indexOf(
+      'WHERE "courierId" = ANY($1) ORDER BY id FOR UPDATE',
+    );
     const liveGuard = s.indexOf(
       "['accepted', 'picked_up', 'on_way'].includes(j.status)",
     );
