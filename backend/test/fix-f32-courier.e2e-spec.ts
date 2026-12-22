@@ -390,6 +390,7 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
     const loc = await req('POST', '/couriers/me/location', customer.token, {
       lat: 30.75,
       lng: 31.45,
+      accuracy: 10,
     });
     expect(loc.status).toBe(403);
     // Approve -> approved; the account is now a courier (pool opens).
@@ -871,6 +872,7 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     const posted = await req('POST', '/couriers/me/location', courier.token, {
       lat: 30.7515,
       lng: 31.4574,
+      accuracy: 10,
     });
     expect([200, 201]).toContain(posted.status);
     expect(Number(posted.body.lat)).toBe(30.7515);

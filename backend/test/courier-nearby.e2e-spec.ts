@@ -248,6 +248,7 @@ async function postLocation(courierTok: string, lat: number, lng: number) {
   const r = await req('POST', '/couriers/me/location', courierTok, {
     lat,
     lng,
+    accuracy: 10,
   });
   // تحديث الموقع لا يفشل أبدًا بسبب الإشعار — حتى مع غياب إعداد VAPID.
   expect([200, 201]).toContain(r.status);

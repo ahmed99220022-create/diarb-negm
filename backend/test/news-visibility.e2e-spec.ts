@@ -208,7 +208,7 @@ describe('audit-exec GAP-1 — GET /news gated on news_visible', () => {
       title: 'خبر اختبار بوابة الأخبار',
       body: 'نص خبر الاختبار',
       source: 'إدارة المنصة',
-      cat: 'عام',
+      cat: 'أخبار المدينة',
     });
     expect([200, 201]).toContain(status);
     newsId = body.id as string;
