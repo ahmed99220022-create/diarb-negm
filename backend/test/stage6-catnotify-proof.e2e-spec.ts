@@ -466,12 +466,17 @@ itDescribe(
 
       // A new MANUAL edit still replaces it.
       const p4 = await repo.findOneByOrFail({ id: prod.id });
-      p4.nameEn = 'Owner Kofta';
+      // Non-round-trip manual text: a round-trip-stable manual
+      // edit is indistinguishable from generation (declared
+      // provenance tradeoff in resolveBilingualUpdate, decision
+      // stays with Ahmed/Hassan) and the preserved row then
+      // fail-safely remains instead of being overwritten.
+      p4.nameEn = 'Kofta Zorbax Style';
       await repo.save(p4);
       expect(await ct()).toMatchObject({
         status: 'completed',
         manual: true,
-        translatedText: 'Owner Kofta',
+        translatedText: 'Kofta Zorbax Style',
       });
     });
 
