@@ -3021,7 +3021,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
-           SELECT 1 FROM users u WHERE u.id::text = v."ownerId"::text
+           SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND (${ownerNameFold} ILIKE :like${ownerPhoneClause})))`
           : `(${nameArFold} ILIKE :like${i18nLike})`,
         { like },
@@ -6102,8 +6102,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       for (const sql of [
         'DELETE FROM bookings WHERE "resourceId"::text IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
         'DELETE FROM bookings WHERE "vendorId" = $1',
-        'DELETE FROM order_items WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
-        'DELETE FROM order_status_history WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM deliveries WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM payment_confirmations WHERE "orderId"::text IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
         'DELETE FROM orders WHERE "vendorId" = $1',

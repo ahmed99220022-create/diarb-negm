@@ -1682,7 +1682,7 @@ export class AdminService {
           .orWhere(`${norm('u.email')} ILIKE ${normLike}`, { q: like })
           .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like })
           .orWhere(
-            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId"::text = u.id::text AND ${norm('v.phone')} ILIKE ${normLike})`,
+            `EXISTS (SELECT 1 FROM vendors v WHERE v."ownerId" = u.id AND ${norm('v.phone')} ILIKE ${normLike})`,
             { q: like },
           );
       }),
@@ -5887,7 +5887,7 @@ export class AdminService {
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"::text
-         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
            AND ($7::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $7::text)
@@ -6027,7 +6027,7 @@ export class AdminService {
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"::text
-         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          ${bookingTermsJoinSql}
          ${refundJoinSql('"bookingId"::text = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
@@ -6065,7 +6065,7 @@ export class AdminService {
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"::text
-         LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
          ${refundJoinSql('"bookingId"::text = b.id::text')}
          WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
@@ -6156,7 +6156,7 @@ export class AdminService {
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
            LEFT JOIN products p ON p.id::text = b."productId"::text
-           LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
+           LEFT JOIN vendors pv ON pv.id = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
              AND ($1::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
@@ -6170,7 +6170,7 @@ export class AdminService {
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"::text
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
            LEFT JOIN products p ON p.id::text = b."productId"::text
-           LEFT JOIN vendors pv ON pv.id::text = p."vendorId"::text
+           LEFT JOIN vendors pv ON pv.id = p."vendorId"
            WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND COALESCE(b."paidOnlineAmount", 0) > 0 AND COALESCE(b."paidAmount", 0) > COALESCE(b."paidOnlineAmount", 0)
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, pv."categoryId"::text, 'unknown') = $6::text)
