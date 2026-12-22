@@ -173,8 +173,11 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   // ---------- R3-D120 + D121 ----------
   it('D120/D121: concurrent settlement create = one row; concurrent mark-paid = one winner, losers Arabic 409, zero 500', async () => {
-    // RC-F1: amounts are server-recomputed — use a fresh vendor with
-    // a real paid order (100 paid, 10 commission owed, net 90).
+    // RC-F1 + calc v2 (b1e3399f): amounts are server-recomputed and
+    // a settlement pays out ONLY platform-collected money — use a
+    // fresh vendor whose paid order is delivered with a settled
+    // card session seeded in the test db (gateway OFF; see
+    // makeCommissionVendor), so the net is that held amount.
     const vendor = await makeCommissionVendor();
     const period = `R3F1B-${Date.now()}`;
     const creates = await Promise.all(
@@ -251,6 +254,72 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
   });
 
   // ---------- R3-D122 / D205 ----------
+  // Calc v2 fixture (b1e3399f): a settlement pays out ONLY money
+  // the platform collected (settled card) on an earned (delivered)
+  // order — vendor-collected instapay alone nets 0 and create is
+  // an honest 400, which is why this suite went red. The card
+  // gateway is OFF (no real checkout/webhook), so seed the settled
+  // session + delivered status directly in the TEST db only
+  // (synthetic stand-in; gateway stays OFF, no provider/card
+  // data). Delivery/courier flow is not under test here — the
+  // concurrency of settlement create/mark-paid/delete is.
+  async function seedPlatformHeldOrder(
+    orderId: string,
+    customerId: string,
+    amountEgp: number,
+  ) {
+    const { Client } = (await import('pg')) as unknown as {
+      Client: new (config: {
+        host?: string;
+        port?: number;
+        user?: string;
+        database?: string;
+      }) => {
+        connect(): Promise<void>;
+        end(): Promise<void>;
+        query(
+          text: string,
+          params?: unknown[],
+        ): Promise<{ rowCount: number | null }>;
+      };
+    };
+    const client = new Client({
+      host: process.env.E2E_DB_HOST || '127.0.0.1',
+      port: Number(process.env.E2E_DB_PORT || '5517'),
+      user: process.env.E2E_DB_USER || 'diarbnegm',
+      database: process.env.E2E_DB_NAME || 'diarbnegm_r3f1b',
+    });
+    await client.connect();
+    try {
+      const upd = await client.query(
+        "UPDATE orders SET status = 'delivered' WHERE id = $1",
+        [orderId],
+      );
+      expect(upd.rowCount).toBe(1);
+      const stamp = `R3F1B-${Date.now()}-${String(orderId).slice(0, 8)}`;
+      const ins = await client.query(
+        `INSERT INTO card_gateway_checkout_sessions
+           ("userId", purpose, "referenceId", "amountMinor", currency,
+            status, provider, "providerSessionId", "idempotencyKey",
+            "requestHash", metadata, "paidAt", "settlementStatus",
+            "settledAt")
+         VALUES ($1, 'order', $2, $3, 'EGP', 'paid', 'synthetic-e2e',
+                 $4, $5, $6, '{}'::jsonb, NOW(), 'settled', NOW())`,
+        [
+          customerId,
+          orderId,
+          Math.round(amountEgp * 100),
+          `synthetic-session-${stamp}`,
+          `synthetic-idem-${stamp}`,
+          'a'.repeat(64),
+        ],
+      );
+      expect(ins.rowCount).toBe(1);
+    } finally {
+      await client.end();
+    }
+  }
+
   async function makeCommissionVendor() {
     const owner = await freshUser();
     const pending = await req('POST', '/vendors', owner.token, {
@@ -314,6 +383,9 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
+    const paidAmount = Number(
+      order.body.amountDueOnline ?? order.body.total,
+    );
     const rc = await req(
       'POST',
       `/orders/${order.body.id}/receipt`,
@@ -321,7 +393,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       {
         method: 'instapay',
         receiptNumber: `R3F1B-${Date.now()}-${String(order.body.id).slice(0, 8)}`,
-        amount: Number(order.body.amountDueOnline ?? order.body.total),
+        amount: paidAmount,
       },
     );
     expect([200, 201]).toContain(rc.status);
@@ -332,6 +404,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       {},
     );
     expect([200, 201]).toContain(cf.status);
+    await seedPlatformHeldOrder(order.body.id, customer.id, paidAmount);
     const view = await get(
       `/subscriptions/vendor/${vendorId}/commission`,
       admin,

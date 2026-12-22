@@ -34,7 +34,9 @@ type ApiBody = {
   kind: string;
   length: number;
   level: string;
+  message: string;
   name: string;
+  net: number;
   nameAr: string;
   onlinePayableTotal: number;
   orderId: string;
@@ -90,6 +92,17 @@ const must = <T>(value: T | undefined, label = 'expected row'): T => {
 //   for a refund — not the stranger, courier, or hall vendor).
 // - Due-soon (installment + COD + subscription + settlement + salary +
 //   commission): bell reaches the owner + the concerned party.
+// - Settlement (calc v2, b1e3399f): a settlement pays out ONLY money
+//   the platform actually collected (settled card), never the
+//   vendor-collected vodafone_cash sales — creating one before any
+//   platform-held money exists is an honest 400 (net 0), pinned
+//   below. The card gateway is OFF (no real checkout/webhook in
+//   e2e), so the settled card session that makes the delivered
+//   order's 120 platform-held is seeded directly in the TEST db
+//   (same synthetic precedent as backdateRefund); the order itself
+//   is created, paid and delivered through the real APIs, and the
+//   settlement + receivable + notification all go through real
+//   HTTP. Seeding a settled session does not enable the gateway.
 // - Each receivable is notified once per state: a second check sends
 //   nothing; a due_soon → overdue transition sends exactly one more.
 // - Manual check: owner only (vendor 403, no token 401).
@@ -277,7 +290,7 @@ type PgClientCtor = new (config: {
   database?: string;
 }) => PgClient;
 
-async function backdateRefund(refundItemId: string, days: number) {
+async function testDbClient(): Promise<PgClient> {
   const { Client } = (await import('pg')) as unknown as {
     Client: PgClientCtor;
   };
@@ -288,11 +301,59 @@ async function backdateRefund(refundItemId: string, days: number) {
     database: process.env.E2E_DB_NAME || 'diarbnegm_budgetrcn',
   });
   await client.connect();
+  return client;
+}
+
+async function backdateRefund(refundItemId: string, days: number) {
+  const client = await testDbClient();
   try {
     const id = refundItemId.replace(/^ref:/, '');
     const r = await client.query(
       'UPDATE refund_requests SET "createdAt" = NOW() - ($1 || \' days\')::interval WHERE id = $2',
       [String(days), id],
+    );
+    expect(r.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
+// Seed ONE settled card checkout session in the TEST db only,
+// simulating the gateway webhook having settled this order's money
+// to the platform merchant account (settlementStatus='settled' is
+// the ground truth computeSettlement reads for platform-held
+// money). The card gateway stays OFF: no checkout is created, no
+// provider is called, no card data exists — this row is the
+// synthetic stand-in for a collection that cannot happen while the
+// gateway is disabled, exactly like backdateRefund stands in for
+// the passage of time. Without it there is honestly nothing for a
+// settlement to pay out (vendor-collected sales are the vendor's
+// already), which the fixture pins as a 400 before seeding.
+async function seedSettledCardSession(
+  orderId: string,
+  customerId: string,
+  amountEgp: number,
+  tag: string,
+) {
+  const client = await testDbClient();
+  try {
+    const stamp = `${tag}-${Date.now()}`;
+    const r = await client.query(
+      `INSERT INTO card_gateway_checkout_sessions
+         ("userId", purpose, "referenceId", "amountMinor", currency,
+          status, provider, "providerSessionId", "idempotencyKey",
+          "requestHash", metadata, "paidAt", "settlementStatus",
+          "settledAt")
+       VALUES ($1, 'order', $2, $3, 'EGP', 'paid', 'synthetic-e2e',
+               $4, $5, $6, '{}'::jsonb, NOW(), 'settled', NOW())`,
+      [
+        customerId,
+        orderId,
+        Math.round(amountEgp * 100),
+        `synthetic-session-${stamp}`,
+        `synthetic-idem-${stamp}`,
+        'a'.repeat(64),
+      ],
     );
     expect(r.rowCount).toBe(1);
   } finally {
@@ -317,7 +378,54 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
   let refundItemId2 = '';
   let installmentItemId = '';
   let codItemId = '';
+  let settlementItemId = '';
   let today = '';
+
+  // Deliver an order whose delivery job already exists (paid online:
+  // confirm-payment created it; COD: vendor confirm created it)
+  // through the real courier stages + customer code.
+  async function deliverViaCourier(orderId: string) {
+    const pool = await get('/deliveries?status=pending', owner);
+    expect(pool.status).toBe(200);
+    const job = must(
+      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === orderId),
+      'job',
+    );
+    expect(job).toBeTruthy();
+    const acc = await req(
+      'POST',
+      `/deliveries/${job.id}/accept`,
+      courier.token,
+      {},
+    );
+    expect([200, 201]).toContain(acc.status);
+    // مراحل بطاقة المهمة (أحمد 2026-12-08): قبول ← استلام ← على
+    // الطريق ← «تم التسليم» تطلب كود العميل، والتأكيد بالكود يُتمّ
+    // التسليم (القفز المباشر لـ delivered صار 400 — توقع هارنس قديم).
+    for (const stage of ['picked_up', 'on_way', 'delivered']) {
+      const st = await req(
+        'PATCH',
+        `/deliveries/${job.id}/status`,
+        courier.token,
+        { status: stage },
+      );
+      expect([200, 201]).toContain(st.status);
+    }
+    const mine = await get('/deliveries/my-orders', customer.token);
+    const code = String(
+      must((mine.body as unknown as ApiBody[]).find((d) => d.id === job.id))
+        ?.deliveryCode,
+    );
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const del = await req(
+      'POST',
+      `/deliveries/${job.id}/confirm-code`,
+      customer.token,
+      { code },
+    );
+    expect([200, 201]).toContain(del.status);
+    expect(del.body.status).toBe('delivered');
+  }
 
   beforeAll(async () => {
     owner = await ownerToken();
@@ -405,13 +513,21 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     });
     expect([200, 201]).toContain(sal.status);
 
-    await makePaidOrder(
+    const orderA = await makePaidOrder(
       customer.token,
       vTok,
       restaurant.vendor.id,
       restaurant.product.id,
       'A',
     );
+    // الطلب (أ) يُسلَّم فعليًا بالمندوب: التسوية لا تصرف مالًا
+    // محصّلًا لدى المنصة إلا بعد الاستحقاق (delivered) — التسليم
+    // الحقيقي هنا، وجلسة البطاقة المسوّاة تُزرع لاحقًا عند (و).
+    await deliverViaCourier(orderA.id);
+    const orderAAmount = Number(
+      orderA.onlinePayableTotal ?? orderA.total,
+    );
+    expect(orderAAmount).toBe(120);
 
     // (ب) طلب COD: تأكيد التاجر → مهمة توصيل → المندوب يقبل → يسلّم.
     // النقدية (120) بحوزة شركة البراق، والاستحقاق اليوم (قادم).
@@ -428,46 +544,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     });
     expect([200, 201]).toContain(codConf.status);
     expect(codConf.body.paymentStatus).toBe('pending_cod');
-    const pool = await get('/deliveries?status=pending', owner);
-    expect(pool.status).toBe(200);
-    const job = must(
-      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === cod.id),
-      'job',
-    );
-    expect(job).toBeTruthy();
-    const acc = await req(
-      'POST',
-      `/deliveries/${job.id}/accept`,
-      courier.token,
-      {},
-    );
-    expect([200, 201]).toContain(acc.status);
-    // مراحل بطاقة المهمة (أحمد 2026-12-08): قبول ← استلام ← على
-    // الطريق ← «تم التسليم» تطلب كود العميل، والتأكيد بالكود يُتمّ
-    // التسليم (القفز المباشر لـ delivered صار 400 — توقع هارنس قديم).
-    for (const stage of ['picked_up', 'on_way', 'delivered']) {
-      const st = await req(
-        'PATCH',
-        `/deliveries/${job.id}/status`,
-        courier.token,
-        { status: stage },
-      );
-      expect([200, 201]).toContain(st.status);
-    }
-    const mine = await get('/deliveries/my-orders', customer.token);
-    const code = String(
-      must((mine.body as unknown as ApiBody[]).find((d) => d.id === job.id))
-        ?.deliveryCode,
-    );
-    expect(code).toMatch(/^[0-9]{6}$/);
-    const del = await req(
-      'POST',
-      `/deliveries/${job.id}/confirm-code`,
-      customer.token,
-      { code },
-    );
-    expect([200, 201]).toContain(del.status);
-    expect(del.body.status).toBe('delivered');
+    await deliverViaCourier(cod.id);
 
     // (ج) حجز قاعة بعد 3 أيام: العربون 3000 من الإجمالي — الباقي
     // قسط قادم خلال 7 أيام (المدين العميل، والدائن تاجر القاعة).
@@ -561,13 +638,38 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
       cancelled2.body.refund.refundRequestNumber;
     expect(refundNo2).toBeTruthy();
 
-    // (و) تسوية تاجر بانتظار الصرف (صافٍ 120) — قادمة للمالك + التاجر.
+    // (و) تسوية تاجر بانتظار الصرف — calc v2 (b1e3399f): التسوية
+    // تصرف فقط ما حصّلته المنصة فعلًا. كل مبيعات المطعم لحد هنا
+    // بحوزة التاجر (vodafone_cash + نقدية COD عند الشركة)، فإنشاء
+    // تسوية دلوقتي لازم يترفض 400 بصافي محسوب 0 — ده تثبيت اتجاه
+    // التسوية، مش عيب (كان الـfixture القديم يتوقع نجاحها بصافٍ
+    // 120 من مبيعات التاجر نفسها، فبقى 0/9).
+    const period = today.slice(0, 7);
+    const refused = await req('POST', '/settlements', owner, {
+      vendorId: restaurant.vendor.id,
+      period,
+    });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.message)).toContain('محصّل لدى المنصة');
+    expect(String(refused.body.message)).toContain('الصافي المحسوب 0');
+    // مال محصّل لدى المنصة فعلًا: جلسة بطاقة مسوّاة synthetic في
+    // DB الاختبار فقط (البوابة OFF — انظر seedSettledCardSession)
+    // على الطلب (أ) المسلَّم، بمبلغه 120. دلوقتي بس التسوية تنجح
+    // وبصافٍ 120 بالضبط — لا عمولة مخصومة هنا (العمولة دفتر
+    // مستحقات لوحده) ولا مبيعات تاجر مدفوعة تاني.
+    await seedSettledCardSession(
+      orderA.id,
+      customer.id,
+      orderAAmount,
+      'BRCN',
+    );
     const st = await req('POST', '/settlements', owner, {
       vendorId: restaurant.vendor.id,
-      period: '2026-12',
+      period,
     });
     expect([200, 201]).toContain(st.status);
     expect(st.body.status).toBe('review');
+    expect(Number(st.body.net)).toBe(120);
 
     // معرّفات بنود المستردات/القسط/COD من نقطة المستحقات نفسها
     // (المعرّف المستقر هو مفتاح الحالة المرسلة).
@@ -602,6 +704,13 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     );
     expect(codItem).toBeTruthy();
     codItemId = codItem.id;
+    const setl = must(
+      all.find((i: ApiBody) => i.kind === 'settlement'),
+      'setl',
+    );
+    expect(setl).toBeTruthy();
+    expect(Number(setl.amount)).toBe(120);
+    settlementItemId = setl.id;
 
     // إرجاع المسترد الأول 10 أيام → متأخر قبل أول فحص.
     await backdateRefund(refundItemId1, 10);
@@ -661,6 +770,15 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     const kinds = created.map((c) => c.kind);
     expect(kinds).toContain('subscription');
     expect(kinds).toContain('settlement');
+    // بند التسوية نفسه: مرة واحدة، قادم، وبمبلغ الصافي المحصّل
+    // لدى المنصة (120) لا بمبيعات التاجر.
+    const setlCreated = created.filter(
+      (c) => c.receivableId === settlementItemId,
+    );
+    expect(setlCreated).toHaveLength(1);
+    expect(setlCreated[0].kind).toBe('settlement');
+    expect(setlCreated[0].level).toBe('due_soon');
+    expect(Number(setlCreated[0].amount)).toBe(120);
     expect(kinds).toContain('salary_rent');
     expect(kinds).toContain('employee_commission');
     // محاولة push فعلية خرجت لاشتراك المالك الميت (يرفض الاتصال):
@@ -727,6 +845,37 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     expect(bellHas(await bell(stranger.token), codItemId, 'due_soon')).toBe(
       false,
     );
+  });
+
+  test('إشعار التسوية يصل للمالك والتاجر الدائن فقط', async () => {
+    // المنصة مدينة للتاجر بالتسوية: المالك + تاجر المطعم.
+    expect(bellHas(await bell(owner), settlementItemId, 'due_soon')).toBe(
+      true,
+    );
+    expect(bellHas(await bell(vTok), settlementItemId, 'due_soon')).toBe(
+      true,
+    );
+    // لا العميل ولا تاجر القاعة ولا المندوب ولا الغريب.
+    expect(
+      bellHas(await bell(customer.token), settlementItemId, 'due_soon'),
+    ).toBe(false);
+    expect(bellHas(await bell(hTok), settlementItemId, 'due_soon')).toBe(
+      false,
+    );
+    expect(
+      bellHas(await bell(courier.token), settlementItemId, 'due_soon'),
+    ).toBe(false);
+    expect(
+      bellHas(await bell(stranger.token), settlementItemId, 'due_soon'),
+    ).toBe(false);
+    // نص الإشعار عربي ويذكر مبلغ التسوية.
+    const row = must(
+      (await bell(vTok)).find(
+        (n) => n.data?.receivableId === settlementItemId,
+      ),
+      'settlement bell row',
+    );
+    expect(row.bodyAr).toContain('120');
   });
 
   test('فحص ثانٍ فورًا لا يرسل شيئًا — لا تكرار، والجرس ثابت', async () => {

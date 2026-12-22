@@ -32,6 +32,7 @@ type ApiBody = {
   items: ApiBody[];
   kind: string;
   length: number;
+  message: string;
   name: string;
   nameAr: string;
   net: number;
@@ -81,6 +82,14 @@ const must = <T>(value: T | undefined, label = 'expected row'): T => {
 //   only his installment; customer sees only her own refunds; courier
 //   sees only his own held COD cash; a stranger sees nothing.
 // - Profit formula untouched (report still satisfies it).
+// - Settlement (calc v2, b1e3399f): pays out ONLY platform-collected
+//   money (settled card), never vendor-collected vodafone_cash —
+//   creating one with no platform-held money is an honest 400
+//   (net 0), pinned in beforeAll. The card gateway is OFF, so the
+//   settled card session for the delivered order (أ) is seeded
+//   directly in the TEST db (synthetic stand-in for the gateway
+//   webhook; gateway stays OFF, no provider/card data). The order
+//   itself is created/paid/delivered via real APIs.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -226,6 +235,71 @@ async function makePaidOrder(
   return order;
 }
 
+// pg ships no types in this repo; this is the slice of its client
+// API the spec actually uses (same shape as the notifications
+// sibling spec).
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+
+// Seed ONE settled card checkout session in the TEST db only,
+// simulating the gateway webhook having settled this order's money
+// to the platform (settlementStatus='settled' is the ground truth
+// computeSettlement reads for platform-held money). Gateway stays
+// OFF: no checkout, no provider call, no card data.
+async function seedSettledCardSession(
+  orderId: string,
+  customerId: string,
+  amountEgp: number,
+  tag: string,
+) {
+  const { Client } = (await import('pg')) as unknown as {
+    Client: PgClientCtor;
+  };
+  const client = new Client({
+    host: process.env.E2E_DB_HOST || '127.0.0.1',
+    port: Number(process.env.E2E_DB_PORT || '5517'),
+    user: process.env.E2E_DB_USER || 'diarbnegm',
+    database: process.env.E2E_DB_NAME || 'diarbnegm_budgetrc',
+  });
+  await client.connect();
+  try {
+    const stamp = `${tag}-${Date.now()}`;
+    const r = await client.query(
+      `INSERT INTO card_gateway_checkout_sessions
+         ("userId", purpose, "referenceId", "amountMinor", currency,
+          status, provider, "providerSessionId", "idempotencyKey",
+          "requestHash", metadata, "paidAt", "settlementStatus",
+          "settledAt")
+       VALUES ($1, 'order', $2, $3, 'EGP', 'paid', 'synthetic-e2e',
+               $4, $5, $6, '{}'::jsonb, NOW(), 'settled', NOW())`,
+      [
+        customerId,
+        orderId,
+        Math.round(amountEgp * 100),
+        `synthetic-session-${stamp}`,
+        `synthetic-idem-${stamp}`,
+        'a'.repeat(64),
+      ],
+    );
+    expect(r.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
 describe('budget-receivables (ليه وعليه)', () => {
   let owner = '';
   let vTok = '';
@@ -240,6 +314,49 @@ describe('budget-receivables (ليه وعليه)', () => {
   let codOrderNo = '';
   let settlementNet = 0;
   let today = '';
+
+  // Deliver an order whose delivery job already exists (paid
+  // online: confirm-payment created it; COD: vendor confirm
+  // created it) through the real courier stages + customer code.
+  async function deliverViaCourier(orderId: string) {
+    const pool = await get('/deliveries?status=pending', owner);
+    expect(pool.status).toBe(200);
+    const job = must(
+      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === orderId),
+      'job',
+    );
+    expect(job).toBeTruthy();
+    const acc = await req(
+      'POST',
+      `/deliveries/${job.id}/accept`,
+      courier.token,
+      {},
+    );
+    expect([200, 201]).toContain(acc.status);
+    for (const stage of ['picked_up', 'on_way', 'delivered']) {
+      const st = await req(
+        'PATCH',
+        `/deliveries/${job.id}/status`,
+        courier.token,
+        { status: stage },
+      );
+      expect([200, 201]).toContain(st.status);
+    }
+    const mine = await get('/deliveries/my-orders', customer.token);
+    const code = String(
+      must((mine.body as unknown as ApiBody[]).find((d) => d.id === job.id))
+        ?.deliveryCode,
+    );
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const del = await req(
+      'POST',
+      `/deliveries/${job.id}/confirm-code`,
+      customer.token,
+      { code },
+    );
+    expect([200, 201]).toContain(del.status);
+    expect(del.body.status).toBe('delivered');
+  }
 
   beforeAll(async () => {
     owner = await ownerToken();
@@ -317,13 +434,18 @@ describe('budget-receivables (ليه وعليه)', () => {
     });
     expect([200, 201]).toContain(sal.status);
 
-    await makePaidOrder(
+    const orderA = await makePaidOrder(
       customer.token,
       vTok,
       restaurant.vendor.id,
       restaurant.product.id,
       'A',
     );
+    // يُسلَّم فعليًا بالمندوب: التسوية لا تصرف مالًا محصّلًا لدى
+    // المنصة إلا بعد الاستحقاق (delivered) — انظر (هـ).
+    await deliverViaCourier(orderA.id);
+    const orderAAmount = Number(orderA.onlinePayableTotal ?? orderA.total);
+    expect(orderAAmount).toBe(120);
 
     // (ب) طلب COD: تأكيد التاجر → مهمة توصيل → المندوب يقبل → يسلّم.
     // النقدية (120) بحوزة شركة البراق حتى تُسلَّم، والطلب مباع (120 × 2% عمولة).
@@ -344,46 +466,7 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect([200, 201]).toContain(codConf.status);
     expect(codConf.body.paymentStatus).toBe('pending_cod');
     expect(codConf.body.status).toBe('confirmed');
-    const pool = await get('/deliveries?status=pending', owner);
-    expect(pool.status).toBe(200);
-    const job = must(
-      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === cod.id),
-      'job',
-    );
-    expect(job).toBeTruthy();
-    const acc = await req(
-      'POST',
-      `/deliveries/${job.id}/accept`,
-      courier.token,
-      {},
-    );
-    expect([200, 201]).toContain(acc.status);
-    // مراحل بطاقة المهمة (أحمد 2026-12-08): قبول ← استلام ← على
-    // الطريق ← «تم التسليم» تطلب كود العميل، والتأكيد بالكود يُتمّ
-    // التسليم (القفز المباشر لـ delivered صار 400 — توقع هارنس قديم).
-    for (const stage of ['picked_up', 'on_way', 'delivered']) {
-      const st = await req(
-        'PATCH',
-        `/deliveries/${job.id}/status`,
-        courier.token,
-        { status: stage },
-      );
-      expect([200, 201]).toContain(st.status);
-    }
-    const mine = await get('/deliveries/my-orders', customer.token);
-    const code = String(
-      must((mine.body as unknown as ApiBody[]).find((d) => d.id === job.id))
-        ?.deliveryCode,
-    );
-    expect(code).toMatch(/^[0-9]{6}$/);
-    const del = await req(
-      'POST',
-      `/deliveries/${job.id}/confirm-code`,
-      customer.token,
-      { code },
-    );
-    expect([200, 201]).toContain(del.status);
-    expect(del.body.status).toBe('delivered');
+    await deliverViaCourier(cod.id);
 
     // (ج) حجز قاعة: العربون 3000 من الإجمالي (10000 أساسي + علاوة
     // الخميس 20% حسب اليوم — يُقرأ الإجمالي الفعلي لا يُفترض).
@@ -455,16 +538,30 @@ describe('budget-receivables (ليه وعليه)', () => {
       cancelled.body.refund.refundRequestNumber;
     expect(refundNo).toBeTruthy();
 
-    // (هـ) تسوية تاجر بانتظار الصرف — RC-F1: الصافي بيحسبه الخادم
-    // من المصدر، فبنلتقطه من الرد بدل افتراض رقم.
+    // (هـ) تسوية تاجر بانتظار الصرف — calc v2 (b1e3399f): تصرف
+    // فقط ما حصّلته المنصة فعلًا. مبيعات المطعم لحد هنا بحوزة
+    // التاجر (vodafone_cash + نقدية COD)، فالإنشاء دلوقتي يترفض
+    // 400 بصافي 0 (تثبيت اتجاه، كان الـfixture القديم يفترض
+    // نجاحها من مبيعات التاجر). بعد زرع جلسة بطاقة مسوّاة
+    // synthetic على الطلب (أ) المسلَّم (البوابة OFF — انظر
+    // seedSettledCardSession) تنجح بصافٍ 120 بالضبط.
+    const period = today.slice(0, 7);
+    const refused = await req('POST', '/settlements', owner, {
+      vendorId: restaurant.vendor.id,
+      period,
+    });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.message)).toContain('محصّل لدى المنصة');
+    expect(String(refused.body.message)).toContain('الصافي المحسوب 0');
+    await seedSettledCardSession(orderA.id, customer.id, orderAAmount, 'BRC');
     const st = await req('POST', '/settlements', owner, {
       vendorId: restaurant.vendor.id,
-      period: '2026-12',
+      period,
     });
     expect([200, 201]).toContain(st.status);
     expect(st.body.status).toBe('review');
     settlementNet = Number(st.body.net);
-    expect(settlementNet).toBeGreaterThan(0);
+    expect(settlementNet).toBe(120);
   }, 180000);
 
   async function receivables(token?: string) {
@@ -535,13 +632,13 @@ describe('budget-receivables (ليه وعليه)', () => {
     // تسوية بانتظار الصرف: بنفس صافي الخادم الملتقط عند الإنشاء.
     const stl = must(
       d.dueFromUs.items.find(
-        (i: ApiBody) => i.kind === 'settlement' && i.ref === '2026-12',
+        (i: ApiBody) => i.kind === 'settlement' && i.ref === today.slice(0, 7),
       ),
       'stl',
     );
     expect(stl).toBeTruthy();
     expect(Number(stl.amount)).toBe(settlementNet);
-    expect(stl.ref).toBe('2026-12');
+    expect(stl.ref).toBe(today.slice(0, 7));
     // الإجماليات = مجموع البنود، والصافي = ليه − عليه.
     const sum = (items: ApiBody[]) =>
       items.reduce((a, i) => a + Number(i.amount), 0);
