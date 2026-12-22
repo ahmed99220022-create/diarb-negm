@@ -146,8 +146,12 @@ describe('stage6-frontend-audit — DICT gaps closed, stale keys aligned', () =>
   it('DICT keys match the exact strings the code emits', () => {
     expect(html).toContain('عملية قديمة بنفسك، اتأكد الأول');
     expect(html).not.toContain('عملية قديمة يدويًا، اتأكد الأول');
-    expect(html).toContain('هيتنقل بعد 7 أيام لو ما اعترضش.":"The number is registered');
-    expect(html).not.toContain('هيتنقل بعد ٧ أيام لو ما اعترضش.":"The number is registered');
+    expect(html).toContain(
+      'هيتنقل بعد 7 أيام لو ما اعترضش.":"The number is registered',
+    );
+    expect(html).not.toContain(
+      'هيتنقل بعد ٧ أيام لو ما اعترضش.":"The number is registered',
+    );
   });
 });
 
