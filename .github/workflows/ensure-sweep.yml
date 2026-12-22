@@ -1,0 +1,55 @@
+name: ensure-concurrency-sweep disposable
+on:
+  push:
+    branches: ['fix/ensure-concurrency-sweep-20261222']
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sweep
+          POSTGRES_PASSWORD: sweep-fake-ci-only
+          POSTGRES_DB: sweep
+        ports: ['55499:5432']
+        options: >-
+          --health-cmd "pg_isready -U sweep"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+      - name: ESLint first (changed files, JSON count)
+        run: |
+          git -C .. diff --name-only 7b7c5218...HEAD -- 'backend/src/*.ts' > /tmp/changed.txt || true
+          cat /tmp/changed.txt
+          FILES=$(sed 's#^backend/##' /tmp/changed.txt | tr '\n' ' ')
+          echo "files: $FILES"
+          ./node_modules/.bin/eslint $FILES -f json > /tmp/eslint.json || true
+          node -e "const r=require('/tmp/eslint.json');let e=0,w=0;for(const f of r){e+=f.errorCount;w+=f.warningCount;if(f.errorCount||f.warningCount)console.log(f.filePath,f.errorCount,f.warningCount)}console.log('ESLINT errors='+e+' warnings='+w)"
+      - name: Typecheck count (compare by name in report)
+        run: |
+          ./node_modules/.bin/tsc --noEmit -p tsconfig.json > /tmp/tsc.txt 2>&1 || true
+          echo "TSC errors=$(grep -c 'error TS' /tmp/tsc.txt || true)"
+          grep 'error TS' /tmp/tsc.txt | sed 's/(.*//' | sort | uniq -c | sort -rn | head -n 30 || true
+      - name: Live ensure sweep jest (synthetic PG)
+        env:
+          ENSURE_SWEEP_LIVE_PG_URL: postgres://sweep:sweep-fake-ci-only@127.0.0.1:55499/sweep
+        run: >-
+          NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
+          ./node_modules/.bin/jest src/ensure-concurrency-sweep-20261222.spec.ts
+          --runInBand --testTimeout=180000 2>&1 | tee /tmp/sweep.log;
+          test ${PIPESTATUS[0]} -eq 0
