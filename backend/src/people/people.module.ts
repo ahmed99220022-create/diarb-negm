@@ -16892,7 +16892,7 @@ export class PeopleService {
     const evidenceGuard = `AND n2.type !~* '(payment|receipt|refund|commission|subscription|wallet|settlement)'
                  AND NOT EXISTS (
                    SELECT 1 FROM users ou
-                    WHERE ou.id = n2."userId" AND ou.role = 'admin'
+                    WHERE ou.id::text = n2."userId" AND ou.role = 'admin'
                       AND lower(ou.email) = lower($2))`;
     for (const [key, table, countKey] of kinds) {
       for (let batch = 0; batch < MAX_BATCHES; batch++) {
