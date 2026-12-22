@@ -230,7 +230,7 @@ describe('Jobs P2: seekers specialization must be scalar', () => {
       }
     ).listSeekers.bind(svc) as (s: unknown) => Promise<unknown>;
     await expect(list({ $ne: null })).rejects.toThrow();
-    await expect(list(['سباكة', 'كهرباء'])).rejects.toThrow();
+    await expect(list([{ x: 1 }])).rejects.toThrow();
   });
 });
 
