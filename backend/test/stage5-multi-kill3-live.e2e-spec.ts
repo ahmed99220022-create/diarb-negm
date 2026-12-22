@@ -2,7 +2,7 @@
 // processes (API_BASE + API_BASE_B + API_BASE_C, distinct ports)
 // sharing ONE isolated synthetic Postgres (DATABASE_URL must name
 // a diarbnegm_ci* throwaway DB — asserted below, never production),
-// each with a LIMITED pool (DB_POOL_MAX=3 set by the proof
+// each with a LIMITED pool (DB_POOL_MAX=4 set by the proof
 // workflow, verified live via pg_stat_activity in T0), plus
 // kill-mid-race: instance B is SIGKILLed while its transaction is
 // provably in flight (blocked on a row lock the test holds, seen
@@ -256,30 +256,41 @@ async function seedLogin(base: string, phone: string): Promise<string> {
 }
 let phoneSeq = 0;
 async function freshUser(base: string) {
-  const phone =
-    `011${String(Date.now()).slice(-6)}${String(phoneSeq++).padStart(2, '0')}`.slice(
-      0,
-      11,
+  // Limited pool (4/instance) + A's scheduler can shed load with
+  // 503 at boot; a real client retries. Fresh phone per attempt
+  // (a shed register may or may not have committed).
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const phone =
+      `011${String(Date.now()).slice(-6)}${String(phoneSeq++).padStart(2, '0')}`.slice(
+        0,
+        11,
+      );
+    const { status, body } = await req(
+      base,
+      'POST',
+      '/auth/register',
+      undefined,
+      {
+        phone,
+        password: seedPassword(),
+        fullName: 'اختبار سباق النسخ المتزامنة',
+      },
     );
-  const { status, body } = await req(
-    base,
-    'POST',
-    '/auth/register',
-    undefined,
-    {
+    if (status === 503) {
+      console.log(`freshUser 503 shed, retry ${attempt + 1}`);
+      await sleep(3000);
+      continue;
+    }
+    if (status !== 201)
+      throw new Error(`register ${status}: ${String(body.message ?? '')}`);
+    const v = await req(base, 'POST', '/auth/verify-phone', undefined, {
       phone,
-      password: seedPassword(),
-      fullName: 'اختبار سباق النسخ المتزامنة',
-    },
-  );
-  if (status !== 201)
-    throw new Error(`register ${status}: ${String(body.message ?? '')}`);
-  const v = await req(base, 'POST', '/auth/verify-phone', undefined, {
-    phone,
-    code: body.code,
-  });
-  expect([200, 201]).toContain(v.status);
-  return { id: body.id, token: v.body.token, phone };
+      code: body.code,
+    });
+    expect([200, 201]).toContain(v.status);
+    return { id: body.id, token: v.body.token, phone };
+  }
+  throw new Error('register kept shedding 503 after 8 attempts');
 }
 async function freshCourier(base: string) {
   const user = await freshUser(base);
@@ -469,7 +480,7 @@ async function bookingStatus(base: string, id: string, admin: string) {
 }
 
 describe('stage5 kill3 — three instances, shared DB, limited pool', () => {
-  it('T0: A/B/C healthy, distinct, one DB, pool <=3 each', async () => {
+  it('T0: A/B/C healthy, distinct, one DB, pool <=4 each', async () => {
     const chefIds: string[] = [];
     for (const base of [A, B, C]) {
       const h = await req(base, 'GET', '/health');
@@ -500,7 +511,7 @@ describe('stage5 kill3 — three instances, shared DB, limited pool', () => {
     console.log('T0 pool counts:', JSON.stringify(counts));
     for (const app of ['diarb-negm-a', 'diarb-negm-b', 'diarb-negm-c']) {
       expect(counts[app]).toBeGreaterThanOrEqual(1);
-      expect(counts[app]).toBeLessThanOrEqual(3);
+      expect(counts[app]).toBeLessThanOrEqual(4);
     }
   });
 });
