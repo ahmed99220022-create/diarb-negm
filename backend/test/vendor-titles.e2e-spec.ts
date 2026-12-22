@@ -120,19 +120,32 @@ async function freshCustomer(gender?: string) {
   return { phone, id: body.id, token: v.body.token };
 }
 
-async function seedVendorsBySlug() {
+async function seedVendorsBySlug(owner: string) {
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
   const slugById = new Map(
     (cats.body as unknown as ApiRow[]).map((c) => [c.id, c.slug]),
   );
-  const vendors = await get('/vendors');
+  // Depths P1-3 presenter allowlist: the PUBLIC vendor shape no longer
+  // carries ownerId (privacy — the server-computed ownerTitle is the
+  // public title, the owner's account id is not storefront data).
+  // This suite needs ownerId only to set recorded genders as the
+  // platform owner, so it reads the list with the owner token (the
+  // private shape) — and pins the public shape stays ownerId-free.
+  const pub = await get('/vendors');
+  expect(pub.status).toBe(200);
+  for (const v of pub.body as unknown as ApiRow[]) {
+    expect('ownerId' in v).toBe(false);
+    expect('ownerTitle' in v).toBe(true);
+  }
+  const vendors = await get('/vendors', owner);
   expect(vendors.status).toBe(200);
   const bySlug = new Map<string, ApiRow>();
   for (const v of vendors.body as unknown as ApiRow[]) {
     const slug = slugById.get(v.categoryId);
     if (slug && !bySlug.has(slug)) bySlug.set(slug, v);
   }
+  for (const v of bySlug.values()) expect(v.ownerId).toBeTruthy();
   return bySlug;
 }
 
@@ -204,7 +217,7 @@ describe('vendor titles: gender field', () => {
 describe('vendor titles: server-computed ownerTitle', () => {
   it('per-category titles follow the owner gender; unknown gender -> null (neutral fallback)', async () => {
     const owner = await ownerToken();
-    const bySlug = await seedVendorsBySlug();
+    const bySlug = await seedVendorsBySlug(owner);
     const restaurant = bySlug.get('restaurants') as ApiRow;
     const doctors = bySlug.get('doctors') as ApiRow;
     const education = bySlug.get('education') as ApiRow;
@@ -281,13 +294,13 @@ describe('vendor titles: server-computed ownerTitle', () => {
 describe('vendor titles: notify-time titles in live bell bodies', () => {
   it('new order bell names the customer «السيدة»; receipt confirm names the vendor «التاجر»', async () => {
     const owner = await ownerToken();
-    const bySlug = await seedVendorsBySlug();
+    const bySlug = await seedVendorsBySlug(owner);
     // W6: pick the SEEDED fixture by name, not the first restaurants
     // row: listVendors is createdAt-DESC, so after another spec runs,
     // the first row can be a spec-created vendor with no payment
     // methods (or no products) and the vodafone_cash order below 400s.
     // The fixture always carries products + a Vodafone wallet.
-    const allVendors = await get('/vendors');
+    const allVendors = await get('/vendors', owner);
     const restaurant = ((allVendors.body as unknown as ApiRow[]).find(
       (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
     ) ?? bySlug.get('restaurants')) as ApiRow;
