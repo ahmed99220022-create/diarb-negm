@@ -549,7 +549,10 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       timeSlot,
       paymentMethod: 'instapay',
     });
-    expect([200, 201]).toContain(bk.status);
+    if (![200, 201].includes(bk.status))
+      throw new Error(
+        `service booking ${bk.status}: ${JSON.stringify(bk.body).slice(0, 500)}`,
+      );
     expect(Number(bk.body.totalPrice)).toBe(100);
     const rc = await req(
       'POST',

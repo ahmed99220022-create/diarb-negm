@@ -445,7 +445,10 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       owner,
       { input: {}, idempotencyKey: `adv2-owner-${Date.now()}` },
     );
-    expect(ex.status).toBe(200);
+    if (ex.status !== 200)
+      throw new Error(
+        `provider.status execute ${ex.status}: ${JSON.stringify(ex.body).slice(0, 500)}`,
+      );
     // Activity owner (not platform owner) gets the import template.
     const tpl = await req(
       'GET',

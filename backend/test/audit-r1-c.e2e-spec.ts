@@ -760,7 +760,10 @@ describe('Audit R1 team C — sections 11-15', () => {
         notes: 'تدقيق جولة1',
       },
     );
-    expect([200, 201]).toContain(status);
+    if (![200, 201].includes(status))
+      throw new Error(
+        `service booking ${status}: ${JSON.stringify(body).slice(0, 500)}`,
+      );
     expect(body.id).toBeTruthy();
     createdBookingIds.push(body.id);
     return body;
@@ -1102,7 +1105,10 @@ describe('Audit R1 team C — sections 11-15', () => {
       hoursCount: 1,
       paymentMethod: 'instapay',
     });
-    expect([200, 201]).toContain(status);
+    if (![200, 201].includes(status))
+      throw new Error(
+        `lesson booking ${status}: ${JSON.stringify(body).slice(0, 500)}`,
+      );
     createdBookingIds.push(body.id);
     expect(body.id).toBeTruthy();
   });
