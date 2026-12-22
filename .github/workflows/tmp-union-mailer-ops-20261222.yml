@@ -1,0 +1,172 @@
+name: tmp union mailer ops stage7
+
+on:
+  push:
+    branches: [tmp-union-mailer-ops-20261222-disposable]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tmp-union-mailer-ops-20261222
+  cancel-in-progress: false
+
+env:
+  BASE_SHA: a35370eec691e61cac7e48d88ae7a4e45f991d3f
+  MAILER_SHA: 10c23b829110ccc54dcea2fccbe30251bfe00465
+  OPS_SHA: 770072830759ffd69b07bd1b003f2d33c28e88bd
+  OPS_PICK_1: aaefa686
+  OPS_PICK_2: 2cb7839b
+  OPS_PICK_3: 77007283
+  UNION_BRANCH: fix/stage7-mailer-ops-union-20261222
+
+jobs:
+  union:
+    name: Union mailer + ops over stage7 (external only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Secret scan FIRST (base + disposable workflow, before merge)
+        run: bash .github/ci/supplychain-check.sh
+
+      - name: Build union (merge mailer, cherry-pick ops content commits only)
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for sha in "$BASE_SHA" "$MAILER_SHA" "$OPS_SHA"; do
+            git cat-file -e "$sha^{commit}"
+          done
+          git merge-base --is-ancestor "$BASE_SHA" "$MAILER_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$OPS_SHA"
+          git checkout -B union-work "$BASE_SHA"
+          git merge --no-ff "$MAILER_SHA" -m "merge(stage7 union): mailer 10c23b82 over stage7 a35370ee"
+          git cherry-pick "$OPS_PICK_1" "$OPS_PICK_2" "$OPS_PICK_3"
+          echo "union HEAD: $(git rev-parse HEAD)"
+          git log --oneline "$BASE_SHA"..HEAD
+          echo "--- changed files vs base:"
+          git diff --name-only "$BASE_SHA"..HEAD
+          echo "--- workflow files in union tree:"
+          git ls-files .github/workflows
+          if git ls-files .github/workflows | grep -q 'tmp-'; then
+            echo "FAIL: disposable tmp workflow present in union tree"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$MAILER_SHA" HEAD
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          echo "--- ops content equivalence vs ops tip (must be empty):"
+          git diff "$OPS_SHA" HEAD -- backend/src/ops/ops.module.ts backend/src/ad-review-tx.ts backend/src/classifieds7-fix-20261221.spec.ts backend/src/stage5-catalog-classifieds-audit.spec.ts > /tmp/ops-equiv.diff
+          wc -c /tmp/ops-equiv.diff
+          test ! -s /tmp/ops-equiv.diff
+          echo "--- mailer chain content equivalence vs mailer tip (must be empty):"
+          git diff "$MAILER_SHA" HEAD -- backend/src/accessibility2-frontend.spec.ts backend/src/fix-r2-courier-frontend.spec.ts backend/src/floating-overlap-frontend.spec.ts backend/src/mail/mailer.service.ts backend/src/open16-a11y-live-frontend.spec.ts backend/src/open16-team-perms.spec.ts backend/src/stage5-bookings-delivery-audit.spec.ts backend/src/stage5-money-audit-20261222.spec.ts backend/src/stage5-reliability-audit.spec.ts backend/src/stage7-frontend-size.spec.ts backend/src/team-e-ease-frontend.spec.ts frontend/index.html > /tmp/mailer-equiv.diff
+          wc -c /tmp/mailer-equiv.diff
+          test ! -s /tmp/mailer-equiv.diff
+          git rev-parse HEAD > /tmp/union-head.txt
+
+      - name: sendSeq exactly once (no duplication, no loss)
+        run: |
+          set -euo pipefail
+          count_total() { git grep -h -o -e sendSeq "$1" -- backend/src 2>/dev/null | wc -l; }
+          count_decl() { git grep -h -E -e '(private|public|protected|readonly|static|declare)[[:space:]]+[^=;]*sendSeq[[:space:]]*[:=]' -e '(const|let|var)[[:space:]]+sendSeq[[:space:]]*[:=]' "$1" -- backend/src 2>/dev/null | wc -l; }
+          base_total=$(count_total "$BASE_SHA"); mailer_total=$(count_total "$MAILER_SHA"); ops_total=$(count_total "$OPS_SHA"); union_total=$(count_total HEAD)
+          base_decl=$(count_decl "$BASE_SHA"); mailer_decl=$(count_decl "$MAILER_SHA"); ops_decl=$(count_decl "$OPS_SHA"); union_decl=$(count_decl HEAD)
+          expected_total=$(( base_total + (mailer_total - base_total) + (ops_total - base_total) ))
+          expected_decl=$(( base_decl + (mailer_decl - base_decl) + (ops_decl - base_decl) ))
+          echo "sendSeq total: base=$base_total mailer=$mailer_total ops=$ops_total union=$union_total expected=$expected_total" | tee /tmp/sendseq.txt
+          echo "sendSeq decl: base=$base_decl mailer=$mailer_decl ops=$ops_decl union=$union_decl expected=$expected_decl" | tee -a /tmp/sendseq.txt
+          echo "sendSeq files in union (name:count):"
+          grep -Rl --include='*.ts' -e sendSeq backend/src | sort | while read -r f; do echo "$f:$(grep -o -e sendSeq "$f" | wc -l)"; done
+          test "$union_total" -eq "$expected_total"
+          test "$union_decl" -eq "$expected_decl"
+          test "$union_decl" -ge 1
+
+      - name: Secret scan union tree (before install/push)
+        run: bash .github/ci/supplychain-check.sh
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install (synthetic, no scripts)
+        working-directory: backend
+        run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+
+      - name: Eslint FIRST (full lint)
+        working-directory: backend
+        run: |
+          set -o pipefail
+          npm run lint 2>&1 | tee /tmp/eslint.log
+          echo "eslint exit: OK" | tee /tmp/eslint.txt
+          tail -n 5 /tmp/eslint.log
+
+      - name: tsc mailer/ops errors = 0
+        working-directory: backend
+        run: |
+          set -uo pipefail
+          ./node_modules/.bin/tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1; code=$?
+          total=$(grep -c 'error TS' /tmp/tsc.log || true)
+          filtered=$(grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc.log | grep -c 'error TS' || true)
+          echo "tsc exit=$code total_errors=$total mailer_ops_errors=$filtered" | tee /tmp/tsc.txt
+          grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc.log || true
+          ./node_modules/.bin/tsc --noEmit -p tsconfig.build.json > /tmp/tsc-build.log 2>&1; bcode=$?
+          btotal=$(grep -c 'error TS' /tmp/tsc-build.log || true)
+          bfiltered=$(grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc-build.log | grep -c 'error TS' || true)
+          echo "tsc-build exit=$bcode total_errors=$btotal mailer_ops_errors=$bfiltered" | tee -a /tmp/tsc.txt
+          grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc-build.log || true
+          test "$filtered" -eq 0
+          test "$bfiltered" -eq 0
+
+      - name: Jest full unit (synthetic env, no new failures)
+        working-directory: backend
+        run: |
+          set -uo pipefail
+          export TZ=Africa/Cairo
+          export CI=true
+          export NODE_OPTIONS='--max-old-space-size=4096'
+          export JWT_SECRET="$(openssl rand -hex 32)"
+          export OWNER_PASSWORD="$(openssl rand -hex 16)"
+          export SEED_DEFAULT_PASSWORD="$(openssl rand -hex 16)"
+          export DB_PASSWORD="$(openssl rand -hex 16)"
+          ./node_modules/.bin/jest --maxWorkers=2 > /tmp/jest.log 2>&1; code=$?
+          echo "jest exit=$code" | tee /tmp/jest.txt
+          grep -E '^(Test Suites|Tests|Snapshots):' /tmp/jest.log | tee -a /tmp/jest.txt || true
+          grep -E '^FAIL ' /tmp/jest.log | tee -a /tmp/jest.txt || true
+          tail -n 20 /tmp/jest.log
+          test "$code" -eq 0
+
+      - name: Push union branch (never main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$UNION_BRANCH" != "main"
+          if git ls-remote --exit-code "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "refs/heads/${UNION_BRANCH}" > /tmp/lsremote.txt 2>&1; then
+            echo "FAIL: union branch already exists, refusing to overwrite"
+            cat /tmp/lsremote.txt
+            exit 1
+          fi
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:refs/heads/${UNION_BRANCH}"
+          echo "pushed ${UNION_BRANCH} at $(git rev-parse HEAD)"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Union mailer + ops over stage7"
+            echo '```'
+            echo "base=$BASE_SHA mailer=$MAILER_SHA ops=$OPS_SHA"
+            cat /tmp/union-head.txt 2>/dev/null || echo "union-head: none"
+            cat /tmp/sendseq.txt 2>/dev/null || echo "sendseq: not run"
+            cat /tmp/eslint.txt 2>/dev/null || echo "eslint: not passed/not run"
+            cat /tmp/tsc.txt 2>/dev/null || echo "tsc: not run"
+            cat /tmp/jest.txt 2>/dev/null || echo "jest: not run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
