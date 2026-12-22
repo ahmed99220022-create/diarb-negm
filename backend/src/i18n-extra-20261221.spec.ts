@@ -80,13 +80,23 @@ describe('P1-1 safety/negation translation + quality gate', () => {
 });
 
 describe('P1-2/P1-3 stale + wrong-language fields', () => {
-  it('تعديل الأصل وحده يحفظ اليدوية stale؛ تعديل الجهتين يفضل', () => {
+  it('تعديل الأصل وحده يجدّد التوأم (Notify7)؛ تعديل الجهتين يفضل', () => {
+    // Notify7 P1-2 supersedes keep-manual-stale: a kept manual twin
+    // was shown to the public as current with no stale banner, so an
+    // Arabic-only edit regenerates the twin from the new original —
+    // the old manual text never survives as a stale display.
     expect(
       resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ مشوية', 'My Kofta'),
-    ).toEqual({ ar: 'فراخ مشوية', en: 'My Kofta' });
+    ).toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
+    // Editing both sides in one save keeps both literals.
     expect(
       resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Chicken'),
     ).toEqual({ ar: 'فراخ', en: 'My Chicken' });
+    // Mirror: English-only edit over a generated Arabic twin
+    // regenerates the Arabic side from the new English original.
+    expect(
+      resolveBilingualUpdate('كفتة', 'Kofta', 'كفتة', 'Grilled Chicken'),
+    ).toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
   });
   it('حقلان مبدلان أو عربي في حقل الإنجليزي يُصلحان', () => {
     expect(bilingualPair('Grilled Chicken', 'دجاج مشوي')).toEqual({

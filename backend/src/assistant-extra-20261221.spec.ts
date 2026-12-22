@@ -118,7 +118,8 @@ describe('assistant extra 2026-12-21', () => {
     expect(html).toContain('asstSlotParse');
     expect(html).toContain('حسب آخر بيانات وصلت للتطبيق');
     expect(html).toContain('التخصص اللي طلبته مش ظاهر');
-    expect(html).toContain('أقل سعر ظاهر حاليًا');
+    expect(html).toContain('أقل سعر ظاهر دلوقتي');
+    expect(html).not.toContain('أقل سعر ظاهر حاليًا');
     expect(html).toContain('24\\s*ساعة');
     expect(html).toContain('esc(egp(d.fee))');
     expect(html).toContain('__asstJobsRetryAt');

@@ -114,9 +114,17 @@ describe('EN residue help slice', () => {
 
   it('composable phrases translate inside composite toasts', () => {
     const t = loadT();
+    // Chrome phrase + quoted proper name: chrome translates, the
+    // quoted name is preserved verbatim (never dictionary-mangled).
     expect(t('اتضاف القسم «مطاعم»')).toContain('Section added');
+    expect(t('اتضاف القسم «مطاعم»')).toContain('«مطاعم»');
     expect(t('تم تعطيل حساب «فلان»')).toContain('Account suspended');
+    expect(t('تم تعطيل حساب «فلان»')).toContain('«فلان»');
     expect(t('ماقدرناش نلاقي هذا العنوان.')).not.toMatch(AR);
+    // The no-partial-translation guard still holds for unquoted
+    // user prose containing a UI phrase: original verbatim.
+    const prose = 'اتضاف القسم في حينا الجديد امبارح وكان زحمة';
+    expect(t(prose)).toBe(prose);
   });
 
   it('user names/content are not rewritten by single-word keys', () => {

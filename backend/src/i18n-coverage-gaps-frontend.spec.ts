@@ -15,6 +15,15 @@
 // The extraction + translation below replicate tools/i18n-coverage.mjs
 // exactly (same regexes, same phrase-boundary rules), so this spec and
 // the tool can never silently disagree about the metric.
+//
+// 2026-12-22 (i18n49 x size union + i18n neighbours): the neighbours
+// branch documented 13 extra exclusions on its non-dedented base
+// (comment fragment, $1 currency template, 11 _chromeWords keys).
+// On the union head none of the 13 is untranslated any more — the
+// chrome words gained DICT entries in the gate-49 work and the
+// currency/comment forms changed — so they are pruned, not carried.
+// The dedent instead surfaces one new category-A fragment (the U-06
+// sheet language-button comment spanning code lines): 66 -> 67.
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { runInNewContext } from 'vm';
@@ -74,6 +83,9 @@ const EXCLUDED: string[] = [
   '[\\s\\S]*?مسددون[\\s\\S]*?',
   '= الكل، وإلا مفتاح نوع أو',
   "';\nif(label === 'مفعّل') return '",
+  // A2 (2026-12-22). U-06 sheet language-button comment spanning
+  // dedented code lines — extraction artefact, never rendered.
+  "'\n: '';\n/* U-06: مبدّل لغة داخل شريط الـsheet — التبديل في نفس الشاشة. */\nvar langBtn = '",
   // B. Arabic-Indic digits table — a digit-conversion lookup string,
   //    not copy; digits are converted by digits(), never translated.
   '٠١٢٣٤٥٦٧٨٩',
@@ -141,7 +153,7 @@ const EXCLUDED: string[] = [
 ];
 
 describe('i18n coverage — no real UI string left untranslated', () => {
-  it('partial = 0 and none = exactly the 66 documented exclusions', () => {
+  it('partial = 0 and none = exactly the 67 documented exclusions', () => {
     const src = html
       .replace(/data:image[^"']+/g, '')
       .replace(/var DICT = \{[\s\S]*?\n\};/, '');
@@ -170,9 +182,43 @@ describe('i18n coverage — no real UI string left untranslated', () => {
     // every exclusion is still present (a stale entry fails too, so
     // the list is pruned deliberately, never silently).
     expect(none.sort()).toEqual([...EXCLUDED].sort());
-    expect(EXCLUDED.length).toBe(66);
-    expect(new Set(EXCLUDED).size).toBe(66);
+    expect(EXCLUDED.length).toBe(67);
+    expect(new Set(EXCLUDED).size).toBe(67);
   }, 120000);
+
+  it('2026-12-22 pruning: chrome words translate, U-06 is a comment', () => {
+    // The neighbours branch excluded the _chromeWords guard keys as
+    // untranslated; on the union head they are DICT entries, so they
+    // must not come back as exclusions.
+    const guard = html.match(/var _chromeWords = \{[^}]*\}/)?.[0] ?? '';
+    for (const w of [
+      'بين',
+      'أي',
+      'هو',
+      'هي',
+      'ما',
+      'لم',
+      'لن',
+      'أن',
+      'إن',
+      'أو',
+      'ثم',
+    ]) {
+      expect(guard).toContain(`'${w}':1`);
+      expect(DICT).toHaveProperty(w);
+      expect(EXCLUDED).not.toContain(w);
+    }
+    // The $1 currency template exclusion is likewise pruned: the
+    // reverse form no longer exists in the union frontend.
+    expect(html).not.toContain("'$1 ج.م'");
+    expect(EXCLUDED).not.toContain('$1 ج.م');
+    // The one new exclusion is the U-06 comment above the sheet
+    // language button, not rendered copy.
+    expect(html).toContain(
+      '/* U-06: مبدّل لغة داخل شريط الـsheet — التبديل في نفس الشاشة. */',
+    );
+    expect(html).toContain("var langBtn = '<button");
+  });
 
   it('exclusions are not DICT entries (they must stay Arabic patterns)', () => {
     for (const s of EXCLUDED) expect(DICT).not.toHaveProperty(s);
