@@ -302,7 +302,8 @@ describe('stage5 bookings/delivery P1 live proof', () => {
         stock: 100,
       },
     );
-    expect([200, 201]).toContain(prod.status);
+    if (![200, 201].includes(prod.status))
+      throw new Error(`product create ${prod.status}: ${JSON.stringify(prod.body)}`);
 
     const customer = await freshUser();
     const date = new Date(Date.now() + 14 * 86400000)
@@ -325,7 +326,8 @@ describe('stage5 bookings/delivery P1 live proof', () => {
       customer.token,
       payload,
     );
-    expect([200, 201]).toContain(made.status);
+    if (![200, 201].includes(made.status))
+      throw new Error(`package create ${made.status}: ${JSON.stringify(made.body)}`);
     const sessions = asRows(made.body.sessions);
     expect(sessions.length).toBe(3);
     const [s1, s2, s3] = sessions;
