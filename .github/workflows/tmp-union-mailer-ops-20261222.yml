@@ -139,12 +139,12 @@ jobs:
         working-directory: backend
         run: |
           set -uo pipefail
-          ./node_modules/.bin/tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1; code=$?
+          code=0; ./node_modules/.bin/tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1 || code=$?
           total=$(grep -c 'error TS' /tmp/tsc.log || true)
           filtered=$(grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc.log | grep -c 'error TS' || true)
           echo "tsc exit=$code total_errors=$total mailer_ops_errors=$filtered" | tee /tmp/tsc.txt
           grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc.log || true
-          ./node_modules/.bin/tsc --noEmit -p tsconfig.build.json > /tmp/tsc-build.log 2>&1; bcode=$?
+          bcode=0; ./node_modules/.bin/tsc --noEmit -p tsconfig.build.json > /tmp/tsc-build.log 2>&1 || bcode=$?
           btotal=$(grep -c 'error TS' /tmp/tsc-build.log || true)
           bfiltered=$(grep -E 'src/(mail/|ops/)|ad-review-tx' /tmp/tsc-build.log | grep -c 'error TS' || true)
           echo "tsc-build exit=$bcode total_errors=$btotal mailer_ops_errors=$bfiltered" | tee -a /tmp/tsc.txt
@@ -163,7 +163,7 @@ jobs:
           export OWNER_PASSWORD="$(openssl rand -hex 16)"
           export SEED_DEFAULT_PASSWORD="$(openssl rand -hex 16)"
           export DB_PASSWORD="$(openssl rand -hex 16)"
-          ./node_modules/.bin/jest --maxWorkers=2 > /tmp/jest.log 2>&1; code=$?
+          code=0; ./node_modules/.bin/jest --maxWorkers=2 > /tmp/jest.log 2>&1 || code=$?
           echo "jest exit=$code" | tee /tmp/jest.txt
           grep -E '^(Test Suites|Tests|Snapshots):' /tmp/jest.log | tee -a /tmp/jest.txt || true
           grep -E '^FAIL ' /tmp/jest.log | tee -a /tmp/jest.txt || true
