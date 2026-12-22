@@ -626,9 +626,8 @@ export class AdminService {
       ]),
       ...((r as unknown as Record<string, unknown>).translationStaleFields
         ? {
-            translationStaleFields: (
-              r as unknown as Record<string, unknown>
-            ).translationStaleFields,
+            translationStaleFields: (r as unknown as Record<string, unknown>)
+              .translationStaleFields,
           }
         : {}),
       permissionsMap: rolePermissionsToMap(r.permissions ?? []),

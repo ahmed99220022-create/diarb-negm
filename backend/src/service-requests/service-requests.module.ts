@@ -538,12 +538,12 @@ export class ServiceRequestsService {
     // i18n8 stale-rest: stale manual twins masked for the vendor
     // counterpart; the customer author / owner full view keeps
     // text + stale marker.
-    rows = (await fillRowsWithStaleMask(
+    rows = await fillRowsWithStaleMask(
       this.ds,
       'service_requests',
       rows,
       viewer.kind === 'full',
-    )) as ServiceRequest[];
+    );
     const customerIds = [...new Set(rows.map((r) => r.userId))];
     const customers = await this.users.find({
       where: customerIds.map((id) => ({ id })),
@@ -655,12 +655,10 @@ export class ServiceRequestsService {
       );
       out.push({
         ...rest,
-        ...((r as unknown as Record<string, unknown>)
-          .translationStaleFields
+        ...((r as unknown as Record<string, unknown>).translationStaleFields
           ? {
-              translationStaleFields: (
-                r as unknown as Record<string, unknown>
-              ).translationStaleFields,
+              translationStaleFields: (r as unknown as Record<string, unknown>)
+                .translationStaleFields,
             }
           : {}),
         ...(hideCustomer

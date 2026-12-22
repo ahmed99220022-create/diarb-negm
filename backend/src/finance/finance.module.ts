@@ -4786,8 +4786,7 @@ export class FinanceService {
       this.ds,
       'expense_categories',
       catRows,
-      (c) =>
-        user?.role === 'admin' || (!!user && c.createdById === user.id),
+      (c) => user?.role === 'admin' || (!!user && c.createdById === user.id),
     );
     const counts = new Map<string, number>();
     for (const c of await this.costs.find({ select: { categoryId: true } })) {

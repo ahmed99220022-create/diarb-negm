@@ -4949,11 +4949,7 @@ export class CommerceService {
       order: { fee: 'ASC' },
     });
     // i18n8 stale-rest: stale manual placeNameEn masked at checkout.
-    const fees = await fillRowsWithStaleMask(
-      this.ds,
-      'delivery_fees',
-      feeRows,
-    );
+    const fees = await fillRowsWithStaleMask(this.ds, 'delivery_fees', feeRows);
     const matrix = await this.listFeeMatrix();
     return {
       ...q,
@@ -5522,7 +5518,7 @@ export class CommerceService {
       if (v === 'customer' || v === 'owner') {
         const filled = fillContentI18nOnRead(
           a as unknown as Record<string, unknown>,
-        ) as Record<string, unknown>;
+        );
         for (const f of stale) filled[`${f}TranslationStale`] = true;
         filled.translationStaleFields = stale;
         return filled as unknown as Address;
@@ -20739,11 +20735,8 @@ export class CommerceService {
     // i18n8 stale-rest: stale resource name masked for customers;
     // own vendor/team keeps text + marker.
     return (
-      await fillRowsWithStaleMask(
-        this.ds,
-        'bookable_resources',
-        rows,
-        (r) => ownVendorIds.has(r.vendorId),
+      await fillRowsWithStaleMask(this.ds, 'bookable_resources', rows, (r) =>
+        ownVendorIds.has(r.vendorId),
       )
     ).map((r) => presentResource(r));
   }
