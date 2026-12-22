@@ -1406,12 +1406,29 @@ export class JobsService {
         // silently replayed the old application (SR create/quote
         // already 409 on content mismatch). Name is account-bound
         // below, so it is not part of the comparison.
+        // ADV9-JS-R3 apply-no-cvdata: the CV FILE is part of the
+        // payload too (canonical form, as stored) — a different
+        // file under the key 409s instead of silently keeping the
+        // old one; and the replay answer never echoes the file
+        // body back (up to 2 MB) — hasCvFile only, the file itself
+        // is fetched via GET /jobs/applications/:id/cv.
+        let replayCv: string | null = null;
+        let replayCvBad = false;
+        if (dto.cvData?.trim()) {
+          try {
+            replayCv = validateCvDataUrl(dto.cvData);
+          } catch {
+            replayCvBad = true;
+          }
+        }
         if (
           prior.jobId !== jobId ||
           normalizeEgyptianPhone(dto.phone) !==
             normalizeEgyptianPhone(prior.phone) ||
           (prior.notes ?? null) !== (dto.notes?.trim() || null) ||
           (prior.cvFileName ?? null) !== (dto.cv?.trim() || null) ||
+          replayCvBad ||
+          (prior.cvData ?? null) !== replayCv ||
           (prior.summary ?? null) !== (dto.summary?.trim() || null)
         ) {
           throw new ConflictException(
@@ -1428,7 +1445,8 @@ export class JobsService {
           notes: prior.notes ?? null,
           status: prior.status,
           cv: prior.cvFileName ?? null,
-          cvData: prior.cvData ?? null,
+          cvData: null,
+          hasCvFile: !!prior.cvData,
           summary: prior.summary ?? null,
           createdAt: prior.createdAt,
           deduped: true,
@@ -1670,7 +1688,10 @@ export class JobsService {
         notes: saved.notes ?? null,
         status: saved.status,
         cv: saved.cvFileName ?? null,
-        cvData: saved.cvData ?? null,
+        // ADV9-JS-R3 apply-no-cvdata: same rule on the fresh
+        // answer — never echo the just-uploaded file body back.
+        cvData: null,
+        hasCvFile: !!saved.cvData,
         summary: saved.summary ?? null,
         createdAt: saved.createdAt,
       };
@@ -1901,15 +1922,84 @@ export class JobsService {
           isNew: true,
         };
       };
+      // ADV9-JS-R3 seeker-save-cap: re-saving was unlimited —
+      // profile churn / expiry-renewal flooding, and delete +
+      // recreate re-notified the admins every time. Saves (create
+      // AND update, so delete/recreate cannot bypass) are capped
+      // at 10/24h per user by the audit ledger written in the
+      // SAME transaction; the per-user advisory lock above
+      // serialises the count, so parallel saves cannot race past.
+      const SEEKER_SAVE_CAP = 10;
+      const capMessage =
+        'عدّلت ملفك كباحث عن عمل كتير النهاردة — حاول مرة أخرى بكرة';
+      const ledgerRow = (savedId: string, isNew: boolean) => ({
+        actorId: user.id,
+        actorName: seekerName,
+        action: 'seeker_profile.saved',
+        resourceType: 'seeker_profile',
+        resourceId: savedId,
+        resourceName: seekerName,
+        details: { isNew },
+      });
       if (typeof this.ds?.transaction === 'function') {
         return this.ds.transaction(async (tx) => {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             `seeker-profile:${user.id}`,
           ]);
-          return run(tx.getRepository(SeekerProfile));
+          if (typeof tx.query === 'function') {
+            const rows = await tx.query<Array<{ n: number }>>(
+              `SELECT count(*)::int AS n FROM audit_log
+                WHERE "actorId" = $1
+                  AND action = 'seeker_profile.saved'
+                  AND "createdAt" >= now() - interval '24 hours'`,
+              [user.id],
+            );
+            if (Number(rows?.[0]?.n ?? 0) >= SEEKER_SAVE_CAP) {
+              throw new HttpException(capMessage, 429);
+            }
+          }
+          const seekersRepo = tx.getRepository(SeekerProfile);
+          const out = await run(seekersRepo);
+          const auditRepo = tx.getRepository(AuditLog);
+          if (
+            auditRepo &&
+            auditRepo !== (seekersRepo as never) &&
+            typeof auditRepo.save === 'function' &&
+            typeof auditRepo.create === 'function'
+          ) {
+            await auditRepo.save(
+              auditRepo.create(ledgerRow(out.saved.id, out.isNew)),
+            );
+          }
+          return out;
         });
       }
-      return run(this.seekers);
+      if (typeof this.audit?.count === 'function') {
+        const n = await this.audit.count({
+          where: {
+            actorId: user.id,
+            action: 'seeker_profile.saved',
+            createdAt: MoreThanOrEqual(
+              new Date(Date.now() - 24 * 60 * 60 * 1000),
+            ),
+          },
+        });
+        if (n >= SEEKER_SAVE_CAP) throw new HttpException(capMessage, 429);
+      }
+      const out = await run(this.seekers);
+      try {
+        if (
+          typeof this.audit?.save === 'function' &&
+          typeof this.audit?.create === 'function'
+        ) {
+          await this.audit.save(
+            this.audit.create(ledgerRow(out.saved.id, out.isNew)),
+          );
+        }
+      } catch {
+        /* non-tx fallback only: the save already landed */
+      }
+      return out;
     };
     const { saved, isNew: seekerIsNew } = await persistSeeker();
     if (!seekerIsNew) return presentSeeker(saved, true);
