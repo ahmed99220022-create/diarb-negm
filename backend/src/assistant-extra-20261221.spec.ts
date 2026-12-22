@@ -61,7 +61,26 @@ describe('assistant extra 2026-12-21', () => {
     ).toBeNull();
     expect(aiPromptBlocked('logo please')).toBe(true);
     expect(buildAiImagePrompt({ nameAr: 'عطر مسك' })).toContain('No people');
-    expect(catalog).toContain('p.imageAiGenerated = true');
+    // Notify7 P2-6: approve publishes via partial UPDATE of the two
+    // image fields only (full-entity save clobbered concurrent edits);
+    // a failed publish restores the previous label, never strips it.
+    expect(catalog).toContain('{ imageUrl: up.url, imageAiGenerated: true }');
+    expect(catalog).toContain('imageAiGenerated: oldImageAi');
+    // Create/edit derive the label from approved-variant provenance
+    // of the exact URL, and the vendor can never mass-assign it:
+    // updateProduct's pickAllowed list must not carry the field.
+    expect(catalog).toContain(
+      'const imageAiGenerated = await this.aiImageUrlIsGenerated(',
+    );
+    expect(catalog).toContain("state: 'approved', publishedUrl: url");
+    const updStart = catalog.indexOf('async updateProduct(');
+    const updAllow = catalog.slice(
+      updStart,
+      catalog.indexOf('const { sizes', updStart),
+    );
+    expect(updStart).toBeGreaterThan(-1);
+    expect(updAllow).toContain('pickAllowed(rawDto');
+    expect(updAllow).not.toContain('imageAiGenerated');
     expect(html).toContain('صورة مولّدة بالذكاء الاصطناعي</span>');
   });
 
@@ -177,9 +196,31 @@ describe('assistant extra 2026-12-21', () => {
     const sql = readFileSync(join(mig, 'assistant-extra-20261221.sql'), 'utf8');
     expect(sql).toContain('"imageAiGenerated"');
     expect(sql).toContain('"courierAssignedAt"');
-    expect(sql).toContain("'generating'");
+    expect(sql).toContain('"expiresAt"');
+    // adv8 P2-8/P2-4: the state CHECK (incl. 'generating') is owned
+    // by catalog-extra-ai-image-states.sql earlier in the chain —
+    // re-adding it here duplicated the constraint name and failed on
+    // partial DBs. This file instead warns loudly if it is missing
+    // and re-asserts RLS on the variants table.
+    const states = readFileSync(
+      join(mig, 'catalog-extra-ai-image-states.sql'),
+      'utf8',
+    );
+    expect(states).toContain(
+      "CHECK (state IN ('generating', 'preview', 'approved', 'rejected', 'failed', 'expired'))",
+    );
+    expect(sql).toContain('CHK_ai_image_variant_state missing');
+    expect(sql).toContain(
+      'ALTER TABLE IF EXISTS public.ai_product_image_variants ENABLE ROW LEVEL SECURITY',
+    );
     for (const f of ['run-all.sh', 'verify-chain.sh']) {
       const chain = readFileSync(join(mig, f), 'utf8');
+      expect(
+        chain.indexOf('catalog-extra-ai-image-states.sql'),
+      ).toBeGreaterThan(-1);
+      expect(chain.indexOf('catalog-extra-ai-image-states.sql')).toBeLessThan(
+        chain.indexOf('assistant-extra-20261221.sql'),
+      );
       expect(chain.indexOf('assistant-extra-20261221.sql')).toBeLessThan(
         chain.indexOf('rls-deny-all-tables.sql'),
       );
