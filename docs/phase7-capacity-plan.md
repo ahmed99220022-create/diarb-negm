@@ -42,19 +42,32 @@ proven only by its staging-shaped evidence (gates in
 ## Pool sizing (the first hard ceiling)
 
 Budget, enforced/logged at boot (`resolveDbPoolConfig`, D1):
-`total = DB_REPLICAS × DB_POOL_MAX + boot reserve 1 +
-scheduler-lock reserve (1 iff SCHEDULER_LOCK_DATABASE_URL set)`
+`total = DB_REPLICAS × DB_POOL_MAX + per-replica reserves
+(boot 1 + raw-client 1, plus scheduler-lock bound 2/replica
+outside the pool iff SCHEDULER_LOCK_DATABASE_URL set; pooled
+lock holders live inside DB_POOL_MAX)`
 must be ≤ `DB_POOL_CEILING`. Ceiling is inferred as 15 for the
 Supabase **session** pooler (free tier); a default max auto-sizes
 down to fit, an explicit max is kept with a loud exceeded warning,
 replicas>1 with unknown ceiling warns "unverifiable".
 
-| Replicas | Session pooler ceiling 15 | PgBouncer transaction (example ceiling 200, lock reserve 1) |
+**Recommended minimum `DB_POOL_MAX>=4` per replica** while the
+scheduler lock rides the main pool (`DB_POOL_RECOMMENDED_MIN`):
+measured 2026-12-22 (synthetic, 3 replicas) pool=3 shed
+registrations with retryable 503 + `Retry-After` at boot beside
+the scheduler, pool=4 shed none. Boot warns below 4 on the
+*final* (post-auto-size) max; the ceiling is never raised
+silently to reach the minimum — a shape that cannot fit
+replicas × 4 + reserves under its ceiling needs fewer replicas,
+a dedicated lock URL, or a deliberately raised pooler ceiling.
+
+| Replicas | Session pooler ceiling 15 | PgBouncer transaction (example ceiling 200, dedicated lock) |
 |---:|---|---|
-| 1 | max 10, total 11, headroom 4 | max 10–20 |
-| 2 | default auto-sizes to max 7, total 15 | max 20, total 42 |
-| 4 | max 3, total 13 — pool-starved, move to transaction pooling | max 20, total 82 |
-| 10 | max 1 — not viable (scheduler lock starves the pool) | max 15, total 152 |
+| 1 | max 10, total 12, headroom 3 | max 10–20 (total 24 at max 20) |
+| 2 | default auto-sizes to max 5, total 14, headroom 1 | max 20, total 48 |
+| 3 | auto-sizes to max 3, total 15 — **below recommended minimum 4, 503 shedding measured** | max 20, total 72 |
+| 4 | auto-sizes to max 1, total 12 — pool-starved, move to transaction pooling | max 20, total 96 |
+| 10 | max 1 — not viable (scheduler lock starves the pool) | max 15, total 190 |
 | 20+ | — | size max so total ≤ ceiling; DB primary CPU/waits gate, not connection count |
 
 Transaction pooling requires `SCHEDULER_LOCK_DATABASE_URL`

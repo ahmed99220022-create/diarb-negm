@@ -219,6 +219,17 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
  *    replica COUNT) is visible, never silent. */
 export const SUPABASE_SESSION_POOLER_CEILING = 15;
 export const DB_BOOT_RESERVE = 1;
+/** Recommended minimum DB_POOL_MAX per replica while the scheduler
+ *  leader lock rides the main pool (bound: up to 2 pooled holders).
+ *  Measured 2026-12-22 (stage5 kill3, synthetic, 3 replicas):
+ *  pool=3 shed registrations with retryable 503 at boot beside the
+ *  scheduler; pool=4 shed none. This is a floor to warn about,
+ *  never a reason to raise DB_POOL_CEILING silently: when
+ *  replicas x 4 + reserves exceeds the ceiling the shape itself
+ *  is incompatible — fewer replicas, a dedicated
+ *  SCHEDULER_LOCK_DATABASE_URL, or a deliberately raised pooler
+ *  ceiling are the operator's explicit choices. */
+export const DB_POOL_RECOMMENDED_MIN = 4;
 
 export interface DbPoolBudget {
   replicas: number;
@@ -358,24 +369,11 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
         'scheduler leader election needs a direct/session connection',
     );
   }
-  if (!lockUrlSet && max < 4) {
-    warnings.push(
-      `DB_POOL_MAX=${max} leaves little room beside the scheduler lock bound ` +
-        '(up to 2 pooled lock holders): user requests queue behind scheduled ' +
-        'tasks — DB_POOL_MAX>=4 or a dedicated SCHEDULER_LOCK_DATABASE_URL avoids it',
-    );
-  }
-  if (max === 1 && !lockUrlSet) {
-    // The pooled scheduler lock holds the pool's only connection
-    // for the whole task; the task's own queries then queue behind
-    // it until the 5s checkout timeout and the exclusive task
-    // fails every tick. Dedicated lock URL or max>=2 avoids it.
-    warnings.push(
-      'DB_POOL_MAX=1 without SCHEDULER_LOCK_DATABASE_URL: the pooled scheduler ' +
-        "advisory lock holds the only pool connection, starving the task's own " +
-        'queries (checkout timeout) — set DB_POOL_MAX>=2 or a dedicated lock URL',
-    );
-  }
+  // NOTE: the tiny-pool warning lives AFTER the budget auto-size
+  // below and judges the FINAL max. It used to run here, on the
+  // pre-auto-size value, so replicas=3/ceiling=15 auto-sized to
+  // max=3 (the shape measured shedding 503s, 2026-12-22) and
+  // replicas=4 to max=1 with no starvation warning at all.
   // --- D1 pool budget (see block comment above) ---
   const replicasRaw = Number((env.DB_REPLICAS ?? '').trim());
   const replicasAssumed =
@@ -469,6 +467,28 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
         `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved}, but no ` +
         'DB_POOL_CEILING is set and none could be inferred — set DB_POOL_CEILING to ' +
         'the pooler/server connection ceiling so boot can check it',
+    );
+  }
+  if (!lockUrlSet && max < DB_POOL_RECOMMENDED_MIN) {
+    warnings.push(
+      `DB_POOL_MAX=${max} is below the recommended minimum ` +
+        `DB_POOL_MAX>=${DB_POOL_RECOMMENDED_MIN} beside the scheduler lock bound ` +
+        '(up to 2 pooled lock holders): user requests queue behind scheduled ' +
+        'tasks and shed retryable 503 at boot (measured pool=3, 2026-12-22; ' +
+        'pool=4 shed none) — fewer replicas, a dedicated ' +
+        'SCHEDULER_LOCK_DATABASE_URL, or a deliberately raised pooler ' +
+        'ceiling avoids it; the ceiling is never raised silently',
+    );
+  }
+  if (max === 1 && !lockUrlSet) {
+    // The pooled scheduler lock holds the pool's only connection
+    // for the whole task; the task's own queries then queue behind
+    // it until the 5s checkout timeout and the exclusive task
+    // fails every tick. Dedicated lock URL or max>=2 avoids it.
+    warnings.push(
+      'DB_POOL_MAX=1 without SCHEDULER_LOCK_DATABASE_URL: the pooled scheduler ' +
+        "advisory lock holds the only pool connection, starving the task's own " +
+        'queries (checkout timeout) — set DB_POOL_MAX>=2 or a dedicated lock URL',
     );
   }
   const total = replicas * max + reserved;
