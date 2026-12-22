@@ -32,19 +32,24 @@ async function main() {
      VALUES ($1,$2,$3,500,'open', now())`,
     [RID, VID, PID],
   );
-  // Exact window-cap SQL shape from presentMany (ADV9-JS-R4:
-  // CAP+1 sentinel + rn, flag only when viewer-visible > CAP).
+  // Exact window-cap SQL shape from presentMany (ADV9-JS-R4
+  // CAP+1 sentinel + option-B viewer totals + id tiebreak).
   const capped = await c.query(
     `SELECT id, "requestId", "vendorId", "productId", price, note,
-            status, "createdAt", rn
+            status, "createdAt", rn, "__totalAll", "__totalOwn"
        FROM (
          SELECT q.*,
                 ROW_NUMBER() OVER (
                   PARTITION BY q."requestId"
                   ORDER BY (q."vendorId" = ANY($2::uuid[])) DESC,
                            (q.status = 'open') DESC,
-                           q."createdAt" DESC
-                ) AS rn
+                           q."createdAt" DESC, q.id DESC
+                ) AS rn,
+                COUNT(*) OVER (PARTITION BY q."requestId")
+                  AS "__totalAll",
+                SUM(CASE WHEN q."vendorId" = ANY($2::uuid[])
+                         THEN 1 ELSE 0 END)
+                  OVER (PARTITION BY q."requestId") AS "__totalOwn"
            FROM service_request_quotes q
           WHERE q."requestId" = ANY($1::uuid[])
        ) capped
@@ -54,6 +59,9 @@ async function main() {
   );
   console.log('sentinel rows:', capped.rows.length);
   if (capped.rows.length !== 101) throw new Error('sentinel != 101');
+  console.log('totals all/own:', capped.rows[0].__totalAll, capped.rows[0].__totalOwn);
+  if (Number(capped.rows[0].__totalAll) !== 300) throw new Error('__totalAll != 300');
+  if (Number(capped.rows[0].__totalOwn) !== 1) throw new Error('__totalOwn != 1');
   const ownVisible = capped.rows.filter((r) => r.vendorId === VID);
   console.log('vendor-visible in sentinel:', ownVisible.length);
   if (ownVisible.length > 100) throw new Error('vendor flag would lie');
@@ -83,6 +91,38 @@ async function main() {
   );
   console.log('exactly-100 sentinel rows:', exact.rows.length);
   if (exact.rows.length !== 100) throw new Error('exact100 != 100');
+  const exactTotal = await c.query(
+    `SELECT COUNT(*)::int AS n FROM service_request_quotes WHERE "requestId"=$1`,
+    [RID2],
+  );
+  console.log('exactly-100 total:', exactTotal.rows[0].n);
+  if (exactTotal.rows[0].n !== 100) throw new Error('exact100 total != 100');
+  // listQuotes pagination SQL shape (open, newest, id) scoped:
+  // vendor scope on RID sees only his 1; full scope pages 100+100+100.
+  const scopedPage = await c.query(
+    `SELECT id FROM service_request_quotes
+      WHERE "requestId"=$1 AND "vendorId" IN ($2)
+      ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END,
+               "createdAt" DESC, id DESC LIMIT 100 OFFSET 0`,
+    [RID, VID],
+  );
+  console.log('scoped endpoint rows:', scopedPage.rows.length);
+  if (scopedPage.rows.length !== 1) throw new Error('scoped page != 1');
+  const seenIds = new Set();
+  for (const off of [0, 100, 200]) {
+    const page = await c.query(
+      `SELECT id FROM service_request_quotes WHERE "requestId"=$1
+        ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END,
+                 "createdAt" DESC, id DESC LIMIT 100 OFFSET $2`,
+      [RID, off],
+    );
+    for (const row of page.rows) {
+      if (seenIds.has(row.id)) throw new Error('endpoint page duplicate');
+      seenIds.add(row.id);
+    }
+  }
+  console.log('endpoint paged unique:', seenIds.size);
+  if (seenIds.size !== 300) throw new Error('endpoint paged != 300');
   if (!capped.rows.some((r) => r.vendorId === VID && r.status === 'open'))
     throw new Error('viewer open quote crowded out');
   // Audit-ledger flood count SQL shape from updateQuote.
