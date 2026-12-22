@@ -233,7 +233,48 @@ BEGIN
 END $$;
 `;
 
+/** Stage5 P2 re-audit (2026-12-22): CREATE TABLE IF NOT EXISTS is
+ *  NOT concurrency-safe — 20 simultaneous ensures on a fresh DB
+ *  (replicas first-previewing after a synchronize boot, or two
+ *  restores self-healing at once) died with duplicate key on
+ *  pg_type_typname_nsp_index, failing the preview/restore closed
+ *  for no reason. Serialize the whole ensure (DDL + heal +
+ *  verify) under a session advisory lock on a dedicated
+ *  connection; unit fakes without a runner keep the direct path. */
+type EnsureQueryable = Pick<DataSource, 'query'> & {
+  createQueryRunner?: DataSource['createQueryRunner'];
+};
+async function withEnsureAdvisoryLock(
+  ds: EnsureQueryable,
+  lockKey: string,
+  fn: (q: Pick<DataSource, 'query'>) => Promise<void>,
+): Promise<void> {
+  if (typeof ds.createQueryRunner !== 'function') return fn(ds);
+  const runner = ds.createQueryRunner();
+  try {
+    await runner.connect();
+    await runner.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+    try {
+      await fn(runner);
+    } finally {
+      await runner
+        .query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey])
+        .catch(() => undefined);
+    }
+  } finally {
+    await runner.release().catch(() => undefined);
+  }
+}
+
 export async function ensurePhoneClaimsTable(
+  ds: EnsureQueryable,
+): Promise<void> {
+  return withEnsureAdvisoryLock(ds, 'phone_claims.ensure', (q) =>
+    ensurePhoneClaimsTableInner(q),
+  );
+}
+
+async function ensurePhoneClaimsTableInner(
   ds: Pick<DataSource, 'query'>,
 ): Promise<void> {
   await ds.query(PHONE_CLAIMS_DDL);
@@ -286,6 +327,14 @@ const ACTION_IDEMPOTENCY_ADDABLE: Record<string, string> = {
  *  explicitly naming every mismatch — never a silent "restored
  *  but idempotency broken" state. */
 export async function ensureActionIdempotencyTable(
+  ds: EnsureQueryable,
+): Promise<void> {
+  return withEnsureAdvisoryLock(ds, 'action_idempotency_records.ensure', (q) =>
+    ensureActionIdempotencyTableInner(q),
+  );
+}
+
+async function ensureActionIdempotencyTableInner(
   ds: Pick<DataSource, 'query'>,
 ): Promise<void> {
   await ds.query(ACTION_IDEMPOTENCY_DDL);
