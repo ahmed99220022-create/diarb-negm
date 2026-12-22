@@ -145,19 +145,6 @@ describe('legacy child-insert race (real DB, service path)', () => {
     return Number(r.rows[0].n);
   }
 
-  async function waitForWaiters(
-    excludePid: number,
-    atLeast: number,
-  ): Promise<void> {
-    const deadline = Date.now() + 30000;
-    for (;;) {
-      if ((await lockWaiters(excludePid)) >= atLeast) return;
-      if (Date.now() > deadline)
-        throw new Error(`timed out waiting for ${atLeast} row-lock waiter(s)`);
-      await sleep(100);
-    }
-  }
-
   // Hold the parent FOR UPDATE, queue `first` then `second` on the
   // row lock in that order, release, and return both results in
   // firing order. Table names are literals from this file only.
@@ -182,10 +169,38 @@ describe('legacy child-insert race (real DB, service path)', () => {
       );
       expect(held.rows.length).toBe(1);
       const baseline = await lockWaiters(pid);
-      const pFirst = first();
-      await waitForWaiters(pid, baseline + 1);
-      const pSecond = second();
-      await waitForWaiters(pid, baseline + 2);
+      const track = (p: Promise<Res>, label: string) => {
+        const state = { settled: false, res: null as Res | null };
+        void p.then((r) => {
+          state.settled = true;
+          state.res = r;
+        });
+        return { p, label, state };
+      };
+      const waitQueued = async (
+        t: ReturnType<typeof track>,
+        atLeast: number,
+      ) => {
+        const deadline = Date.now() + 30000;
+        for (;;) {
+          if ((await lockWaiters(pid)) >= atLeast) return;
+          if (t.state.settled)
+            throw new Error(
+              `${t.label} settled (${t.state.res?.status}) before queueing on the parent row lock: ${JSON.stringify(t.state.res?.body).slice(0, 300)}`,
+            );
+          if (Date.now() > deadline)
+            throw new Error(
+              `timed out waiting for ${atLeast} row-lock waiter(s) (${t.label})`,
+            );
+          await sleep(100);
+        }
+      };
+      const tFirst = track(first(), 'first');
+      await waitQueued(tFirst, baseline + 1);
+      const tSecond = track(second(), 'second');
+      await waitQueued(tSecond, baseline + 2);
+      const pFirst = tFirst.p;
+      const pSecond = tSecond.p;
       await holder.query('ROLLBACK');
       return await Promise.all([pFirst, pSecond]);
     } finally {
@@ -296,6 +311,8 @@ describe('legacy child-insert race (real DB, service path)', () => {
           nameAr: lettersOnlyName(`نشاط سباق ابن ${uniq()}`),
           categoryId: catId,
           area: 'وسط البلد',
+          lat: 30.751545,
+          lng: 31.457491,
         }),
       () => req('DELETE', `/categories/${catId}`, owner),
     );
@@ -319,6 +336,8 @@ describe('legacy child-insert race (real DB, service path)', () => {
           nameAr: lettersOnlyName(`نشاط سباق ابن ${uniq()}`),
           categoryId: catId,
           area: 'وسط البلد',
+          lat: 30.751545,
+          lng: 31.457491,
         }),
     );
     expectOneWinner(del, join);
