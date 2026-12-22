@@ -1955,6 +1955,11 @@ export class FinanceService {
     // (أسماء فقط، لعرضها في سطوره).
     // Capacity P1-4: terms/name/category columns only — full vendor
     // rows (payment details etc.) never cross the pooler for a report.
+    // recruitedByEmployeeId MUST ride along: accruedEmployeeCommission
+    // filters these rows by it, and without the column every vendor
+    // looked unrecruited, so the report's employee-commission
+    // expense was always 0 and profit was overstated (the
+    // receivables item, computed from a raw query, was correct).
     const vendorSelect = {
       id: true,
       nameAr: true,
@@ -1963,6 +1968,7 @@ export class FinanceService {
       commissionPercent: true,
       commissionExplicit: true,
       carsKind: true,
+      recruitedByEmployeeId: true,
     } as const;
     const vendorRows = scope.vendorIds
       ? await this.vendors.find({

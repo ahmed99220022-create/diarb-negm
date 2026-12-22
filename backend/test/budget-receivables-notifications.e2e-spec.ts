@@ -750,6 +750,18 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
   }
 
   test('الفحص اليدوي يرسل تنبيهات جديدة مع ملخص push', async () => {
+    // إشعارات الإعداد (تسليم/تسوية) أرسلت لاشتراك المالك الميت
+    // فحذفه الـprune الصحيح (404/410 من FCM الوهمي) قبل الفحص —
+    // إعادة اشتراك قبل الفحص اليدوي كما في budget-alerts، حتى
+    // تُقاس محاولة push الفحص نفسه لا أثر إشعارات سابقة.
+    const resub = await req(
+      'POST',
+      '/push/subscriptions',
+      owner,
+      deadEndpoint(`owner-check-${Date.now()}`),
+    );
+    expect([200, 201]).toContain(resub.status);
+    expect(resub.body.subscribed).toBe(true);
     const r = await check(owner);
     expect([200, 201]).toContain(r.status);
     expect(r.body.asOf).toBe(today);

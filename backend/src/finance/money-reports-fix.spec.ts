@@ -609,4 +609,17 @@ describe('7) عمولة الموظفين بحدود القاهرة لا UTC', ()
     expect(rep.totals.executedTotal).toBe(1500);
     expect(rep.totals.commission).toBe(150);
   });
+  it('report vendorSelect carries recruitedByEmployeeId (employee commission not silently 0)', async () => {
+    // Behavioural pin is the budget-receivables e2e profit test
+    // (employeeCommission 4.8); this guards the exact projection
+    // that dropped the column under Capacity P1-4 select narrowing.
+    const { readFileSync } = await import('fs');
+    const { join } = await import('path');
+    const src = readFileSync(join(__dirname, 'finance.module.ts'), 'utf8');
+    const select = src.slice(
+      src.indexOf('const vendorSelect = {'),
+      src.indexOf('} as const;', src.indexOf('const vendorSelect = {')),
+    );
+    expect(select).toContain('recruitedByEmployeeId: true');
+  });
 });
