@@ -48,6 +48,7 @@ interface Body {
   totals: Totals;
   today: { revenue: number; orders: number; bookings: number };
   all: { revenue: number; orders: number; bookings: number };
+  deletedRetention: number;
   windows: {
     all: { orders: number; bookings: number; refunds: number };
   };
@@ -493,5 +494,16 @@ describe('admin-reports six routes HTTP proof', () => {
     expect(noneCnt.status).toBe(200);
     expect(noneCnt.body.totals.revenue).toBe(0);
     expect(noneCnt.body.ordersTotal).toBe(0);
+  });
+
+  it('retention sweep (synthetic READ=1d): owner rows never deleted', async () => {
+    const r = await req('POST', '/notifications/cleanup-orphans', admin, {
+      force: true,
+      confirm: 'cleanup-orphans',
+    });
+    expect([200, 201]).toContain(r.status);
+    expect(r.body.deletedRetention).toBeGreaterThanOrEqual(1);
+    // Owner marker survival is asserted in SQL by the workflow step
+    // after this spec (owner=1, money=1, customer-info=0).
   });
 });
