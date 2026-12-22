@@ -9,9 +9,9 @@
 // lower quality with the same dimensions. No content or function
 // is removed. This spec fails on the pre-fix tree (over budget,
 // duplicate block) and passes after.
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as zlib from 'zlib';
 
 const root = path.join(__dirname, '..', '..');
 const indexPath = path.join(root, 'frontend', 'index.html');
@@ -20,9 +20,10 @@ const html = fs.readFileSync(indexPath, 'utf-8');
 describe('stage7 frontend size budget', () => {
   it('index.html is within the raw and gzip-9 budgets (not raised)', () => {
     const raw = fs.statSync(indexPath).size;
-    const gz = zlib.gzipSync(fs.readFileSync(indexPath), {
-      level: 9,
-    }).length;
+    // Canonical measurement is frontend-size-check.sh: `gzip -9 -c`.
+    // Node zlib level 9 is a different encoder (~9KB larger here)
+    // and must not be substituted for the budget tool.
+    const gz = execFileSync('gzip', ['-9', '-c', indexPath]).length;
     expect(raw).toBeLessThanOrEqual(6300000);
     expect(gz).toBeLessThanOrEqual(1700000);
   });
@@ -31,8 +32,7 @@ describe('stage7 frontend size budget', () => {
     expect(html).toContain(
       '.toast .toast-x,.dn-inline-banner .toast-x{margin-inline-start:auto;',
     );
-    const blocks =
-      html.match(/\.toast-x\{margin-inline-start:auto;/g) || [];
+    const blocks = html.match(/\.toast-x\{margin-inline-start:auto;/g) || [];
     expect(blocks).toHaveLength(1);
   });
 

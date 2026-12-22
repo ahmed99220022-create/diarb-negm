@@ -32,8 +32,14 @@ describe('team E ease frontend', () => {
     // stage7 union: screens-ux2 fixed overlay default z-420 (pre-existing on stage6; toast-blocks-clicks OPEN P2)
     expect(html).toMatch(/\.toast-zone\{position:fixed;z-index:420;/);
     // modal context lifts it above overlay 500 (A11Y2-1)
-    expect(html).toContain('body.dn-ask-open .toast-zone{position:fixed;z-index:520;');
-    expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
+    expect(html).toContain(
+      'body.dn-ask-open .toast-zone{position:fixed;z-index:520;',
+    );
+    // stage7 size: identical toast/banner toast-x blocks merged into
+    // one declaration; the 44px tap target assertion is unchanged.
+    expect(html).toMatch(
+      /\.toast \.toast-x,\.dn-inline-banner \.toast-x\{[^}]*min-width:44px/,
+    );
   });
 
   it('placeOrder double-tap lock released after load settles', () => {
