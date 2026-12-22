@@ -141,9 +141,7 @@ describe('legacy child-insert race (real DB, service path)', () => {
     for (;;) {
       if ((await lockWaiters(excludePid)) >= atLeast) return;
       if (Date.now() > deadline)
-        throw new Error(
-          `timed out waiting for ${atLeast} row-lock waiter(s)`,
-        );
+        throw new Error(`timed out waiting for ${atLeast} row-lock waiter(s)`);
       await sleep(100);
     }
   }
@@ -240,9 +238,7 @@ describe('legacy child-insert race (real DB, service path)', () => {
     expectOneWinner(assign, del);
     expect(del.status).toBe(409);
     expect(await parentExists('roles', roleId)).toBe(true);
-    expect(await orphanCount('users', 'customRoleId', 'roles', roleId)).toBe(
-      0,
-    );
+    expect(await orphanCount('users', 'customRoleId', 'roles', roleId)).toBe(0);
   });
 
   it('role delete x assign-role: delete queued first wins, assign refuses 404, no orphan holder', async () => {
@@ -260,9 +256,7 @@ describe('legacy child-insert race (real DB, service path)', () => {
     expectOneWinner(del, assign);
     expect(assign.status).toBe(404);
     expect(await parentExists('roles', roleId)).toBe(false);
-    expect(await orphanCount('users', 'customRoleId', 'roles', roleId)).toBe(
-      0,
-    );
+    expect(await orphanCount('users', 'customRoleId', 'roles', roleId)).toBe(0);
     const holders = await db.query(
       'SELECT count(*)::int AS n FROM users WHERE "customRoleId" = $1',
       [roleId],
@@ -398,9 +392,9 @@ describe('legacy child-insert race (real DB, service path)', () => {
       const statuses = [del.status, assign.status];
       expect(statuses.filter((s) => s < 300).length).toBe(1);
       expect(statuses.some((s) => s >= 500)).toBe(false);
-      expect(
-        await orphanCount('users', 'customRoleId', 'roles', roleId),
-      ).toBe(0);
+      expect(await orphanCount('users', 'customRoleId', 'roles', roleId)).toBe(
+        0,
+      );
       // Winner and final state must agree.
       expect(await parentExists('roles', roleId)).toBe(assign.status < 300);
     }
