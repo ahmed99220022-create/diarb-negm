@@ -20,9 +20,9 @@ const AID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const SID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const PHONE = '01012345678';
 const pdf = (tag: string) =>
-  `data:application/pdf;base64,${Buffer.from(
-    `%PDF-1.4 ${tag}`,
-  ).toString('base64')}`;
+  `data:application/pdf;base64,${Buffer.from(`%PDF-1.4 ${tag}`).toString(
+    'base64',
+  )}`;
 const CV1 = pdf('one');
 const CV2 = pdf('two-two');
 
