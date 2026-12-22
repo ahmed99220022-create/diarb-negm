@@ -1,0 +1,56 @@
+name: tmp stage8 jest5 disposable
+on:
+  push:
+    branches: [tmp-stage8-jest5-20261222]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-stage8-jest5-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  OWNER_PASSWORD: synthetic-ci-owner-pass-123
+  SEED_DEFAULT_PASSWORD: synthetic-ci-seed-pass-123
+  JWT_SECRET: synthetic-ci-jwt-secret-0123456789abcdef
+  DB_PASSWORD: synthetic-ci-db-pass
+  PGPASSWORD: synthetic-ci-db-pass
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: synthetic-ci-legacy-pass-123
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  TZ: Africa/Cairo
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+      - name: tsc noEmit
+        run: ./node_modules/.bin/tsc --noEmit -p tsconfig.json 2>&1 | tee /tmp/tsc.log; test ${PIPESTATUS[0]} -eq 0
+      - name: unit jest full
+        if: always()
+        run: |
+          set +e
+          NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest --maxWorkers=4 --ci > /tmp/unit.log 2>&1
+          code=$?
+          echo "JEST_EXIT=$code"
+          grep -E '^(Test Suites|Tests|Snapshots):' /tmp/unit.log || true
+          echo '===== FAIL SUITES ====='
+          grep -E '^FAIL ' /tmp/unit.log || true
+          echo '===== FAIL DETAILS ====='
+          sed -n '/^FAIL /,$p' /tmp/unit.log | head -n 1200
+          exit $code
