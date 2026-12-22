@@ -473,6 +473,14 @@ itDescribe(
       // fail-safely remains instead of being overwritten.
       p4.nameEn = 'Kofta Zorbax Style';
       await repo.save(p4);
+      const dbg = await repo.findOneByOrFail({ id: prod.id });
+      // eslint-disable-next-line no-console
+      console.log(
+        'CATNOTIFY_DEBUG product',
+        JSON.stringify({ nameAr: dbg.nameAr, nameEn: dbg.nameEn }),
+        'ct',
+        JSON.stringify(await ct()),
+      );
       expect(await ct()).toMatchObject({
         status: 'completed',
         manual: true,
