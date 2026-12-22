@@ -4906,6 +4906,7 @@ if(local !== id){ for(i=0;i<S.cats.length;i++) if(S.cats[i].id===local) return S
 for(i=0;i<S.cats.length;i++){ c=S.cats[i]; if(c.slug===id || c.uuid===id) return c; }
 return null;
 }
+function dnCatName(c){return c?(c.nameEn?dnContentSpan(c.nameAr||c.name,c.nameEn):esc(c.name)):'';}
 function bizOf(id){ for(var i=0;i<S.businesses.length;i++) if(S.businesses[i].id===id) return S.businesses[i]; return null; }
 function prodOf(id){ for(var i=0;i<S.products.length;i++) if(S.products[i].id===id) return S.products[i]; return null; }
 /* نوع كمية المنتج (أحمد 2026-12-10): 'open' كمية مفتوحة بلا حد
@@ -6936,7 +6937,7 @@ if((r === 'vendor' || r === 'admin' || r === 'courier') && (!pg || pg === 'home'
          البذري VENDOR_BIZ حين لا نشاط للحساب أصلًا. */
       if(!vb && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof bizOf === 'function'){
         var _bb = bizOf(VENDOR_BIZ);
-        if(_bb && ((S && _bb.ownerId === S.currentCustomerId) || (S && S.meVendorId === _bb.id) || (S && (S.meVendorIds || []).indexOf(_bb.id) > -1) || (S && (S.meTeamMemberships || []).some(function(mm){ return mm.vendorId === _bb.id; })))) vb = _bb.id;
+        if(_bb && ((S && _bb.ownerId === S.currentCustomerId) || (S && S.meVendorId === _bb.id) || (S && (S.meVendorIds || []).indexOf(_bb.id) > -1) || (S && (S.meTeamMemberships || []).some(function(mm){ return mm.vendorId === _bb.id; })) || (S && S.scopeVendorId === _bb.id))) vb = _bb.id;
       }
     }catch(e){ vb = ''; }
     return '#vendor/' + vt + (vb ? '/' + encodeURIComponent(vb) : '');
@@ -7262,7 +7263,7 @@ return dnCatalogLoadingHTML(txt);
 function catCardHTML(c){
 var col = safeColor(c.color);
 var cnt = dnCatalogReady() ? (bizCount(c.id)+' نشاط') : (dnCatalogFailed() ? 'التحميل وقف — حاول تاني' : 'جاري تحميل الأنشطة…');
-return '<button class="cat-card" onclick="goCat(\''+escJs(c.id)+'\')"><span class="cat-band" style="--dn-accent:'+col+'"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+escU(c.name)+'</b><span>'+cnt+'</span></span></button>';
+return '<button class="cat-card" onclick="goCat(\''+escJs(c.id)+'\')"><span class="cat-band" style="--dn-accent:'+col+'"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+dnCatName(c)+'</b><span>'+cnt+'</span></span></button>';
 }
 /* «فاتح دلوقتي» (better-features فكرة 5) — شارة الفاتح/المغلق على
 بطاقة التاجر، من closedStatus الحي اللي الخادم بيركبه على كل قراءة
@@ -30179,21 +30180,22 @@ var c = catOf(b.cat);
 /* News M1: same hidden gate as the category page — the vendor page
  of a hidden category shows the notice, unless the viewer is the
  owner or news is visible. (The vendor themself sees their own page.) */
-if(c && c.id==='news' && !(S.settings && S.settings.newsVisible) && !w4IsOwner() && !(b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId)) return '<div class="empty">قسم الأخبار والفعاليات مخفي دلوقتي بقرار من مالك المنصة.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">الرئيسية</button></div>';
+if(c && c.id==='news' && !(S.settings && S.settings.newsVisible) && !w4IsOwner() && !(b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId)) return '<div class="empty"><b>النشاط غير موجود.</b><br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>';
+if(!dnCatalogReady()&&typeof dnLoadCatalog==='function')dnLoadCatalog();
 /* R23 (X3): منتجات نشاط غير مفعّل (قيد المراجعة/موقوف) لا تظهر
  للعامة على صفحة النشاط — صاحب النشاط نفسه ومالك المنصة بس
  يريانها، مطابقةً لقاعدة الخادم (owner-or-admin معفى من 404).
  لوحة صاحب النشاط نفسه (vendorTab products) لا تمر من هنا أصلًا. */
 var w23OwnBizPage = (typeof w4IsOwner === 'function' && w4IsOwner()) || (b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId);
 var prods = (!b.active && !w23OwnBizPage) ? [] : S.products.filter(function(p){return p.biz===b.id && prodVisible(p);});
-var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+escJs(b.cat)+'\')">'+escU(c?c.name:'')+'</button> ‹ <span>'+escU(b.name)+'</span></nav>';
+var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+escJs(b.cat)+'\')">'+dnCatName(c)+'</button> ‹ <span>'+escU(b.name)+'</span></nav>';
 h += dnSelfOrderBlockedHTML(b);
 if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
 h += '<section class="card dn-fab-clearance-card" style="overflow:hidden">'
  + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n ' + dnAltAttrs(b.nameAr || b.name, b.nameEn) + ' style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
  + '<div class="biz-band" style="--dn-accent:'+safeColor(c?c.color:'')+';height:auto;padding:20px 18px">'
  + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
- + '<div><b style="font-size:1.3rem">'+escU(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+escU(c?c.name:'')+'</div></div></div>'
+ + '<div><b style="font-size:1.3rem">'+escU(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+dnCatName(c)+'</div></div></div>'
  + trustBadgeRowHTML(b.id)
  + '<div style="padding:16px 18px">'
  + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+escU(b.area)+'</span>'+bizDistanceLabelHTML(b)+'<span>'+icon('clock')+escU(b.hours)+'</span></div>'
@@ -30223,7 +30225,9 @@ h += '<div class="sec-head"><h2>'+(_isOutBiz ? 'حجز مكان الألعاب' 
  sits directly under the identity card — before the listing. */
 h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b, 'tx') : '');
 h += '<div class="sec-head" id="book-service"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة وطلب الخدمة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
-if(!prods.length && !dnCatalogReady()){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
+if(b.active&&!prods.length&&typeof refreshServerProducts==='function'){window.__dnBp=window.__dnBp||{};if(!window.__dnBp[b.id]){window.__dnBp[b.id]=1;var __bpDone=function(f){window.__dnBp[b.id]=2;if(f)window.__dnProductsFailed=true;if(view.page==='biz'&&view.biz===b.id)render();};refreshServerProducts(b.id).then(function(){__bpDone(false);},function(){__bpDone(true);});}}
+if(!prods.length&&(!dnCatalogReady()||window.__dnProductsPending||(window.__dnBp&&window.__dnBp[b.id]===1))){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
+else if(!prods.length&&window.__dnProductsFailed){ h += dnCatalogErrorHTML(); }
 else if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
 else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
 h += tryAlsoRowHTML(b.id);
@@ -30307,8 +30311,10 @@ refreshServerVendors().then(function(){ render(); });
 /* صفحة القسم: نموذج تعامل واضح، والأطباء بحجزهم في الأول */
 function renderCatPage(){
 var c = catOf(view.cat);
-if(!c){ if(!dnCatalogReady()) return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>القسم</span></nav>' + dnCatalogStateHTML('جاري تحميل القسم… هيظهر أول ما البيانات توصل.'); return '<div class="empty"><b>القسم غير موجود.</b><br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>'; }
-if(c.id==='news' && !(S.settings && S.settings.newsVisible)) return '<div class="empty">قسم الأخبار والفعاليات مخفي دلوقتي بقرار من مالك المنصة.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">الرئيسية</button></div>';
+var __nf='<div class="empty"><b>القسم غير موجود.</b><br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>';
+if(view.cat==='news'&&!(S.settings&&S.settings.newsVisible))return __nf;
+if(!dnCatalogReady()&&typeof dnLoadCatalog==='function')dnLoadCatalog();
+if(!c){if(!dnCatalogReady())return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>القسم</span></nav>'+dnCatalogStateHTML('جاري تحميل القسم… هيظهر أول ما البيانات توصل.');return __nf;}
 var list = S.businesses.filter(function(b){return b.cat===c.id && b.active && b.id!=='b-cls2' && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected';});
 /* «فاتح دلوقتي» — شريحة الفلتر بتخفي المقفولين دلوقتي من القائمة. */
 if(catOpenNowOnly) list = list.filter(function(b){ return isBizOpenNow(b); });
@@ -30342,12 +30348,12 @@ if(NEAR_SORT && NEAR_SORT.mode==='zone'){
  }
 return 0;
  });
-var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+escU(c.name)+'</span></nav>';
+var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+dnCatName(c)+'</span></nav>';
 /* R46 (owner-options S9): owner preview banner + way back to the
  panel. The extras banner (w46ReadOnlyExtras) sits further down
  with the extras themselves; this one is visible on arrival. */
 if(w46OwnerPreview()) h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>معاينة للمراجعة بس — صفحة القسم كما يراها المستخدم.</b> الحجز والطلب والنشر معطّلة هنا؛ الإدارة من لوحة التحكم.</span> <button class="btn btn-green btn-sm" onclick="w46ExitCatPreview()">عودة للوحة التحكم</button></div>';
-h += '<div class="cat-hero" style="--dn-accent:'+safeColor(c.color)+'"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+escU(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
+h += '<div class="cat-hero" style="--dn-accent:'+safeColor(c.color)+'"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+dnCatName(c)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
 if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل دلوقتي من لوحة الإدارة (المالك) — يظهر هنا للمراجعة بس، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
 var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
 /* T1-PATTERN6 (REVISE 2026-12-17): section landings are discovery
@@ -34188,6 +34194,7 @@ S.joinRequests = (list || []).map(srvVendorToJoinReq).concat(local);
 }
 function refreshServerJoinRequests(rerender, force){
 if(!(S.account && S.account.customerId)) return Promise.resolve();
+try{var __ex=[];[S.scopeVendorId].concat((S.meTeamMemberships||[]).map(function(m){return m.vendorId;})).forEach(function(id){if(id&&!bizOf(id)&&__ex.indexOf(id)<0)__ex.push(id);});__ex.forEach(function(id){apiGet('/vendors/'+encodeURIComponent(id)).then(function(v){if(v&&v.id&&!w9IsDeleted('vendor',v.id)){upsertBizFromServer(v);if(typeof role!=='undefined'&&role==='vendor')render();}}).catch(function(){});});}catch(e){}
 var reqs = [dnGetDeduped('/vendors?ownerId=' + encodeURIComponent(S.account.customerId), !!force)];
 /* W20-M1: استعلامات حالة الأنشطة (pending/approved/rejected) للمالك بس —
  بنفس شرط بوابة غلاف W11 حول GET /join-requests. الجلب بـ ownerId أعلاه
@@ -54075,7 +54082,7 @@ var r = (panel === 'vendor') ? 'vendor' : (panel === 'courier') ? 'courier' : 'a
  toast the wrapper shows, and stay where we are. */
 try{
 if(r === 'admin' && !(typeof w4IsOwner === 'function' && w4IsOwner()) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)) { toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; }
-if(r === 'vendor'){ var _cu = (typeof currentCustomer === 'function') ? currentCustomer() : null; var _owns = false; try{ _owns = !!(typeof S !== 'undefined' && S && S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; })); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } var _team = !!(typeof S !== 'undefined' && S.meTeamMemberships && S.meTeamMemberships.length); if(!(typeof accountActive === 'function' && accountActive()) || !((S.meRole === 'vendor') || (_cu && (_cu.onboardedBiz || _cu.sellerGrant)) || _owns || _team)){ toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; } }
+if(r === 'vendor'){ var _cu = (typeof currentCustomer === 'function') ? currentCustomer() : null; var _owns = false; try{ _owns = !!(typeof S !== 'undefined' && S && S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; })); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } var _team = !!(typeof S !== 'undefined' && ((S.meTeamMemberships && S.meTeamMemberships.length) || S.scopeVendorId)); if(!(typeof accountActive === 'function' && accountActive()) || !((S.meRole === 'vendor') || (_cu && (_cu.onboardedBiz || _cu.sellerGrant)) || _owns || _team)){ toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; } }
 if(r === 'courier'){ var _cu2 = (typeof currentCustomer === 'function') ? currentCustomer() : null; if(!(typeof accountActive === 'function' && accountActive()) || !((S.meRole === 'courier') || (_cu2 && (_cu2.courierId || _cu2.courierGrant)))){ toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; } }
  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 /* Courier identity: bind the panel to THIS session's courier before render. */
@@ -57980,7 +57987,7 @@ return false;
  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); return false; }
 }
 function dnLoadCatalog(){
-if(__dnCatalogLoaded) return Promise.resolve(true);
+if(__dnCatalogLoaded && !window.__dnProductsFailed) return Promise.resolve(true);
 if(__dnCatalogPromise) return __dnCatalogPromise;
 try{ if(window.__dnCatalogRetryAt === 0) __dnCatalogRetryAt = 0; }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 if(Date.now() < __dnCatalogRetryAt) return Promise.resolve(false);
