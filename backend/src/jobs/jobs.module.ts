@@ -1216,6 +1216,21 @@ export class JobsService {
           .where('j.id = :id', { id })
           .getOne();
         if (!locked) return 'gone' as const;
+        // ADV9-JS-FU delete-frozen-lock: frozen was only pre-checked
+        // unlocked — a freeze committing in the window still let the
+        // vendor delete/close. Lock the vendor row (job -> vendor,
+        // the applyJob/updateJob order) and re-prove; admin exempt.
+        if (user.role !== 'admin') {
+          const vendorRepo = tx.getRepository(Vendor);
+          if (typeof vendorRepo.createQueryBuilder === 'function') {
+            const lockedVendor = await vendorRepo
+              .createQueryBuilder('v')
+              .setLock('pessimistic_write')
+              .where('v.id = :id', { id: locked.vendorId })
+              .getOne();
+            if (lockedVendor) assertActivityNotFrozen(lockedVendor);
+          }
+        }
         const n = await tx
           .getRepository(JobApplication)
           .count({ where: { jobId: id } });
@@ -2080,10 +2095,43 @@ export class JobsService {
       throw new ConflictException(
         'ماينفعش تنقل طلب التقديم من الحالة دي للحالة دي مباشرة — رجّعه قيد المراجعة الأول',
       );
-    const upd = await this.apps.update(
-      { id: a.id, status: a.status },
-      { status: dto.status },
-    );
+    // ADV9-JS-FU decide-frozen-lock: frozen was only pre-checked
+    // unlocked — a freeze committing in the window still let the
+    // vendor decide applications. Lock job -> vendor (the
+    // applyJob order), re-prove frozen on the locked vendor row,
+    // then CAS the application inside the same transaction.
+    let upd: { affected?: number | null };
+    if (typeof this.ds?.transaction === 'function') {
+      upd = await this.ds.transaction(async (tx) => {
+        const jobRepo = tx.getRepository(Job);
+        if (typeof jobRepo.createQueryBuilder === 'function') {
+          await jobRepo
+            .createQueryBuilder('j')
+            .setLock('pessimistic_write')
+            .where('j.id = :id', { id: j.id })
+            .getOne();
+        }
+        if (user.role !== 'admin') {
+          const vendorRepo = tx.getRepository(Vendor);
+          if (typeof vendorRepo.createQueryBuilder === 'function') {
+            const lockedVendor = await vendorRepo
+              .createQueryBuilder('v')
+              .setLock('pessimistic_write')
+              .where('v.id = :id', { id: j.vendorId })
+              .getOne();
+            if (lockedVendor) assertActivityNotFrozen(lockedVendor);
+          }
+        }
+        return tx
+          .getRepository(JobApplication)
+          .update({ id: a.id, status: a.status }, { status: dto.status });
+      });
+    } else {
+      upd = await this.apps.update(
+        { id: a.id, status: a.status },
+        { status: dto.status },
+      );
+    }
     if (!upd.affected)
       throw new ConflictException(
         'طلب التقديم اتغيّر أو اتسحب — حدّث الصفحة وحاول تاني',
