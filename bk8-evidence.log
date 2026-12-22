@@ -298,3 +298,5 @@ Snapshots:   0 total
 Time:        8.818 s
 Ran all test suites matching src/sections7-adv7-fix-20261221.spec.ts|src/bookings8-adv8.spec.ts|src/bookings7-adv7.spec.ts.
 --- STEP jest-specs exit=0 duration_s=10 ---
+evidence push exit=0 at 2026-12-22T01:34:16Z
+=== bk8 proof done 2026-12-22T01:34:16Z ===
