@@ -4462,9 +4462,11 @@ export class FinanceService {
             })
           : [];
         const codOk = (o: Order) =>
+          o.paymentMethod != null &&
           ['cash_on_delivery', 'cash_on_site'].includes(o.paymentMethod) &&
           o.status === 'delivered' &&
-          (!scope.vendorIds || scope.vendorIds.includes(o.vendorId)) &&
+          (!scope.vendorIds ||
+            (o.vendorId != null && scope.vendorIds.includes(o.vendorId))) &&
           (scope.kind !== 'customer' || o.userId === scope.customerId);
         const merged = new Map<string, Order>();
         for (const o of byUpdated.slice(0, LEDGER_SCAN_CAP))
