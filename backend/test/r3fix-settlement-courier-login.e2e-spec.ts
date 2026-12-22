@@ -291,8 +291,18 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     });
     await client.connect();
     try {
+      // Backdate 2 months too: commission accrues by transaction
+      // month (order createdAt), and the D122 runs below statement
+      // the current + previous month — both must be able to claim
+      // the same owed (future periods are refused, P2-2, so the
+      // accrual itself has to be in the past for the race to be
+      // real, as it was with the old 2098 periods).
       const upd = await client.query(
-        "UPDATE orders SET status = 'delivered' WHERE id = $1",
+        `UPDATE orders
+            SET status = 'delivered',
+                "createdAt" = NOW() - interval '2 months',
+                "paidAt" = NOW() - interval '2 months'
+          WHERE id = $1`,
         [orderId],
       );
       expect(upd.rowCount).toBe(1);
@@ -418,7 +428,14 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   it('D122/D205: concurrent commission settlement runs = one statement, one notification, zero 500 (safe-skip losers)', async () => {
     const v = await makeCommissionVendor();
-    const period = '2098-01';
+    // P2-2: a future period is refused 400 by the manual run — the
+    // old 2098 fixture predates that guard. Current Cairo month is
+    // allowed; the vendor is fresh, so no statement exists yet.
+    const period = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+    })
+      .format(new Date())
+      .slice(0, 7);
     const runs = await Promise.all(
       Array.from({ length: 4 }, () =>
         req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
@@ -461,12 +478,21 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   it('D122-adjacent: concurrent runs for two different periods statement the same owed only once', async () => {
     const v = await makeCommissionVendor();
+    // Current + previous Cairo month (future periods are 400, P2-2).
+    const nowCairo = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo',
+    }).format(new Date());
+    const [y, m] = nowCairo.split('-').map(Number);
+    const prev = new Date(Date.UTC(y, m - 2, 1));
+    const prevPeriod = `${prev.getUTCFullYear()}-${String(
+      prev.getUTCMonth() + 1,
+    ).padStart(2, '0')}`;
     const runs = await Promise.all([
       req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
-        period: '2098-02',
+        period: nowCairo.slice(0, 7),
       }),
       req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
-        period: '2098-03',
+        period: prevPeriod,
       }),
     ]);
     for (const r of runs) expect([200, 201]).toContain(r.status);

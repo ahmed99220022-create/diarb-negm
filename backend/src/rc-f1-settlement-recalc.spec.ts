@@ -259,6 +259,28 @@ describe('RC-F1 settlement server recalculation', () => {
     ).rejects.toThrow(/محصّل لدى المنصة/);
   });
 
+  it('duplicate create after a review reserve is 409, not net-zero 400', async () => {
+    // The review row reserves the whole platform-held amount, so
+    // the duplicate recomputes net 0. The honest answer is the
+    // existing settlement (409) — concurrent losers and sequential
+    // retries alike — never "nothing collected" (400).
+    const { svc } = build(
+      { Order: [orderRow()], Booking: [], RefundRequest: [], Settlement: [] },
+      { accrued: 0, paid: 0 },
+    );
+    const created = await svc.create(admin, {
+      vendorId: VID,
+      period: '2026-12',
+    });
+    expect(created).toMatchObject({ net: 1000, status: 'review' });
+    await expect(
+      svc.create(admin, { vendorId: VID, period: '2026-12' }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      svc.create(admin, { vendorId: VID, period: '2026-12' }),
+    ).rejects.toThrow(/قيد المراجعة بالفعل/);
+  });
+
   it('blocks overlapping paid/review periods and legacy undated review with 409', async () => {
     const overlap = build({
       Order: [orderRow()],

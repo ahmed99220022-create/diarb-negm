@@ -384,7 +384,17 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
   // Deliver an order whose delivery job already exists (paid online:
   // confirm-payment created it; COD: vendor confirm created it)
   // through the real courier stages + customer code.
-  async function deliverViaCourier(orderId: string) {
+  async function deliverViaCourier(orderId: string, vendorPrepZero = false) {
+    if (vendorPrepZero) {
+      // التاجر يجهّز فورًا: مهمة الطلب المدفوع readyAt بعد تجهيز
+      // التاجر الافتراضي، والاستلام قبل الجاهزية 400 — prepMinutes
+      // صفر عند التجهيز يعيد حساب جاهزية المهمة pending.
+      const prep = await req('PATCH', `/orders/${orderId}/status`, vTok, {
+        status: 'preparing',
+        prepMinutes: 0,
+      });
+      expect([200, 201]).toContain(prep.status);
+    }
     const pool = await get('/deliveries?status=pending', owner);
     expect(pool.status).toBe(200);
     const job = must(
@@ -523,7 +533,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // الطلب (أ) يُسلَّم فعليًا بالمندوب: التسوية لا تصرف مالًا
     // محصّلًا لدى المنصة إلا بعد الاستحقاق (delivered) — التسليم
     // الحقيقي هنا، وجلسة البطاقة المسوّاة تُزرع لاحقًا عند (و).
-    await deliverViaCourier(orderA.id);
+    await deliverViaCourier(orderA.id, true);
     const orderAAmount = Number(orderA.onlinePayableTotal ?? orderA.total);
     expect(orderAAmount).toBe(120);
 

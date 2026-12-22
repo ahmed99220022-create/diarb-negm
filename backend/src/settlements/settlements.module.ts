@@ -910,10 +910,6 @@ export class SettlementsService {
           periodStart,
           periodEnd,
         );
-        if (calc.net === 0)
-          throw new BadRequestException(
-            `مفيش مبلغ محصّل لدى المنصة يتصرف للنشاط ده — الصافي المحسوب ${calc.net} جنيه. مبيعات النشاط بيحصّلها التاجر بنفسه من العميل، والتسوية بتصرف بس اللي المنصة حصّلته فعلًا (بطاقة)، والعمولة المستحقة بتتدفع من مستحقات العمولة لوحدها`,
-          );
         // Adv4 P1-5: negative net is a clawback DEBT record
         // (chargeback/refund after payout), not a refusal — the
         // debt used to be unrecordable and invisible. It is
@@ -965,6 +961,17 @@ export class SettlementsService {
             );
           }
         }
+        // Duplicate/conflict checks run BEFORE the net-zero
+        // refusal: a review settlement reserves the whole held
+        // amount, so a duplicate create (concurrent loser or
+        // sequential retry) recomputes net 0 — refusing it as
+        // "nothing platform-collected" (400) hid the real answer,
+        // an existing settlement for this period (409), and broke
+        // create idempotency semantics under calc v2.
+        if (calc.net === 0)
+          throw new BadRequestException(
+            `مفيش مبلغ محصّل لدى المنصة يتصرف للنشاط ده — الصافي المحسوب ${calc.net} جنيه. مبيعات النشاط بيحصّلها التاجر بنفسه من العميل، والتسوية بتصرف بس اللي المنصة حصّلته فعلًا (بطاقة)، والعمولة المستحقة بتتدفع من مستحقات العمولة لوحدها`,
+          );
         const repo = tx.getRepository(Settlement);
         const saved = await repo.save(
           repo.create({
