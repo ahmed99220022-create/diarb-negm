@@ -2010,25 +2010,36 @@ export class CatalogService {
     // R35 (F-LocalOnly, D-71): the frontend blocks deleting a category
     // in use, but the server must not trust that — deleting a category
     // vendors point at would orphan them. Same guard, server-side.
-    const used = await this.vendors.count({ where: { categoryId: id } });
-    if (used > 0)
-      throw new ConflictException(
-        `القسم ده مستخدم في ${used} نشاط — ماينفعش يتمسح`,
-      );
-    await this.cats.remove(c);
-    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'category.deleted',
-        resourceType: 'category',
-        resourceId: id,
-        resourceName: c.nameAr,
-        details: { nameAr: c.nameAr },
-      }),
-    );
+    // Lighter-races: lock the category row and re-prove the in-use
+    // guard inside the delete transaction (a vendor pointed at it
+    // after the outer read must not be orphaned); audit in-tx.
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Category, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('القسم غير موجود');
+      const used = await tx
+        .getRepository(Vendor)
+        .count({ where: { categoryId: id } });
+      if (used > 0)
+        throw new ConflictException(
+          `القسم ده مستخدم في ${used} نشاط — ماينفعش يتمسح`,
+        );
+      await tx.getRepository(Category).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          actorName: actor?.fullName ?? null,
+          action: 'category.deleted',
+          resourceType: 'category',
+          resourceId: id,
+          resourceName: locked.nameAr,
+          details: { nameAr: locked.nameAr },
+        }),
+      );
+    });
     return { deleted: true };
   }
 
@@ -7398,48 +7409,61 @@ export class CatalogService {
         await this.people.assertFirstSubscriptionPaid(v.id);
     }
     // Food-extra F-12: refuse deleting ordered/booked product.
-    const [itemRefs, bookingRefs] = await Promise.all([
-      this.ds.getRepository(OrderItem).count({ where: { productId: id } }),
-      this.ds.getRepository(Booking).count({ where: { productId: id } }),
-    ]);
-    if (itemRefs > 0 || bookingRefs > 0) {
-      throw new ConflictException(
-        'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
+    // Lighter-races: lock the product row and re-count order/booking
+    // references inside the delete transaction (a reference landing
+    // after the outer read must not be orphaned); audit in-tx.
+    const actor = await this.users.findOne({ where: { id: ownerId } });
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Product, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المنتج غير موجود');
+      if (locked.vendorId !== p.vendorId)
+        throw new ConflictException(
+          'المنتج اتنقل لنشاط تاني — حدّث الصفحة وحاول تاني',
+        );
+      const [itemRefs, bookingRefs] = await Promise.all([
+        tx.getRepository(OrderItem).count({ where: { productId: id } }),
+        tx.getRepository(Booking).count({ where: { productId: id } }),
+      ]);
+      if (itemRefs > 0 || bookingRefs > 0) {
+        throw new ConflictException(
+          'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
+        );
+      }
+      // Services-extra P2-2: open quotes withdrawn with it.
+      try {
+        await tx.query(
+          `UPDATE service_request_quotes SET status = 'withdrawn'
+            WHERE "productId" = $1 AND status = 'open'`,
+          [locked.id],
+        );
+      } catch {
+        /* best effort — submitQuote also self-heals orphan quotes */
+      }
+      await tx.getRepository(Product).delete({ id });
+      // R64 (D5) — editedBy يفرّق حذف التاجر عن حذف المالك؛ الدور
+      // يُقرأ من قاعدة البيانات لا من الـ JWT. أسماء فقط.
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: ownerId,
+          actorName: actor?.fullName ?? null,
+          action: 'product.deleted',
+          resourceType: 'product',
+          resourceId: id,
+          resourceName: locked.nameAr,
+          details: {
+            nameAr: locked.nameAr,
+            vendorId: locked.vendorId,
+            editedBy: actor?.role === 'admin' ? 'owner' : 'vendor',
+          },
+        }),
       );
-    }
-    // Services-extra P2-2: open quotes withdrawn with it.
-    try {
-      await this.ds.query(
-        `UPDATE service_request_quotes SET status = 'withdrawn'
-          WHERE "productId" = $1 AND status = 'open'`,
-        [p.id],
-      );
-    } catch {
-      /* best effort — submitQuote also self-heals orphan quotes */
-    }
-    await this.products.remove(p);
+    });
     // R64 Path A (D19) + P2-7 — صورة المنتج تُحذف معه فقط لو مفيش
     // سجل تاني بيستخدمها (نسخة منتج بتشارك نفس الرابط).
     await this.cleanupProductPhoto(p.imageUrl, [v.ownerId, ownerId]);
-    // R64 (D5) — صف تدقيق بعد الحذف. editedBy يفرّق حذف التاجر لمنتجه
-    // عن حذف المالك (نمط R63): الدور يُقرأ من قاعدة البيانات لا من
-    // الـ JWT. التفاصيل: أسماء فقط.
-    const actor = await this.users.findOne({ where: { id: ownerId } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: ownerId,
-        actorName: actor?.fullName ?? null,
-        action: 'product.deleted',
-        resourceType: 'product',
-        resourceId: id,
-        resourceName: p.nameAr,
-        details: {
-          nameAr: p.nameAr,
-          vendorId: p.vendorId,
-          editedBy: actor?.role === 'admin' ? 'owner' : 'vendor',
-        },
-      }),
-    );
     return { deleted: true };
   }
   async comparePrices(nameAr: string) {

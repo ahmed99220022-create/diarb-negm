@@ -961,25 +961,35 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('الدور غير موجود');
-    const holders = await this.users.count({
-      where: [{ customRoleId: id }, { customRoleId: r.name }],
-    });
-    if (holders > 0) {
-      throw new ConflictException(
-        `الدور «${r.name}» مُسند لـ${holders} مستخدم — اسحبه منهم الأول`,
+    // Lighter-races: lock the role row and re-count holders inside
+    // the delete transaction (assignment landing after the outer
+    // read must not dangle); audit in-tx.
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(RoleEntity, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('الدور غير موجود');
+      const holders = await tx.getRepository(User).count({
+        where: [{ customRoleId: id }, { customRoleId: locked.name }],
+      });
+      if (holders > 0) {
+        throw new ConflictException(
+          `الدور «${locked.name}» مُسند لـ${holders} مستخدم — اسحبه منهم الأول`,
+        );
+      }
+      await tx.getRepository(RoleEntity).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          action: 'role.deleted',
+          resourceType: 'role',
+          resourceId: id,
+          resourceName: locked.name,
+          details: { permissions: locked.permissions },
+        }),
       );
-    }
-    await this.roles.remove(r);
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        action: 'role.deleted',
-        resourceType: 'role',
-        resourceId: id,
-        resourceName: r.name,
-        details: { permissions: r.permissions },
-      }),
-    );
+    });
     return { deleted: true };
   }
   /** Fix round 15 (R-10 / D-ROL-3) — resolve a role identifier by

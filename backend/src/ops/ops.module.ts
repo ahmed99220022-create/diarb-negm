@@ -7647,15 +7647,35 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإدارة غير موجودة');
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('الإدارة غير موجودة');
-    const used = await this.employees.count({ where: { departmentId: id } });
-    if (used > 0)
-      throw new BadRequestException(
-        `الإدارة دي فيها ${used} موظف — انقلهم الأول`,
+    // Lighter-races: lock the department row and re-count employees
+    // inside the delete transaction; audit in-tx (same fields log()
+    // wrote: resourceName = nameAr).
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Department, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('الإدارة غير موجودة');
+      const used = await tx
+        .getRepository(Employee)
+        .count({ where: { departmentId: id } });
+      if (used > 0)
+        throw new BadRequestException(
+          `الإدارة دي فيها ${used} موظف — انقلهم الأول`,
+        );
+      await tx.getRepository(Department).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'department.deleted',
+          resourceType: 'department',
+          resourceId: id,
+          resourceName: locked.nameAr,
+          details: { nameAr: locked.nameAr },
+        }),
       );
-    await this.departments.remove(d);
-    // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
-    await this.log(user.id, 'department.deleted', 'department', id, {
-      nameAr: d.nameAr,
     });
     return { deleted: true };
   }
@@ -8100,8 +8120,33 @@ export class OpsService {
     if (await isManagerOf(this.ds, user.id, e.userId)) {
       throw new ForbiddenException('ممنوع تمسح سجل مديرك — حماية التسلسل');
     }
-    const activity = await this.empActivity.delete({ employeeId: id });
-    await this.employees.remove(e);
+    // Lighter-races: lock the employee row and re-prove the
+    // terminated-only guard (and linked-admin guard) on locked
+    // rows inside the delete transaction; activity cleanup, role
+    // clearing, delete and audit in the same transaction.
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    const { activityDeleted, roleCleared } = await this.ds.transaction(
+      async (tx) => {
+        const locked = await tx.findOne(Employee, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) throw new NotFoundException('الموظف غير موجود');
+        if (locked.userId !== e.userId)
+          throw new ConflictException(
+            'سجل الموظف اتغيّر — حدّث الصفحة وحاول تاني',
+          );
+        if (locked.accountStatus !== 'terminated')
+          throw new ConflictException('مسح سجل الموظف للمنتهية خدمته بس');
+        const linkedLocked = await tx
+          .getRepository(User)
+          .findOne({ where: { id: locked.userId } });
+        if (linkedLocked?.role === 'admin')
+          throw new ForbiddenException('ماينفعش مسح مالك المنصة');
+        const activity = await tx
+          .getRepository(EmployeeActivity)
+          .delete({ employeeId: id });
+        await tx.getRepository(Employee).delete({ id });
     // Fix round 26 (W7) — the deleted record was the ONLY thing that
     // made this user "an employee": leaving users.customRoleId set
     // left the directory badge (which reads the live customRoleId
@@ -8118,30 +8163,46 @@ export class OpsService {
     // to delete. The other paths need no change: deleteUser removes
     // the user row itself, and deleteRole already 409s while any
     // user holds the role.
-    let roleCleared = false;
-    if (linked && linked.customRoleId) {
-      roleCleared = true;
-      linked.customRoleId = null;
-      linked.scopeVendorId = null;
-      linked.customRoleExpiresAt = null;
-      await this.users.save(linked);
-    }
+        let roleCleared = false;
+        if (linkedLocked && linkedLocked.customRoleId) {
+          roleCleared = true;
+          linkedLocked.customRoleId = null;
+          linkedLocked.scopeVendorId = null;
+          linkedLocked.customRoleExpiresAt = null;
+          await tx.getRepository(User).save(linkedLocked);
+        }
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: user.id,
+            actorName: actor?.fullName ?? null,
+            action: 'employee.deleted',
+            resourceType: 'employee',
+            resourceId: id,
+            resourceName: null,
+            details: {
+              userId: locked.userId,
+              jobTitle: locked.jobTitle,
+              roleCleared,
+            },
+          }),
+        );
+        return {
+          activityDeleted: activity.affected ?? 0,
+          roleCleared,
+        };
+      },
+    );
     try {
       this.realtime?.closeUser(e.userId, 'permissions-changed');
     } catch {
       /* */
     }
-    await this.log(user.id, 'employee.deleted', 'employee', id, {
-      userId: e.userId,
-      jobTitle: e.jobTitle,
-      roleCleared,
-    });
     return {
       deleted: true,
       employeeId: id,
       userId: e.userId,
       jobTitle: e.jobTitle,
-      activityDeleted: activity.affected ?? 0,
+      activityDeleted,
       roleCleared,
     };
   }

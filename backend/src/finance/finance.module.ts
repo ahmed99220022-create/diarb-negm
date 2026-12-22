@@ -4644,23 +4644,42 @@ export class FinanceService {
     // الميزانية تشير للفئة، فمسحها كان سيترك ميزانية يتيمة بلا اسم.
     // DB hardening: recurring rules also reference the category —
     // deleting it orphaned them (the guard counted costs+budgets only).
-    const used =
-      (await this.costs.count({ where: { categoryId: id } })) +
-      (await this.budgets.count({ where: { categoryId: id } })) +
-      (await this.recRules.count({ where: { categoryId: id } }));
-    if (used > 0)
-      throw new BadRequestException(
-        'التصنيف ده مستخدم في مصروفات — ماينفعش يتمسح',
+    // Lighter-races: lock the category row and re-count costs /
+    // budgets / recurring rules inside the delete transaction;
+    // audit in-tx (same fields logExpense() wrote).
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(ExpenseCategory, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('القسم غير موجود');
+      const used =
+        (await tx
+          .getRepository(PlatformCost)
+          .count({ where: { categoryId: id } })) +
+        (await tx.getRepository(Budget).count({ where: { categoryId: id } })) +
+        (await tx
+          .getRepository(RecurringExpenseRule)
+          .count({ where: { categoryId: id } }));
+      if (used > 0)
+        throw new BadRequestException(
+          'التصنيف ده مستخدم في مصروفات — ماينفعش يتمسح',
+        );
+      const delCat = await tx.getRepository(ExpenseCategory).delete({ id });
+      if (!delCat.affected) throw new NotFoundException('القسم غير موجود');
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'expense.category_deleted',
+          resourceType: 'expense_category',
+          resourceId: id,
+          resourceName: locked.name,
+          details: { name: locked.name },
+        }),
       );
-    const delCat = await this.expenseCats.delete({ id });
-    if (!delCat.affected) throw new NotFoundException('القسم غير موجود');
-    await this.logExpense(
-      user,
-      'expense.category_deleted',
-      'expense_category',
-      id,
-      { name: row.name },
-    );
+    });
     return { deleted: true };
   }
 

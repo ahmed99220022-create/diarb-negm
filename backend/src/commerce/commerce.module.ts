@@ -30649,39 +30649,50 @@ export class CommerceService {
       throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
-    if (['pending', 'cash_pending_admin', 'disputed'].includes(r.status)) {
-      throw new ConflictException(
-        'مينفعش حذف طلب الاسترداد ده وهو لسه ما اتسوّاش — اعتمده أو ارفضه أو سوّيه الأول.',
-      );
-    }
-    // Finance audit #18: deleting an approved/settled refund erased
-    // it from the cumulative cap, reopening a second full refund.
-    // Only rejected / zero rows are deletable; money rows are ledger
-    // history and stay.
-    if (r.status !== 'rejected' && Number(r.amount) > 0) {
-      throw new ConflictException(
-        'مينفعش حذف استرداد معتمد أو مسوّى — ده سجل مال وسقفه بيتحسب منه',
-      );
-    }
-    await this.refunds.remove(r);
+    // Lighter-races: lock the refund row and re-prove both money
+    // guards on the locked row inside the delete transaction (a
+    // rejected row approved after the outer read is ledger history
+    // and must stay — Finance audit #18); audit in-tx.
     const actor = await this.users.findOne({ where: { id: user.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: user.id,
-        actorName: actor?.fullName ?? null,
-        action: 'refund.deleted',
-        resourceType: 'refund_request',
-        resourceId: id,
-        resourceName: r.requestNumber,
-        details: {
-          requestNumber: r.requestNumber,
-          kind: r.kind,
-          status: r.status,
-          vendorId: r.vendorId,
-        },
-      }),
-    );
-    return { deleted: true, refundId: id, requestNumber: r.requestNumber };
+    const requestNumber = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(RefundRequest, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked)
+        throw new NotFoundException('طلب الاسترداد غير موجود');
+      if (
+        ['pending', 'cash_pending_admin', 'disputed'].includes(locked.status)
+      ) {
+        throw new ConflictException(
+          'مينفعش حذف طلب الاسترداد ده وهو لسه ما اتسوّاش — اعتمده أو ارفضه أو سوّيه الأول.',
+        );
+      }
+      if (locked.status !== 'rejected' && Number(locked.amount) > 0) {
+        throw new ConflictException(
+          'مينفعش حذف استرداد معتمد أو مسوّى — ده سجل مال وسقفه بيتحسب منه',
+        );
+      }
+      await tx.getRepository(RefundRequest).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'refund.deleted',
+          resourceType: 'refund_request',
+          resourceId: id,
+          resourceName: locked.requestNumber,
+          details: {
+            requestNumber: locked.requestNumber,
+            kind: locked.kind,
+            status: locked.status,
+            vendorId: locked.vendorId,
+          },
+        }),
+      );
+      return locked.requestNumber;
+    });
+    return { deleted: true, refundId: id, requestNumber };
   }
 
   /** R64 (D1-5) — حذف إيصال دفع واحد (مالك فقط، نمط F6). الإيصال

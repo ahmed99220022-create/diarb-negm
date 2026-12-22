@@ -1997,44 +1997,72 @@ export class PeopleService {
         );
       }
     }
-    const allCouriers = await this.couriers.find();
-    const mine = allCouriers.filter(
-      (cur) =>
-        cur.companyId === id ||
-        (cur.company ?? '').trim().toLowerCase() ===
-          c.name.trim().toLowerCase(),
-    );
-    for (const cur of mine) {
-      cur.companyId = null;
-      cur.company = null;
-      cur.affiliationSource = null;
-      await this.couriers.save(cur);
-    }
-    // فكرة 2: صفوف فريق «موظف توصيل» عند نشاط الشركة تتشال معها —
-    // المندوب بقى حر، فما يفضلش ظاهر كموظف عند نشاط ما عادش شركته.
-    if (c.vendorId && mine.length) {
-      await this.team.delete({
-        vendorId: c.vendorId,
-        userId: In(mine.map((x) => x.userId)),
-        role: 'courier',
+    // Lighter-races: lock the company row and re-prove the money
+    // guard (payment ledger + delivered snapshots) inside the
+    // delete transaction — a payment/snapshot landing after the
+    // outer billing read must not lose its company; courier unlink,
+    // team/rate cleanup, delete and audit in the same transaction.
+    const actorName = await this.auditActorName(admin.id);
+    const mineCount = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(DeliveryCompany, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
       });
-    }
-    await this.companyRateHistory.delete({ companyId: id });
-    // Finance audit #24: payment ledger rows survive company
-    // deletion (money history must not vanish with the company).
-    await this.companies.remove(c);
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: await this.auditActorName(admin.id),
-        action: 'delivery_company.deleted',
-        resourceType: 'delivery_company',
-        resourceId: id,
-        resourceName: c.name,
-        details: { company: c.name, count: mine.length },
-      }),
-    );
-    return { deleted: true, company: c.name, count: mine.length };
+      if (!locked)
+        throw new NotFoundException('شركة التوصيل غير موجودة');
+      const paymentsCount = await tx
+        .getRepository(DeliveryCompanyPayment)
+        .count({ where: { companyId: id } });
+      const snapshotCount = await tx
+        .getRepository(Delivery)
+        .count({ where: { companyIdSnapshot: id } });
+      if (paymentsCount > 0 || snapshotCount > 0) {
+        throw new ConflictException(
+          'ماينفعش تمسح شركة توصيل عليها مستحقات أو سجل دفعات/توصيلات — سوّي مستحقاتها ووقّفها بدل الحذف عشان سجل المال يفضل',
+        );
+      }
+      const allCouriers = await tx.getRepository(Courier).find();
+      const mine = allCouriers.filter(
+        (cur) =>
+          cur.companyId === id ||
+          (cur.company ?? '').trim().toLowerCase() ===
+            locked.name.trim().toLowerCase(),
+      );
+      for (const cur of mine) {
+        cur.companyId = null;
+        cur.company = null;
+        cur.affiliationSource = null;
+        await tx.getRepository(Courier).save(cur);
+      }
+      // فكرة 2: صفوف فريق «موظف توصيل» عند نشاط الشركة تتشال معها —
+      // المندوب بقى حر، فما يفضلش ظاهر كموظف عند نشاط ما عادش شركته.
+      if (locked.vendorId && mine.length) {
+        await tx.getRepository(VendorTeamMember).delete({
+          vendorId: locked.vendorId,
+          userId: In(mine.map((x) => x.userId)),
+          role: 'courier',
+        });
+      }
+      await tx
+        .getRepository(DeliveryCompanyRateHistory)
+        .delete({ companyId: id });
+      // Finance audit #24: payment ledger rows survive company
+      // deletion (money history must not vanish with the company).
+      await tx.getRepository(DeliveryCompany).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          actorName,
+          action: 'delivery_company.deleted',
+          resourceType: 'delivery_company',
+          resourceId: id,
+          resourceName: locked.name,
+          details: { company: locked.name, count: mine.length },
+        }),
+      );
+      return mine.length;
+    });
+    return { deleted: true, company: c.name, count: mineCount };
   }
   /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
    *  الدفعات. `from`/`to` بصيغة YYYY-MM-DD تضيّق النطاق. المالك فقط. */
@@ -4291,50 +4319,70 @@ export class PeopleService {
     // or apologize it) and nulled his whole delivered history.
     // Refuse while a job is live; the owner reassigns/apologizes
     // first. A pending offer is fine to unlink (back to pool).
-    const liveJob = await this.deliveries.findOne({
-      where: [
-        { courierId: id, status: 'accepted' },
-        { courierId: id, status: 'picked_up' },
-        { courierId: id, status: 'on_way' },
-      ],
-    });
-    if (liveJob) {
-      throw new ConflictException(
-        'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل حذف حسابه',
-      );
-    }
-    // Preserve history: backfill accept-time snapshots (legacy rows)
-    // before unlinking, so delivered rows keep his name + company
-    // for billing/display after the record is gone.
-    await this.deliveries.update(
-      { courierId: id, courierNameSnapshot: IsNull() },
-      { courierNameSnapshot: linkedUser?.fullName ?? null },
-    );
-    await this.deliveries.update(
-      { courierId: id, companyIdSnapshot: IsNull(), status: 'delivered' },
-      {
-        companyIdSnapshot: c.companyId ?? null,
-        companyNameSnapshot: c.company ?? null,
-      },
-    );
-    await this.deliveries.update({ courierId: id }, { courierId: null });
-    await this.couriers.remove(c);
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        action: 'courier.deleted',
-        resourceType: 'courier',
-        resourceId: id,
-      }),
-    );
-    const u = await this.users.findOne({ where: { id: userId } });
-    if (u && u.role === 'courier' && !u.customRoleId) {
-      const remaining = await this.couriers.count({ where: { userId } });
-      if (remaining === 0) {
-        u.role = 'customer';
-        await this.users.save(u);
+    // Lighter-races: lock the courier row and re-prove the live-job
+    // guard inside the delete transaction (a job accepted after the
+    // outer read must not be stranded); snapshot backfill, unlink,
+    // delete, audit and role demotion all in the same transaction.
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Courier, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المندوب غير موجود');
+      if (locked.userId !== c.userId)
+        throw new ConflictException(
+          'سجل المندوب اتغيّر — حدّث الصفحة وحاول تاني',
+        );
+      const liveJob = await tx.getRepository(Delivery).findOne({
+        where: [
+          { courierId: id, status: 'accepted' },
+          { courierId: id, status: 'picked_up' },
+          { courierId: id, status: 'on_way' },
+        ],
+      });
+      if (liveJob) {
+        throw new ConflictException(
+          'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل حذف حسابه',
+        );
       }
-    }
+      // Preserve history: backfill accept-time snapshots (legacy
+      // rows) before unlinking, so delivered rows keep his name +
+      // company for billing/display after the record is gone.
+      const deliveries = tx.getRepository(Delivery);
+      await deliveries.update(
+        { courierId: id, courierNameSnapshot: IsNull() },
+        { courierNameSnapshot: linkedUser?.fullName ?? null },
+      );
+      await deliveries.update(
+        { courierId: id, companyIdSnapshot: IsNull(), status: 'delivered' },
+        {
+          companyIdSnapshot: locked.companyId ?? null,
+          companyNameSnapshot: locked.company ?? null,
+        },
+      );
+      await deliveries.update({ courierId: id }, { courierId: null });
+      await tx.getRepository(Courier).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          action: 'courier.deleted',
+          resourceType: 'courier',
+          resourceId: id,
+        }),
+      );
+      const u = await tx
+        .getRepository(User)
+        .findOne({ where: { id: userId } });
+      if (u && u.role === 'courier' && !u.customRoleId) {
+        const remaining = await tx
+          .getRepository(Courier)
+          .count({ where: { userId } });
+        if (remaining === 0) {
+          u.role = 'customer';
+          await tx.getRepository(User).save(u);
+        }
+      }
+    });
     // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
     await this.notify(
       userId,

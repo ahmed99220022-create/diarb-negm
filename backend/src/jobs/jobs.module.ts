@@ -751,18 +751,44 @@ export class JobsService {
     }
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     if (v) assertActivityNotFrozen(v, user.role === 'admin');
-    const appCount = await this.apps.count({ where: { jobId: id } });
-    if (appCount > 0) {
-      throw new ConflictException(
-        `ماينفعش تمسح وظيفة عليها ${appCount} طلب تقديم — راجعهم الأول`,
+    // Lighter-races: lock the job row and re-count applications
+    // inside the delete transaction; audit in-tx (same fields log()
+    // wrote: resourceName = title).
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Job, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('الوظيفة غير موجودة');
+      if (locked.vendorId !== j.vendorId)
+        throw new ConflictException(
+          'الوظيفة اتنقلت لنشاط تاني — حدّث الصفحة وحاول تاني',
+        );
+      const appCount = await tx
+        .getRepository(JobApplication)
+        .count({ where: { jobId: id } });
+      if (appCount > 0) {
+        throw new ConflictException(
+          `ماينفعش تمسح وظيفة عليها ${appCount} طلب تقديم — راجعهم الأول`,
+        );
+      }
+      await tx.getRepository(Job).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'job.deleted',
+          resourceType: 'job',
+          resourceId: id,
+          resourceName: locked.title,
+          details: {
+            title: locked.title,
+            vendorId: locked.vendorId,
+            editedBy: user.role === 'admin' ? 'owner' : 'vendor',
+          },
+        }),
       );
-    }
-    await this.jobs.remove(j);
-    // R64 (D5) — صف تدقيق بعد الحذف.
-    await this.log(user.id, 'job.deleted', 'job', id, {
-      title: j.title,
-      vendorId: j.vendorId,
-      editedBy: user.role === 'admin' ? 'owner' : 'vendor',
     });
     if (v && v.ownerId !== user.id) {
       await this.notify(
