@@ -106,7 +106,7 @@ describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () 
     expect(ctx.isCurrent()).toBe(true);
     ctx.stop();
   });
-  it('bump: missing table silent null, other failure loud null', async () => {
+  it('bump: missing table silent null, other failure loud + fail-closed (stage6 audit)', async () => {
     const errSpy = jest
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
@@ -130,7 +130,7 @@ describe('P1-1 fencing: heartbeat deadline, single-flight, tx verify, bump', () 
           ),
         'x',
       ),
-    ).resolves.toBeNull();
+    ).rejects.toThrow('permission denied');
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();
   });
@@ -475,8 +475,10 @@ describe('P1-2/P2-6/P2-7 mail deadline, circuit, caps, token, outbox', () => {
     globalThis.fetch = jest.fn((url: string) => {
       if (String(url).includes('oauth2')) return Promise.resolve(tokenOk);
       sends += 1;
+      // 400 = confirmed refusal: queues. (500 ambiguous no longer
+      // queues — stage6 audit, pinned in its own spec.)
       return Promise.resolve(
-        fail ? { ok: false, status: 500 } : { ok: true, status: 200 },
+        fail ? { ok: false, status: 400 } : { ok: true, status: 200 },
       );
     }) as never;
     const svc = new MailerService();

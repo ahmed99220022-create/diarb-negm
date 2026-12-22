@@ -117,9 +117,19 @@ export class FixedWindowLimiter {
   hitWithRetry(
     rawKey: string,
     limit: number,
-    windowMs: number,
+    rawWindowMs: number,
     now: number = Date.now(),
   ): { allowed: boolean; retryAfterMs: number } {
+    // Stage6 reliability audit: windowMs<=0/NaN made resetAt<=now
+    // and windowsPassed divide by zero (Infinity) — every hit
+    // rolled into a fresh bucket, i.e. no limiting at all. An
+    // invalid limit likewise never rejects. Fail closed/sane.
+    const windowMs =
+      Number.isFinite(rawWindowMs) && rawWindowMs > 0
+        ? Math.min(Math.floor(rawWindowMs), 7 * 24 * 3600_000)
+        : 60_000;
+    if (!Number.isFinite(limit) || limit <= 0)
+      return { allowed: false, retryAfterMs: windowMs };
     const key = boundRateLimitKey(rawKey);
     // Periodic sweep (throttled): buckets idle for 2+ windows are
     // dropped even below cap, so the map does not retain entries
@@ -131,6 +141,10 @@ export class FixedWindowLimiter {
       }
     }
     let bucket = this.buckets.get(key);
+    // Same key reused with a different window: the stored resetAt
+    // was computed for the old window, so the remaining-fraction
+    // math silently mis-weights the tail. Start that key fresh.
+    if (bucket && bucket.windowMs !== windowMs) bucket = undefined;
     if (bucket && now >= bucket.resetAt) {
       // Roll: the just-finished window becomes the decaying tail.
       // Two+ windows idle = no tail at all.

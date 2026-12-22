@@ -73,7 +73,7 @@ describe('P1-1 fencing context + heartbeat', () => {
     ).resolves.toBe(7);
     await expect(
       bumpFencingToken(async () => {
-        throw new Error('no table');
+        throw Object.assign(new Error('no table'), { code: '42P01' });
       }, 'x'),
     ).resolves.toBeNull();
   });
