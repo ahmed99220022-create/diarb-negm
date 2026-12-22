@@ -94,8 +94,8 @@ import {
   acquireBootLeaderLock,
   assertBootLeaderGateForBoot,
 } from './boot-leader';
-import { resolveDbSsl, resolveSynchronize } from './db-config';
-import { assertSynchronizeTargetSafe } from './synchronize-guard';
+import { resolveDbSsl } from './db-config';
+import { acquireSynchronizeLock } from './synchronize-guard';
 import {
   dispatchExternalAlert,
   flushExternalAlerts,
@@ -544,30 +544,33 @@ async function bootstrap() {
   // with missing/unsafe required config or test-only switches
   // (prod-env.ts). Local dev/test is unaffected.
   assertProductionConfig();
-  // Synchronize drift guard (src/synchronize-guard.ts) BEFORE the
+  // Synchronize guard + lock (src/synchronize-guard.ts) BEFORE the
   // boot-leader gate and every pre-boot mutation below: synchronize
   // ON against a migrated DB is refused here, before dedupe/
   // timestamp-conversion/TypeORM can alter or drop any migration
   // FK/CHECK/index hardening (measured FK 46->5, CHECK 223->17,
-  // indexes 435->396 in one silent boot). Empty/synchronize-managed
-  // DBs boot as before; synchronize OFF never probes. app.module
-  // re-checks inside the TypeORM options factory for direct boots.
-  await assertSynchronizeTargetSafe();
+  // indexes 435->396 in one silent boot). When ON, the returned
+  // session advisory lock (same key as run-all.sh) is HELD across
+  // the pre-ORM steps and NestFactory.create — whose TypeORM
+  // factory runs the synchronize DDL under this same hold — so
+  // concurrent replicas (and a concurrent migration run) serialize
+  // instead of racing catalog DDL. Released right after
+  // NestFactory.create below; a fatal throw before that exits the
+  // process, which frees the session lock with it. Synchronize
+  // OFF: null, no probe, no lock (production unchanged).
+  const syncLock = await acquireSynchronizeLock();
   // D2 — boot leader gate (src/boot-leader.ts): seed, RLS and every
   // heal/backfill below run on ONE replica per boot wave instead of
-  // every replica. Bypassed when synchronize will run (local dev /
-  // deliberate prod escape hatch — the pre-ORM steps protect its
-  // DDL); resolveSynchronize throws on a typo exactly as it would
-  // inside NestFactory.create. Lock-infra failure fails CLOSED in
-  // production-like envs, open only locally (boot-leader.ts).
-  const bootGate = resolveSynchronize()
-    ? {
-        runBootWork: true,
-        reason: 'synchronize-on',
-        isCurrent: () => true,
-        release: () => Promise.resolve(),
-      }
-    : await acquireBootLeaderLock();
+  // every replica — now including synchronize-on boots, whose old
+  // bypass left the post-ORM heals racing on every replica (the
+  // pre-ORM steps that protect synchronize DDL still run on every
+  // synchronize-on replica, serialized by the lock above; see
+  // runPreOrmWork). Lock order is always synchronize -> boot
+  // leader, and the synchronize lock is released before the heals,
+  // so the two cannot deadlock. Lock-infra failure fails CLOSED in
+  // production-like envs, open only locally (boot-leader.ts);
+  // BOOT_LEADER_GATE=off remains the operator's explicit choice.
+  const bootGate = await acquireBootLeaderLock();
   // Hassan batch-2 P1 (ported 2026-12-21): defence in depth —
   // acquireBootLeaderLock already throws on lock-infra failure in
   // production-like envs; this gate re-asserts it on the returned
@@ -586,7 +589,7 @@ async function bootstrap() {
       );
   };
   setBootLeaderState(
-    bootGate.reason === 'gate-off' || bootGate.reason === 'synchronize-on'
+    bootGate.reason === 'gate-off'
       ? 'gate-off'
       : runBootWork
         ? 'leader'
@@ -604,7 +607,12 @@ async function bootstrap() {
       '[boot-leader] another replica holds the boot lock — skipping seed/RLS/heals/backfills on this replica',
     );
   }
-  if (runBootWork) {
+  // Pre-ORM steps protect the synchronize DDL, so a synchronize-on
+  // replica runs them even as boot non-leader — serialized across
+  // replicas by the synchronize lock held above, idempotent as
+  // before. Synchronize-off keeps leader-only.
+  const runPreOrmWork = runBootWork || syncLock !== null;
+  if (runPreOrmWork) {
     // Duplicate-email dedupe BEFORE the ORM boots (see above).
     await dedupeDuplicateEmails();
     // Adv5-backup P2-5 follow-up: retry the lower(email) unique
@@ -619,8 +627,26 @@ async function bootstrap() {
   // receipt number is still in the table, BEFORE synchronize tries to
   // build the partial unique index over it (see above). Detector on
   // every replica; its norm-heal mutation is leader-only.
-  await assertNoDuplicateLiveReceipts(runBootWork);
+  await assertNoDuplicateLiveReceipts(runPreOrmWork);
+  if (syncLock && !syncLock.isCurrent()) {
+    await syncLock.release();
+    throw new Error(
+      '[synchronize-guard] lock lost before NestFactory.create — refusing synchronize DDL that could race another instance; restart retries',
+    );
+  }
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Synchronize DDL is done (app.module ran it under this hold);
+  // free the lock before the leader heals so a queued replica /
+  // run-all.sh can proceed. Lock death during the window refuses
+  // to serve: another instance may have synchronized concurrently.
+  if (syncLock) {
+    const syncLockCurrent = syncLock.isCurrent();
+    await syncLock.release();
+    if (!syncLockCurrent)
+      throw new Error(
+        '[synchronize-guard] lock lost during boot — refusing to serve from a possibly concurrently-synchronized schema; restart retries',
+      );
+  }
   // Money-adv8 P1-3: migration-order guard — wallet reversals write
   // wallet_ledger."reversesEntryId"; with DB_SYNCHRONIZE=false that
   // column/index exist only after the migration chain. Publishing

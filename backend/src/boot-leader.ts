@@ -35,10 +35,15 @@
 //  - The duplicate-receipt DETECTOR in main.ts is not gated (only
 //    its norm-heal mutation is): it is read-only fail-fast and
 //    every replica keeps that alarm.
-//  - main.ts also bypasses the gate when TypeORM synchronize will
-//    run (local dev / the deliberate prod escape hatch): the
-//    pre-ORM steps exist to protect synchronize's DDL, and that
-//    shape is single-instance by construction.
+//  - synchronize-on boots no longer bypass the gate (2026-12-22
+//    multi-instance slice): the synchronize advisory lock in
+//    synchronize-guard.ts serializes pre-ORM + synchronize DDL
+//    across replicas (lock order synchronize -> boot leader, the
+//    synchronize lock released before the heals), and this gate
+//    governs the post-ORM heals exactly as in synchronize-off
+//    boots. BOOT_LEADER_GATE=off still restores ungated heals by
+//    explicit operator choice; the synchronize DDL stays locked
+//    either way.
 import { Client } from 'pg';
 import { redactLogString } from './observability';
 import type { LockClient } from './scale/leader-lock';

@@ -19,7 +19,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
 import { ContentI18nSubscriber } from './content-i18n.subscriber';
 import { resolveDbSsl } from './db-config';
-import { assertSynchronizeTargetSafe } from './synchronize-guard';
+import { runGuardedSynchronize } from './synchronize-guard';
 import { isProductionLike } from './prod-env';
 import { parseOpsBool } from './env-bool';
 import { AuthModule } from './auth/auth.module';
@@ -298,12 +298,13 @@ export class HealthController {
 
 @Module({
   imports: [
-    // forRootAsync so the synchronize drift guard
-    // (synchronize-guard.ts) probes the target DB read-only BEFORE
-    // TypeORM can run synchronize DDL: synchronize ON against a
-    // migrated DB is refused (it silently drops FK/CHECK/index
-    // hardening); empty/synchronize-managed DBs boot as before;
-    // synchronize OFF (production) never probes.
+    // forRootAsync so the synchronize guard (synchronize-guard.ts)
+    // runs any synchronize DDL itself, serialized under the
+    // synchronize/migration advisory lock, BEFORE Nest's DataSource
+    // initializes: synchronize ON against a migrated DB is refused
+    // (it silently drops FK/CHECK/index hardening), concurrent
+    // replicas / run-all.sh serialize instead of racing catalog
+    // DDL, and synchronize OFF (production) never probes or locks.
     TypeOrmModule.forRootAsync({
       useFactory: async () => ({
         type: 'postgres',
@@ -325,9 +326,10 @@ export class HealthController {
         // ترجمة المحتوى عربي/إنجليزي على كل حفظ (أحمد 2026-12-15).
         subscribers: [ContentI18nSubscriber],
         // db-config.ts resolves the flag (prod defaults OFF, migrations
-        // own schema); synchronize-guard.ts additionally refuses ON
-        // against a migrated DB before any DDL can drop hardening.
-        synchronize: await assertSynchronizeTargetSafe(),
+        // own schema). When ON, runGuardedSynchronize has already run
+        // the DDL under the lock by the time this returns false, so
+        // Nest's DataSource itself never synchronizes unlocked.
+        synchronize: await runGuardedSynchronize(ALL_ENTITIES),
         // Fix round 6, I8 — the Supabase pooler round-trip dominates every
         // heavy read, so the API keeps a larger pool (default pg max is 10:
         // parallel boot fetches queued behind one 25 s subscribers call).
