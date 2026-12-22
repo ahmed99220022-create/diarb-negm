@@ -39,7 +39,7 @@ function gmailMailer(sendStatus: number): MailerService {
       status: sendStatus,
       json: () => Promise.resolve({}),
     } as Response);
-  }) as unknown as typeof fetch;
+  });
   return new MailerService(undefined);
 }
 
@@ -66,9 +66,9 @@ describe('mail quota / outbox (stage6 audit)', () => {
     expect(priv.sendLog.length).toBe(1); // reservation kept
     expect(mailer.noticeOutboxSize()).toBe(0); // no duplicate retry
     // token refresh + exactly ONE send attempt (no ambiguous retry)
-    const calls = (
-      globalThis.fetch as unknown as jest.Mock
-    ).mock.calls.map((c: unknown[]) => String(c[0]));
+    const calls = (globalThis.fetch as unknown as jest.Mock).mock.calls.map(
+      (c: unknown[]) => String(c[0]),
+    );
     expect(calls.filter((u) => u.includes('messages/send'))).toHaveLength(1);
   });
 
@@ -149,9 +149,7 @@ describe('fencing bump (stage6 audit)', () => {
     await expect(
       bumpFencingToken(
         () =>
-          Promise.reject(
-            Object.assign(new Error('denied'), { code: '42501' }),
-          ),
+          Promise.reject(Object.assign(new Error('denied'), { code: '42501' })),
         'x',
       ),
     ).rejects.toThrow('denied');
@@ -167,10 +165,7 @@ describe('fencing bump (stage6 audit)', () => {
 describe('scheduler lock slots FIFO (stage6 audit)', () => {
   it('queued waiter is not jumped when the cap is raised', async () => {
     process.env.SCHEDULER_MAX_CONCURRENT_LOCKS = '1';
-    const svc = new SubscriptionSchedulerService(
-      null as never,
-      undefined,
-    );
+    const svc = new SubscriptionSchedulerService(null as never, undefined);
     const priv = svc as unknown as {
       acquireLockSlot: () => Promise<() => void>;
     };

@@ -333,13 +333,14 @@ describe('P1-5/P2-4 mail retry/fallback/quota/caps', () => {
     delete process.env.MAIL_HOST;
     process.env.MAIL_SEND_ATTEMPTS = '1';
     const svc = new MailerService();
-    globalThis.fetch = jest.fn(async (url: string) =>
-      String(url).includes('oauth2')
-        ? {
-            ok: true,
-            json: async () => ({ access_token: 'tok', expires_in: 3600 }),
-          }
-        : { ok: false, status: 400 }, // confirmed; ambiguous 5xx must NOT queue (stage6 spec)
+    globalThis.fetch = jest.fn(
+      async (url: string) =>
+        String(url).includes('oauth2')
+          ? {
+              ok: true,
+              json: async () => ({ access_token: 'tok', expires_in: 3600 }),
+            }
+          : { ok: false, status: 400 }, // confirmed; ambiguous 5xx must NOT queue (stage6 spec)
     ) as never;
     await expect(
       svc.sendNoticeEmail('a@example.com', 's', 'body', 'A'),
@@ -482,7 +483,7 @@ describe('P2-10 dedupe unique index + weekly window', () => {
   it('migration creates partial unique index + RLS, in run-all chain', () => {
     const sql = read('backend/migrations/reliability7-20261221.sql');
     expect(sql).toContain(
-      'CREATE UNIQUE INDEX IF NOT EXISTS "UQ_notifications_dedupe_window"',
+      'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "UQ_notifications_dedupe_window"',
     );
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(read('backend/migrations/run-all.sh')).toContain(

@@ -747,7 +747,7 @@ export class MailerService {
     }
     const queryFn = ds.query;
     const q = (sql: string, params: unknown[]): Promise<unknown> =>
-      queryFn.call(ds, sql, params);
+      queryFn.call(ds, sql, params) as Promise<unknown>;
     const now = new Date();
     const hourKey = `mail-rate:h:${now.toISOString().slice(0, 13)}`;
     const day = now.toISOString().slice(0, 10);
@@ -1089,9 +1089,7 @@ export class MailerService {
             /timeout|timed out|ETIMEDOUT|ESOCKET/i.test(
               String((e as Error)?.message ?? ''),
             );
-          lastFailureClass = ambiguous
-            ? 'ambiguous'
-            : classifyMailFailure(e);
+          lastFailureClass = ambiguous ? 'ambiguous' : classifyMailFailure(e);
           // Any ambiguous class (timeout, 5xx, network) stops the
           // retry/fallback loop: the provider may have accepted,
           // so another attempt risks a duplicate delivery.
@@ -1189,73 +1187,73 @@ ${entry.text}`,
       entry.deferrals = (entry.deferrals ?? 0) + 1;
       if (entry.deferrals > 288) {
         recordOpsOutcome('mail', false);
-        this.log.warn(
-          'mail notice outbox entry deferred >24h — dropped',
-        );
+        this.log.warn('mail notice outbox entry deferred >24h — dropped');
         return;
       }
       entry.nextAt = nowMs + 5 * 60_000;
       this.noticeOutbox.push(entry);
     };
     try {
-    await Promise.all(
-      due.map(async (entry) => {
-        if (this.failureCapReached(nowMs)) {
-          defer(entry);
-          return;
-        }
-        let reservationId: number;
-        try {
-          reservationId = this.reserveQuota(entry.email);
-        } catch {
-          defer(entry);
-          return;
-        }
-        // Stage6 union: retries are real sends — durable quota too.
-        let releaseRetryQuota: (() => Promise<void>) | null = null;
-        try {
-          releaseRetryQuota = await this.reserveMailQuota(entry.email);
-        } catch {
+      await Promise.all(
+        due.map(async (entry) => {
+          if (this.failureCapReached(nowMs)) {
+            defer(entry);
+            return;
+          }
+          let reservationId: number;
+          try {
+            reservationId = this.reserveQuota(entry.email);
+          } catch {
+            defer(entry);
+            return;
+          }
+          // Stage6 union: retries are real sends — durable quota too.
+          let releaseRetryQuota: (() => Promise<void>) | null = null;
+          try {
+            releaseRetryQuota = await this.reserveMailQuota(entry.email);
+          } catch {
+            this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+            defer(entry);
+            return;
+          }
+          const outcome = await this.tryTransports(
+            entry.email,
+            entry.subject,
+            entry.text,
+            entry.html,
+            'notice email (outbox)',
+          ).catch(() => ({
+            sent: null,
+            failureClass: 'ambiguous' as const,
+          }));
+          if (outcome.sent) {
+            recordOpsOutcome('mail', true);
+            return;
+          }
+          if (outcome.failureClass === 'ambiguous') {
+            // May already be delivered: quota stays burned and the
+            // entry is NOT requeued (a retry would duplicate it).
+            recordOpsOutcome('mail', false);
+            this.log.warn(
+              'mail notice outbox ambiguous failure — not requeued',
+            );
+            return;
+          }
+          if (releaseRetryQuota) await releaseRetryQuota();
           this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
-          defer(entry);
-          return;
-        }
-        const outcome = await this.tryTransports(
-          entry.email,
-          entry.subject,
-          entry.text,
-          entry.html,
-          'notice email (outbox)',
-        ).catch(() => ({
-          sent: null,
-          failureClass: 'ambiguous' as const,
-        }));
-        if (outcome.sent) {
-          recordOpsOutcome('mail', true);
-          return;
-        }
-        if (outcome.failureClass === 'ambiguous') {
-          // May already be delivered: quota stays burned and the
-          // entry is NOT requeued (a retry would duplicate it).
-          recordOpsOutcome('mail', false);
-          this.log.warn(
-            'mail notice outbox ambiguous failure — not requeued',
-          );
-          return;
-        }
-        if (releaseRetryQuota) await releaseRetryQuota();
-        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
-        entry.attempts += 1;
-        if (entry.attempts < 5) {
-          entry.nextAt =
-            nowMs + Math.min(30 * 60_000, 30_000 * 2 ** entry.attempts);
-          this.noticeOutbox.push(entry);
-        } else {
-          recordOpsOutcome('mail', false);
-          this.log.warn('mail notice outbox entry exhausted retries — dropped');
-        }
-      }),
-    );
+          entry.attempts += 1;
+          if (entry.attempts < 5) {
+            entry.nextAt =
+              nowMs + Math.min(30 * 60_000, 30_000 * 2 ** entry.attempts);
+            this.noticeOutbox.push(entry);
+          } else {
+            recordOpsOutcome('mail', false);
+            this.log.warn(
+              'mail notice outbox entry exhausted retries — dropped',
+            );
+          }
+        }),
+      );
     } finally {
       for (const e of due) this.noticeInFlightKeys.delete(e.dedupeKey);
     }
@@ -1272,8 +1270,7 @@ ${entry.text}`,
       clearTimeout(this.noticeTimer);
       this.noticeTimer = null;
     }
-    if (!this.noticeOutbox.length && !this.noticeFlushInFlight)
-      return true;
+    if (!this.noticeOutbox.length && !this.noticeFlushInFlight) return true;
     let settled = false;
     await Promise.race([
       this.flushNoticeOutbox(Date.now(), true).then(() => {
@@ -1288,9 +1285,9 @@ ${entry.text}`,
     return settled && this.noticeOutbox.length === 0;
   }
   async onModuleDestroy(): Promise<void> {
-    await this.drainNoticeOutbox(Math.min(5000, remainingDrainBudgetMs())).catch(
-      () => undefined,
-    );
+    await this.drainNoticeOutbox(
+      Math.min(5000, remainingDrainBudgetMs()),
+    ).catch(() => undefined);
   }
 
   /** Reserve one quota slot or throw the cap 503. Shared by
