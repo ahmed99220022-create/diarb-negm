@@ -88,9 +88,15 @@ describe('receipt dedupe — every digit script', () => {
   });
 
   it('boot norm-heal covers NULL norms and ad_campaigns', () => {
+    // Heal SQL extracted to payment-reference.ts (2026-12-22) so
+    // the exact code is provable on real PG
+    // (test/stage6-catnotify-proof.e2e-spec.ts); main.ts wires it
+    // behind the boot-leader gate.
+    const pay = src('payment-reference.ts');
+    expect(pay).toContain("'ad_campaigns'");
+    expect(pay).toContain('"receiptNumberNorm" IS NULL');
     const main = src('main.ts');
-    expect(main).toContain("'ad_campaigns'");
-    expect(main).toContain('"receiptNumberNorm" IS NULL');
+    expect(main).toContain('healReceiptNumberNorms(client as never');
   });
 });
 

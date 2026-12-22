@@ -118,6 +118,73 @@ export async function receiptCandidateRows<
   return rows;
 }
 
+/** Boot norm-heal (extracted from main.ts 2026-12-22 so the exact
+ *  SQL is provable on real PG): rows stored before Unicode-digit
+ *  folding — or with a NULL norm (pre-column rows; regex on NULL
+ *  is not true, so they were skipped) — get their norm recomputed
+ *  across every receipt-bearing table, ad_campaigns included. A
+ *  row whose healed norm collides with an existing live row is
+ *  left untouched and reported via onCollision: that duplicate is
+ *  a human decision, never a boot failure or silent rewrite. */
+export async function healReceiptNumberNorms(
+  client: {
+    query: <T = Record<string, unknown>>(
+      text: string,
+      params?: unknown[],
+    ) => Promise<{ rows: T[] }>;
+  },
+  opts: {
+    onCollision?: (table: string, id: string, norm: string, e: unknown) => void;
+    onHealed?: (table: string, healed: number) => void;
+  } = {},
+): Promise<Record<string, number>> {
+  const healedByTable: Record<string, number> = {};
+  for (const table of [
+    'payment_receipts',
+    'subscription_payment_receipts',
+    'payment_reference_claims',
+    // Stage6 audit: ad campaign receipts carry the same norm
+    // column and were never healed.
+    'ad_campaigns',
+  ]) {
+    const legacy = await client
+      .query<{
+        id: string;
+        receiptNumber: string | null;
+        receiptNumberNorm: string | null;
+      }>(
+        table === 'payment_reference_claims'
+          ? `SELECT id, NULL AS "receiptNumber", "receiptNumberNorm" FROM ${table}
+              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'`
+          : // Stage6 audit: NULL-norm rows with a raw number were
+            // skipped (regex on NULL is not true) and stayed
+            // invisible to every norm-column dedupe check.
+            `SELECT id, "receiptNumber", "receiptNumberNorm" FROM ${table}
+              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'
+                 OR ("receiptNumberNorm" IS NULL
+                     AND "receiptNumber" IS NOT NULL)`,
+      )
+      .catch(() => ({ rows: [] as never[] }));
+    let healed = 0;
+    for (const r of legacy.rows) {
+      const norm = normalizeReceiptRef(r.receiptNumber ?? r.receiptNumberNorm);
+      if (!norm || norm === r.receiptNumberNorm) continue;
+      try {
+        await client.query(
+          `UPDATE ${table} SET "receiptNumberNorm" = $1 WHERE id = $2`,
+          [norm, r.id],
+        );
+        healed++;
+      } catch (e) {
+        opts.onCollision?.(table, r.id, norm, e);
+      }
+    }
+    healedByTable[table] = healed;
+    if (healed) opts.onHealed?.(table, healed);
+  }
+  return healedByTable;
+}
+
 export interface PaymentReferenceCheckOpts {
   method: string;
   receiptNumber: string;

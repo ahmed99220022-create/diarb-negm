@@ -184,7 +184,8 @@ elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
 if [ -n "${DATABASE_URL:-}" ] || [ -n "${E2E_DB_URL:-}" ] \
    || [ -n "${A2_DB_URL:-}" ] \
    || [ -n "${TRANSLATION_LIFECYCLE_TEST_DB_URL:-}" ] \
-   || [ -n "${TRANSLATION_R2_TEST_DB_URL:-}" ]; then
+   || [ -n "${TRANSLATION_R2_TEST_DB_URL:-}" ] \
+   || [ -n "${STAGE6_CATNOTIFY_PROOF_DB_URL:-}" ]; then
   echo "DATABASE_URL/E2E_DB_URL/A2_DB_URL/TRANSLATION_*_TEST_DB_URL leaked into run-e2e.sh shell env — must be jest-only" >&2
   exit 1
 fi
@@ -284,10 +285,15 @@ for s in $SUITES; do
   # failure = boot failure (never run jest into a full skip).
   trans_lifecycle_url=""
   trans_r2_url=""
+  catnotify_url=""
   trans_db=""
   case "$s" in
     translation-lifecycle-integration) trans_db="$TRANSLATION_LIFECYCLE_DB_NAME" ;;
     translation-r2-no-updatedat-worker) trans_db="$TRANSLATION_R2_DB_NAME" ;;
+    # Stage6 catalog/notify proof: same dedicated-DB pattern on the
+    # sidecar Postgres (its guard refuses :5432 and non-throwaway
+    # names); URL only on this suite's jest process.
+    stage6-catnotify-proof) trans_db="diarbnegm_ci_stage6_catnotify" ;;
   esac
   if [ -n "$trans_db" ]; then
     if ! provision_translation_db "$trans_db" > "$LOG_DIR/$s.translation-db.log" 2>&1; then
@@ -300,6 +306,8 @@ for s in $SUITES; do
     fi
     if [ "$s" = "translation-lifecycle-integration" ]; then
       trans_lifecycle_url="postgres://$TRANSLATION_DB_USER:$PGPASSWORD@$TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT/$trans_db"
+    elif [ "$s" = "stage6-catnotify-proof" ]; then
+      catnotify_url="postgres://$TRANSLATION_DB_USER:$PGPASSWORD@$TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT/$trans_db"
     else
       trans_r2_url="postgres://$TRANSLATION_DB_USER:$PGPASSWORD@$TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT/$trans_db"
     fi
@@ -314,6 +322,7 @@ for s in $SUITES; do
   DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" A2_DB_URL="$JEST_DB_URL" \
   TRANSLATION_LIFECYCLE_TEST_DB_URL="$trans_lifecycle_url" \
   TRANSLATION_R2_TEST_DB_URL="$trans_r2_url" \
+  STAGE6_CATNOTIFY_PROOF_DB_URL="$catnotify_url" \
   NODE_OPTIONS='--max-old-space-size=2048' \
     ./node_modules/.bin/jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1

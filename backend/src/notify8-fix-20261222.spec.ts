@@ -272,10 +272,22 @@ describe('P2-1/P2-2 translation manual preservation + proper-name shape', () => 
       failureReason: 'manual_translation_preserved_stale',
     });
   });
-  it('4-word unknown slogan is not proper-name complete; 3-word name is', () => {
+  it('all-unknown Arabic is incomplete at any short length; Titlecase EN names complete', () => {
+    // Stage6 union resolution (2026-12-22): this pin predated the
+    // depths P2-3 tightening. Arabic has no case signal, so a
+    // short all-unknown Arabic text cannot be told apart from a
+    // slogan — the stricter gate wins (original + language label,
+    // never hidden), as already pinned in notify7-fix («depths
+    // stricter AR gate wins over notify7 properNameOnly») and
+    // i18n-extra (same 3 words = false). English Titlecase IS the
+    // proper-name signal (i18n8 P2-8; translation-lifecycle pins
+    // a 4-word Titlecase name complete), so EN names complete at
+    // 3 and 4 words. Hassan's properNameOnly doubt stays open —
+    // this aligns the stale pin to the deliberate gate, it does
+    // not settle that doubt.
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي', 'en').complete,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي طرطوقي', 'en').complete,
     ).toBe(false);
@@ -284,7 +296,7 @@ describe('P2-1/P2-2 translation manual preservation + proper-name shape', () => 
     );
     expect(
       assessTranslationQuality('Ahmed Nagah Farag Extra', 'ar').complete,
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 

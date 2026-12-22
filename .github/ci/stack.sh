@@ -91,6 +91,7 @@ start-backend)
   BUILD_COMMIT_SHA="${GITHUB_SHA:-${CIRCLE_SHA1:-ci-local}}" \
   env -u DATABASE_URL -u E2E_DB_URL -u A2_DB_URL \
   -u TRANSLATION_LIFECYCLE_TEST_DB_URL -u TRANSLATION_R2_TEST_DB_URL \
+  -u STAGE6_CATNOTIFY_PROOF_DB_URL \
   nohup node dist/main.js > "$ROOT/backend.log" 2>&1 < /dev/null &
   echo $! > "$ROOT/backend.pid"
   for _ in $(seq 1 90); do

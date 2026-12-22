@@ -128,9 +128,22 @@ async function healLedger(
           .execute();
         rows.push({ adId: ad.id } as AdPayment);
         if (res.identifiers?.length) changed = true;
-      } else
+      } else {
+        // No query builder (unit fakes / minimal managers): save()
+        // can still hit the UQ inside a real transaction, and a
+        // bare catch would leave that transaction ABORTED for the
+        // next statement. Guard the insert with a SAVEPOINT when
+        // the manager is transaction-bound so the 23505 rolls back
+        // to it and the caller tx stays usable (classifieds8 pin).
+        // Production repos take the orIgnore path above and never
+        // reach here.
+        const inTx =
+          typeof mgr.query === 'function' &&
+          mgr.queryRunner?.isTransactionActive === true;
+        if (inTx) await mgr.query!('SAVEPOINT ad_ledger_heal');
         try {
           await payments.save(payments.create(row));
+          if (inTx) await mgr.query!('RELEASE SAVEPOINT ad_ledger_heal');
           rows.push({ adId: ad.id } as AdPayment);
           changed = true;
         } catch (e) {
@@ -139,9 +152,18 @@ async function healLedger(
           const code =
             (e as { driverError?: { code?: string } }).driverError?.code ??
             (e as { code?: string }).code;
+          if (inTx) {
+            await mgr
+              .query!('ROLLBACK TO SAVEPOINT ad_ledger_heal')
+              .catch(() => undefined);
+            await mgr
+              .query!('RELEASE SAVEPOINT ad_ledger_heal')
+              .catch(() => undefined);
+          }
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
           rows.push({ adId: ad.id } as AdPayment);
         }
+      }
     }
     // adv8 P2-2(a): 'verified' must never claim confirmed payment
     // with no ledger row behind it (rejected→stopped used to set

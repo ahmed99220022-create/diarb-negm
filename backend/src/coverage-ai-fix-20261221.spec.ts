@@ -265,15 +265,20 @@ describe('Translation P1/P2', () => {
     const ar = recs.find((r) => r.field === 'nameAr');
     expect(ar?.status).toBe('stale');
   });
-  it('two-word proper names translate successfully (TR-P1-3)', () => {
+  it('Titlecase EN proper names complete; all-unknown Arabic is incomplete (TR-P1-3, depths P2-3)', () => {
+    // Stage6 union resolution (2026-12-22): the Arabic half of
+    // this pin predated the depths P2-3 tightening — short
+    // all-unknown Arabic has no case signal to prove it is a
+    // name, so it stays incomplete (original + language label),
+    // as pinned in notify7-fix and i18n-extra. Titlecase English
+    // is the proper-name signal and still completes.
     expect(assessTranslationQuality('زعبوطي فلنكاتي', 'en').complete).toBe(
-      true,
+      false,
     );
     expect(assessTranslationQuality('Ahmed Nagah', 'ar').complete).toBe(true);
-    // Notify7 P2-8: three-word proper name transliterates.
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي', 'en').complete,
-    ).toBe(true);
+    ).toBe(false);
   });
   it('both same-language literals preserved (TR-P1-5)', () => {
     expect(bilingualPair('فراخ مشوية', 'فراخ حارة')).toEqual({

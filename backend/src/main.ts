@@ -53,6 +53,7 @@ import {
   RECEIPT_ESCALATION_SWEEP_MINUTES,
   normalizeReceiptRef,
 } from './receipt-antifraud';
+import { healReceiptNumberNorms } from './payment-reference';
 import { BackupService } from './backup/backup.service';
 import { restoreWriteGateMiddleware } from './backup/restore-write-gate';
 import { corsOptions } from './cors';
@@ -395,66 +396,30 @@ async function assertNoDuplicateLiveReceipts(healNorms = true) {
     // runs on every replica (fail-fast alarm). A non-leader may miss
     // a duplicate hidden by an unhealed legacy norm — the leader's
     // heal+detect catches it; it can never false-positive.
-    for (const table of healNorms
-      ? [
-          'payment_receipts',
-          'subscription_payment_receipts',
-          'payment_reference_claims',
-          // Stage6 audit: ad campaign receipts carry the same norm
-          // column and were never healed.
-          'ad_campaigns',
-        ]
-      : []) {
-      const legacy = await client
-        .query<{
-          id: string;
-          receiptNumber: string | null;
-          receiptNumberNorm: string;
-        }>(
-          table === 'payment_reference_claims'
-            ? `SELECT id, NULL AS "receiptNumber", "receiptNumberNorm" FROM ${table}
-              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'`
-            : // Stage6 audit: NULL-norm rows with a raw number were
-              // skipped (regex on NULL is not true) and stayed
-              // invisible to every norm-column dedupe check.
-              `SELECT id, "receiptNumber", "receiptNumberNorm" FROM ${table}
-              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'
-                 OR ("receiptNumberNorm" IS NULL
-                     AND "receiptNumber" IS NOT NULL)`,
-        )
-        .catch(() => ({ rows: [] as never[] }));
-      let healed = 0;
-      for (const r of legacy.rows) {
-        const norm = normalizeReceiptRef(
-          r.receiptNumber ?? r.receiptNumberNorm,
-        );
-        if (!norm || norm === r.receiptNumberNorm) continue;
-        try {
-          await client.query(
-            `UPDATE ${table} SET "receiptNumberNorm" = $1 WHERE id = $2`,
-            [norm, r.id],
-          );
-          healed++;
-        } catch (e) {
+    if (healNorms) {
+      // Exact heal SQL lives in payment-reference.ts
+      // (healReceiptNumberNorms) so it is provable on real PG;
+      // logging/redaction stay here.
+      await healReceiptNumberNorms(client as never, {
+        onCollision: (table, id, norm, e) =>
           console.error(
             '[receipt-norm-heal] collision left for human review:',
             redactLogString(
               JSON.stringify({
                 table,
-                id: r.id,
+                id,
                 norm,
                 error: redactLogString((e as Error).message),
               }),
               2000,
             ),
-          );
-        }
-      }
-      if (healed)
-        console.log(
-          '[receipt-norm-heal]',
-          redactLogString(JSON.stringify({ table, healed }), 2000),
-        );
+          ),
+        onHealed: (table, healed) =>
+          console.log(
+            '[receipt-norm-heal]',
+            redactLogString(JSON.stringify({ table, healed }), 2000),
+          ),
+      });
     }
     const { rows } = await client.query<{
       method?: string;
