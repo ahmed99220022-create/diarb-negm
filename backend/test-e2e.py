@@ -1900,16 +1900,26 @@ s, b = call("GET", f"/vendors/{dbv['id']}")
 check("F6 the deleted user's business is gone with him", s == 404, b)
 
 
-# F7 — booking cancellation latency (server-side): timed, must be fast
-s, f7_bk = call("POST", "/bookings", customer, {
+# F7 — booking cancellation latency (server-side): timed, must be fast.
+# Fresh user again: seed customer is at the 5 awaiting-payment hold cap
+# by here (same fixture-age issue as F6 above), so his scratch booking
+# 409s before the cancel timing can even start.
+F7_BK_MAIL = f"f7bk{int(time.time())}@example.com"
+s, _f7reg = call("POST", "/auth/register-email", body={"fullName": "حاجز إلغاء اختبار عام", "email": F7_BK_MAIL, "password": FIXTURE_PW, "phone": _r61_phone()})
+s, _f7ver = call("POST", "/auth/verify-email", body={"email": F7_BK_MAIL, "code": get_code(F7_BK_MAIL)}) if _f7reg.get("sent") is True else (0, {})
+f7_token = _f7ver.get("token")
+s, f7_bk = call("POST", "/bookings", f7_token, {
     "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "17:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
 check("F7 scratch booking created for cancel timing", s in (200, 201) and f7_bk.get("id"), f7_bk)
-_t0 = time.time()
-s, f7_cx = call("POST", f"/bookings/{f7_bk['id']}/cancel", customer)
-_f7_elapsed = time.time() - _t0
-check("F7 booking cancel is fast server-side (<5s)", s in (200, 201) and f7_cx.get("status") == "cancelled" and _f7_elapsed < 5, f"elapsed={_f7_elapsed:.2f}s status={f7_cx.get('status')}")
+if f7_bk.get("id"):
+    _t0 = time.time()
+    s, f7_cx = call("POST", f"/bookings/{f7_bk['id']}/cancel", f7_token)
+    _f7_elapsed = time.time() - _t0
+    check("F7 booking cancel is fast server-side (<5s)", s in (200, 201) and f7_cx.get("status") == "cancelled" and _f7_elapsed < 5, f"elapsed={_f7_elapsed:.2f}s status={f7_cx.get('status')}")
+else:
+    check("F7 booking cancel is fast server-side (<5s)", False, f"no scratch booking id: {f7_bk}")
 
 # F12 — tickets carry the real sender name + booking code
 s, me_cust = call("GET", "/auth/me", customer)
