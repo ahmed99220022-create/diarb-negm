@@ -452,13 +452,60 @@ describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
 });
 
 describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => {
-  it('every tab-btn template (41) marks the active one and is focus-restorable', () => {
-    expect((html.match(/class="tab-btn/g) || []).length).toBe(41); // +profile/settings (CUS-098)
-    expect((html.match(/aria-current="true"/g) || []).length).toBe(41);
-    expect(
-      (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
-        .length,
-    ).toBe(41);
+  it('every tab-btn template (40) marks the active one and is focus-restorable', () => {
+    // 40 = mine 15 + vendor 20 + job 2 + wfin 3 (profile/settings
+    // included, CUS-098). The old 41 pin never matched a 41st
+    // template; the exact focus-key list below is stronger than a
+    // count — a dropped, renamed or aria-less tab fails by name.
+    expect((html.match(/class="tab-btn/g) || []).length).toBe(40);
+    expect((html.match(/aria-current="true"/g) || []).length).toBe(40);
+    const focusKeys = [
+      ...html.matchAll(
+        /data-focus-key="((?:mine|vendor|job|wfin|admin)-[^"]+)"/g,
+      ),
+    ].map((m) => m[1]);
+    expect(focusKeys).toEqual([
+      'mine-orders',
+      'mine-favorites',
+      'mine-reports',
+      'mine-payments',
+      'mine-tracking',
+      'mine-wallet',
+      'mine-loyalty',
+      'mine-addresses',
+      'mine-baskets',
+      'mine-apps',
+      'mine-ads',
+      'mine-help',
+      'mine-join',
+      'mine-profile',
+      'mine-settings',
+      'vendor-products',
+      'vendor-orders',
+      'vendor-bookings',
+      'vendor-payments',
+      'vendor-field',
+      'vendor-hall',
+      'vendor-tables',
+      'vendor-doctor',
+      'vendor-rx',
+      'vendor-jobs',
+      'vendor-svc',
+      'vendor-svcreq',
+      'vendor-sub',
+      'vendor-reports',
+      'vendor-hours',
+      'vendor-paydetails',
+      'vendor-ads',
+      'vendor-team',
+      'vendor-customers',
+      'vendor-offers',
+      'job-offers',
+      'job-seek',
+      'wfin-courier-all',
+      'wfin-courier-active',
+      'wfin-courier-done',
+    ]);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });
@@ -574,9 +621,7 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
     expect(html).toContain('if(cands.length !== 1) return;'); // U-10: unique explicit action everywhere
   });
   it('handler behaviour: modal single action fires once, ambiguity/inline/checkbox skip', () => {
-    const src = extract(
-      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n \};/,
-    );
+    const src = extract(/var w14EnterHandler = function\(ev\)\{[\s\S]*?\n \};/);
     const mkBtn = (enterAction = false) => ({
       disabled: false,
       clicks: 0,
@@ -597,7 +642,9 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
       const scope = {
         querySelectorAll: (sel: string) =>
           sel.includes('data-enter-action')
-            ? opts.cands.filter((b) => b.getAttribute('data-enter-action') !== null)
+            ? opts.cands.filter(
+                (b) => b.getAttribute('data-enter-action') !== null,
+              )
             : opts.cands,
       };
       const target = {

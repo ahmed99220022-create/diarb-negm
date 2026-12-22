@@ -34,15 +34,24 @@ describe('floating search/assistant overlap', () => {
       'position:fixed;bottom:0;left:0;right:0;z-index:99998',
     );
   });
-  it('all toasts are inline in page flow, never a fixed overlay over content', () => {
+  it('toasts inline in page flow; fixed only above an open sheet (U-01)', () => {
     // toast zone sits in flow between header and main, before #app
     const zone = html.indexOf('id="toastZone"');
     const main = html.indexOf('<main class="wrap" id="app"');
     expect(zone).toBeGreaterThan(-1);
     expect(zone).toBeLessThan(main);
     expect(html).toMatch(/\.toast-zone\{position:static;/);
+    // Exactly two .toast-zone{ rules: the static base above and the
+    // single page-open lift (U-01, 04a017e7) that keeps toasts
+    // visible above the sheet overlay (z 420 > overlay 260) only
+    // while a sheet is open. No unscoped fixed/absolute toast rule,
+    // and the lift is pinned in full so it cannot silently widen.
+    expect((html.match(/\.toast-zone\{/g) || []).length).toBe(2);
+    expect(html).toContain(
+      'body.page-open .toast-zone{position:fixed;z-index:420;inset-inline:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:620px;margin-inline:auto;padding:0}',
+    );
     expect(html).not.toMatch(
-      /\.toast-zone\{[^}]*(position:fixed|position:absolute)/,
+      /(?<!page-open )\.toast-zone\{[^}]*(position:fixed|position:absolute)/,
     );
     expect(html).toContain('.toast-zone:empty{display:none}');
     // stale/offline/queue/api banners also inline, appended to the banner zone

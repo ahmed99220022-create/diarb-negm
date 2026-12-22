@@ -11,6 +11,12 @@
 // list: the guest-gate onclick fragment now composes fully (its Arabic
 // label got a DICT entry), and a label === probe fragment from the
 // display-audit code joined category A. 67 either way.
+// 2026-12-22: the count had drifted to partial 1 / none 78 in this
+// spec's metric (61 > 49 in the CI tool metric): one real partial UI
+// sentence (courier-receipt toast) and 11 _chromeWords keys missing
+// DICT entries beside their 14 translated peers — all 12 translated,
+// CI cap stays 49 — plus one U-06 comment fragment joining category
+// A. Back to partial 0, none = the 67 documented exclusions.
 //
 // The extraction + translation below replicate tools/i18n-coverage.mjs
 // exactly (same regexes, same phrase-boundary rules), so this spec and
@@ -74,6 +80,7 @@ const EXCLUDED: string[] = [
   '[\\s\\S]*?مسددون[\\s\\S]*?',
   '= الكل، وإلا مفتاح نوع أو',
   "';\nif(label === 'مفعّل') return '",
+  "'\n: '';\n/* U-06: مبدّل لغة داخل شريط الـsheet — التبديل في نفس الشاشة. */\nvar langBtn = '",
   // B. Arabic-Indic digits table — a digit-conversion lookup string,
   //    not copy; digits are converted by digits(), never translated.
   '٠١٢٣٤٥٦٧٨٩',
@@ -141,7 +148,7 @@ const EXCLUDED: string[] = [
 ];
 
 describe('i18n coverage — no real UI string left untranslated', () => {
-  it('partial = 0 and none = exactly the 66 documented exclusions', () => {
+  it('partial = 0 and none = exactly the 67 documented exclusions', () => {
     const src = html
       .replace(/data:image[^"']+/g, '')
       .replace(/var DICT = \{[\s\S]*?\n\};/, '');
@@ -170,8 +177,8 @@ describe('i18n coverage — no real UI string left untranslated', () => {
     // every exclusion is still present (a stale entry fails too, so
     // the list is pruned deliberately, never silently).
     expect(none.sort()).toEqual([...EXCLUDED].sort());
-    expect(EXCLUDED.length).toBe(66);
-    expect(new Set(EXCLUDED).size).toBe(66);
+    expect(EXCLUDED.length).toBe(67);
+    expect(new Set(EXCLUDED).size).toBe(67);
   }, 120000);
 
   it('exclusions are not DICT entries (they must stay Arabic patterns)', () => {
@@ -201,6 +208,13 @@ describe('i18n coverage — no real UI string left untranslated', () => {
       ['استيراد من Excel', 'Import from Excel'],
       ['أفضّل التواصل واتساب', 'I prefer WhatsApp contact'],
       ['— محجوز/معلّق:', '— held/pending:'],
+      [
+        'ماينفعش تنقل الطلب لـ«مع مسؤول التوصيل» قبل ما مسؤول التوصيل يستلمه فعلًا — القبول وحده مش استلام.',
+        'You cannot move the order to «With the courier» before the courier actually receives it — acceptance alone is not receipt.',
+      ],
+      ['بين', 'between'],
+      ['أو', 'or'],
+      ['ثم', 'then'],
     ];
     for (const [ar, en] of cases) {
       expect(DICT[ar]).toBe(en);
