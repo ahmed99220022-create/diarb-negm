@@ -92,6 +92,48 @@ jobs:
       - name: Lint (backend + root tools/frontend/sw.js + inline index.html JS)
         run: npm run lint
 
+  unit:
+    name: Unit (jest, backend/src)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      # Install scripts OFF, then rebuild ONLY the allowlisted native
+      # packages (bcrypt = prod, @parcel/watcher = dev transitive).
+      - run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+      - name: Typecheck + build
+        run: npm run build
+      - name: Unit tests
+        run: >-
+          NODE_OPTIONS='--max-old-space-size=4096'
+          ./node_modules/.bin/jest src/catalog/product-excel.spec.ts --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Unit"
+            echo '```'
+            echo "Log excerpt only — the Unit job result above is the verdict."
+            grep -E '^(Test Suites|Tests):' /tmp/unit.log || { echo "ERROR: no jest summary in unit log — summary integrity failure"; exit 1; }
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # ADV4 P2-4: ANY skipped/todo unit test fails the job (same
+          # rule run-e2e.sh applies to every e2e suite) — a new
+          # it.skip/it.todo in backend/src must not pass green.
+          if grep -E '^Tests:.*(skipped|todo)' /tmp/unit.log; then
+            echo "ERROR: skipped/todo unit tests present — ANY skipped test fails the unit job"
+            exit 1
+
   e2e:
     name: Jest e2e shard ${{ matrix.shard }}/16
     runs-on: ubuntu-24.04
