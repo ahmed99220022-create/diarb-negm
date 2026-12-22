@@ -1,0 +1,67 @@
+name: fencing-union-proof
+on:
+  push:
+    branches: [proof-fencing-union-20261222-disposable]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: proof
+          POSTGRES_PASSWORD: proof-synthetic-only
+          POSTGRES_DB: proof
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U proof"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PROOF_PG_URL: postgres://proof:proof-synthetic-only@127.0.0.1:5432/proof?sslmode=disable
+      TZ: Africa/Cairo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: install
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: ESLint first (union-changed backend ts files)
+        working-directory: backend
+        run: |
+          files=$(git diff --name-only 10c23b82..HEAD -- 'backend/src/**/*.ts' | sed 's|^backend/||' | grep -v fencing-union-pg-proof)
+          echo "$files"
+          npx eslint $files -f unix > /tmp/eslint.txt || true
+          echo "ESLINT_PROBLEMS=$(grep -cE 'error|warning' /tmp/eslint.txt || true)"
+          tail -5 /tmp/eslint.txt
+      - name: tsc full count
+        working-directory: backend
+        run: |
+          npx tsc --noEmit -p tsconfig.json > /tmp/tsc.txt 2>&1 || true
+          echo "TSC_ERRORS=$(grep -c 'error TS' /tmp/tsc.txt || true)"
+          grep 'error TS' /tmp/tsc.txt | head -20 || true
+      - name: core jest suites
+        working-directory: backend
+        run: >-
+          npx jest --runInBand --runTestsByPath
+          src/p1-2-fencing-reliability-p2-20261222.spec.ts
+          src/stage5-reliability-audit.spec.ts
+          src/stage6-reliability-independent-audit.spec.ts
+          src/reliability7-20261221.spec.ts
+          src/reliability8-20261222.spec.ts
+          src/scale/scale.spec.ts
+          src/scheduler-lock.spec.ts
+          src/people/subscription-scheduler-timeout.spec.ts
+          src/d1-pool-budget.spec.ts
+          src/phase7b-capacity.spec.ts
+          src/capacity-extra.spec.ts
+      - name: PG harness
+        working-directory: backend
+        run: npx jest --runInBand --runTestsByPath src/fencing-union-pg-proof.spec.ts
