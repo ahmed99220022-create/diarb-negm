@@ -258,12 +258,18 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
-    const inline =
+    // Non-exact-line blocks: theme _t (open+close on one line),
+    // P2-4 catch-log (open carries its comment, close is an exact
+    // line), lang _l (exact open line, close ends its code line).
+    const inlineOpens =
       (html.includes('<script>try{var _t') ? 1 : 0) +
-      (html.includes('<script>try{var _l') ? 1 : 0) +
-      (html.includes('<script>/* PWA') ? 1 : 0);
-    const opens = lines.filter((l) => l === '<script>').length + inline;
-    const closes = lines.filter((l) => l === '</script>').length + inline;
+      (html.includes('<script>/* P2-4') ? 1 : 0);
+    const inlineCloses =
+      (html.includes('<script>try{var _t') ? 1 : 0) +
+      (html.includes("setAttribute('dir','ltr');}}catch(e)") ? 1 : 0);
+    const opens = lines.filter((l) => l === '<script>').length + inlineOpens;
+    const closes =
+      lines.filter((l) => l === '</script>').length + inlineCloses;
     expect(opens).toBe(45); // + batchgaps wallet-accounts/permissions-import block
     expect(closes).toBe(45);
   });
@@ -523,7 +529,10 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           const vre = /\baction\s*:\s*([A-Za-z_$][\w$.]*)\s*[,}]/g;
           let vm: RegExpExecArray | null;
           while ((vm = vre.exec(src))) {
-            if (vm[1] !== 'string') varActions.add(vm[1]);
+            // 'string' is a type annotation; true/false are TypeORM
+            // select flags (select: { action: true }), not audit codes.
+            if (!['string', 'true', 'false'].includes(vm[1]))
+              varActions.add(vm[1]);
           }
         }
       }

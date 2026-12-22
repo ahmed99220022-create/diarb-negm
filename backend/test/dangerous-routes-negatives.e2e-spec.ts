@@ -330,7 +330,7 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       ).status,
     ).toBe(401);
     expect(await executeAttempts(undefined, 'unauth')).toEqual([
-      401, 401, 401, 401,
+      401, 401, 401, 401, 401, 401, 401,
     ]);
   });
 
