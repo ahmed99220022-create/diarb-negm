@@ -2829,6 +2829,26 @@ export class AdminService {
         // deliveries."orderId" is varchar, orders.id is uuid — the
         // id::text cast is load-bearing (live proof: without it
         // every deleteUser 500s, varchar = uuid has no operator).
+        // Race closure (stage6 NOT RUN, live-proven both-200):
+        // setDeliveryStatus locks member orders (sorted) then the
+        // job before flipping picked_up, so take the SAME lock
+        // order here BEFORE the carrying check. A pickup that
+        // committed first is seen by the check (409); a pickup
+        // still in flight waits on the order lock and then finds
+        // the order/job gone (400) — never a carried delete.
+        await tx.query(
+          `SELECT id FROM orders WHERE "userId" = $1 ORDER BY id FOR UPDATE`,
+          [id],
+        );
+        await tx.query(
+          `SELECT d.id FROM deliveries d
+            WHERE d."orderId" IN (SELECT id::text FROM orders WHERE "userId" = $1)
+               OR EXISTS (SELECT 1 FROM orders o
+                           WHERE o."userId" = $1
+                             AND d."groupOrderIds" @> jsonb_build_array(o.id::text))
+            ORDER BY d.id FOR UPDATE`,
+          [id],
+        );
         const carrying = await tx.query<Array<{ n: string }>>(
           `SELECT COUNT(*)::text AS n FROM deliveries d
             WHERE d.status IN ('picked_up', 'on_way')
