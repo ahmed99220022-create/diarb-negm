@@ -4334,6 +4334,10 @@ export class FinanceService {
     const run = async (man: {
       getRepository: (e: never) => Repository<never>;
       query: (q: string, params?: unknown[]) => Promise<unknown>;
+      findOne?: (
+        e: never,
+        o: unknown,
+      ) => Promise<Record<string, unknown> | null>;
     }) => {
       const costs = man.getRepository(
         PlatformCost as never,
@@ -4371,6 +4375,18 @@ export class FinanceService {
             : null;
           if (existing) return { row: existing, replayed: true };
         }
+      }
+      // Child-insert: platform_costs.categoryId has an FK (SET
+      // NULL), so integrity already holds — the category row
+      // FOR SHARE + recheck turns the losing racer's bare FK
+      // violation (500) into the same clean 404 as a sequential
+      // unknown category.
+      if (fields.categoryId && typeof man.findOne === 'function') {
+        const cat = await man.findOne(ExpenseCategory as never, {
+          where: { id: fields.categoryId },
+          lock: { mode: 'pessimistic_read' },
+        });
+        if (!cat) throw new NotFoundException('القسم غير موجود');
       }
       const row = await costs.save(
         costs.create({ ...fields, createdById: user.id }),
@@ -4825,16 +4841,30 @@ export class FinanceService {
     // MoneyWF audit: conditional update — a plain save() after a
     // concurrent delete could resurrect the expense (and its audit
     // row claimed an update to a deleted salary). affected=0 = gone.
-    const updExp = await this.costs.update(
-      { id: row.id },
-      {
-        date: row.date,
-        label: row.label,
-        amount: row.amount,
-        categoryId: row.categoryId ?? null,
-        receiptUrl: row.receiptUrl ?? null,
-      },
-    );
+    // Child-insert: repointing categoryId locks the category row
+    // FOR SHARE in the update transaction + rechecks it, so a
+    // concurrent category delete refuses cleanly instead of the
+    // FK SET NULL silently detaching the expense.
+    const patch = {
+      date: row.date,
+      label: row.label,
+      amount: row.amount,
+      categoryId: row.categoryId ?? null,
+      receiptUrl: row.receiptUrl ?? null,
+    };
+    const updExp =
+      row.categoryId &&
+      (this.ds as { isInitialized?: boolean })?.isInitialized === true &&
+      typeof this.ds?.transaction === 'function'
+        ? await this.ds.transaction(async (tx) => {
+            const cat = await tx.findOne(ExpenseCategory, {
+              where: { id: row.categoryId as string },
+              lock: { mode: 'pessimistic_read' },
+            });
+            if (!cat) throw new NotFoundException('القسم غير موجود');
+            return tx.getRepository(PlatformCost).update({ id: row.id }, patch);
+          })
+        : await this.costs.update({ id: row.id }, patch);
     if (!updExp.affected) throw new NotFoundException('المصروف غير موجود');
     await this.logExpense(user, 'expense.updated', 'expense', row.id, {
       label: row.label,

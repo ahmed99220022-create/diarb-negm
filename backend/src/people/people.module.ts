@@ -1911,32 +1911,62 @@ export class PeopleService {
       newModel !== c.revenueModel ||
       newAmount !== Number(c.subscriptionAmountMonthly) ||
       newRate !== Number(c.commissionPercent);
+    let saved: DeliveryCompany;
     if (termsChanged) {
+      // Child-insert: rate-history rows have no FK to the company
+      // — write history + company in one transaction holding the
+      // company row FOR SHARE, so a concurrent company delete
+      // either waits and cleans this history up, or wins and the
+      // terms update refuses instead of orphaning history (and a
+      // stale company save cannot resurrect the deleted row).
       const now = new Date();
-      const history = await this.companyRateHistory.find({
-        where: { companyId: id },
-        order: { validFrom: 'DESC' },
-      });
-      const open = history.find((h) => !h.validTo);
-      if (open) {
-        open.validTo = now;
-        await this.companyRateHistory.save(open);
-      }
-      await this.companyRateHistory.save(
-        this.companyRateHistory.create({
-          companyId: id,
-          revenueModel: newModel,
-          subscriptionAmountMonthly: newAmount,
-          commissionPercent: newRate,
-          validFrom: now,
-          validTo: null,
-        }),
-      );
       c.revenueModel = newModel;
       c.subscriptionAmountMonthly = newAmount;
       c.commissionPercent = newRate;
+      const writeTerms = async (
+        companies: Repository<DeliveryCompany>,
+        rateHistory: Repository<DeliveryCompanyRateHistory>,
+      ) => {
+        const history = await rateHistory.find({
+          where: { companyId: id },
+          order: { validFrom: 'DESC' },
+        });
+        const open = history.find((h) => !h.validTo);
+        if (open) {
+          open.validTo = now;
+          await rateHistory.save(open);
+        }
+        await rateHistory.save(
+          rateHistory.create({
+            companyId: id,
+            revenueModel: newModel,
+            subscriptionAmountMonthly: newAmount,
+            commissionPercent: newRate,
+            validFrom: now,
+            validTo: null,
+          }),
+        );
+        return companies.save(c);
+      };
+      saved =
+        (this.ds as { isInitialized?: boolean })?.isInitialized === true &&
+        typeof this.ds?.transaction === 'function'
+          ? await this.ds.transaction(async (tx) => {
+              const alive = await tx.findOne(DeliveryCompany, {
+                where: { id },
+                lock: { mode: 'pessimistic_read' },
+              });
+              if (!alive)
+                throw new NotFoundException('شركة التوصيل غير موجودة');
+              return writeTerms(
+                tx.getRepository(DeliveryCompany),
+                tx.getRepository(DeliveryCompanyRateHistory),
+              );
+            })
+          : await writeTerms(this.companies, this.companyRateHistory);
+    } else {
+      saved = await this.companies.save(c);
     }
-    const saved = await this.companies.save(c);
     await this.audit.save(
       this.audit.create({
         actorId: admin.id,
@@ -2004,6 +2034,15 @@ export class PeopleService {
     // team/rate cleanup, delete and audit in the same transaction.
     const actorName = await this.auditActorName(admin.id);
     const mineCount = await this.ds.transaction(async (tx) => {
+      // Child-insert: delivery_company_payments.companyId has no
+      // FK — take the SAME advisory lock recordDeliveryCompany-
+      // Payment holds for its whole door, so a payment landing
+      // after the recount either commits first (recount sees it)
+      // or waits and then finds no company.
+      if (typeof tx.query === 'function')
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `company-payment:${id}`,
+        ]);
       const locked = await tx.findOne(DeliveryCompany, {
         where: { id },
         lock: { mode: 'pessimistic_write' },
@@ -2041,6 +2080,22 @@ export class PeopleService {
           userId: In(mine.map((x) => x.userId)),
           role: 'courier',
         });
+      }
+      // Child-insert: a delivery accepted concurrently locks its
+      // courier row and stamps companyIdSnapshot (no FK) — the
+      // unlink saves above block on that courier lock, so by here
+      // the accept has committed and a recount sees its snapshot.
+      // Refuse (rolling the unlink back) instead of orphaning it.
+      const latePayments = await tx
+        .getRepository(DeliveryCompanyPayment)
+        .count({ where: { companyId: id } });
+      const lateSnapshots = await tx
+        .getRepository(Delivery)
+        .count({ where: { companyIdSnapshot: id } });
+      if (latePayments > 0 || lateSnapshots > 0) {
+        throw new ConflictException(
+          'ماينفعش تمسح شركة توصيل عليها مستحقات أو سجل دفعات/توصيلات — سوّي مستحقاتها ووقّفها بدل الحذف عشان سجل المال يفضل',
+        );
       }
       await tx
         .getRepository(DeliveryCompanyRateHistory)

@@ -1221,6 +1221,15 @@ export class ServiceRequestsService {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
         `svc-quote:${requestId}:${product.vendorId}`,
       ]);
+      // Child-insert: service_request_quotes.productId has no FK
+      // and product delete withdraws open quotes — lock the
+      // product row FOR SHARE + recheck so a quote cannot land
+      // open on a product deleted in between.
+      const aliveProduct = await tx.findOne(Product, {
+        where: { id: product.id },
+        lock: { mode: 'pessimistic_read' },
+      });
+      if (!aliveProduct) throw new NotFoundException('المنتج غير موجود');
       const fresh = await tx.findOne(ServiceRequest, {
         where: { id: requestId },
         lock: { mode: 'pessimistic_write' },

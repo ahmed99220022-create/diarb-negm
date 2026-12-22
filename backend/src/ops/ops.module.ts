@@ -274,6 +274,7 @@ import {
   isSoldOrderStatus,
 } from '../finance/finance-buckets';
 import { sumMoney } from '../money';
+import { withParentRowsAlive } from '../parent-row-lock';
 import type { CommissionRateRow } from '../employee-commission';
 import {
   ACTIVITY_FROZEN_MESSAGE_AR,
@@ -7708,6 +7709,54 @@ export class OpsService {
     await assertCanActOnUser(this.ds, user, targetUserId);
   }
 
+  /** Child-insert: employees.departmentId/managerId have no FK —
+   *  insert the employee (and its activity row) in a transaction
+   *  holding FOR SHARE on the department and manager rows, with
+   *  the manager-active guard re-proven on the locked row. A
+   *  concurrent department/employee delete either waits and
+   *  recounts this employee, or wins and the insert refuses. */
+  private async insertEmployeeWithParents(
+    dto: { departmentId?: string | null; managerId?: string | null },
+    create: () => Employee,
+    activityDetails: Record<string, unknown>,
+  ): Promise<Employee> {
+    return withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Department,
+          id: dto.departmentId ?? null,
+          missing: () => new NotFoundException('الإدارة غير موجودة'),
+        },
+        {
+          entity: Employee,
+          id: dto.managerId ?? null,
+          missing: () =>
+            new NotFoundException('سجل موظف المدير غير موجود'),
+        },
+      ],
+      async (tx, locked) => {
+        const mgr = locked[1];
+        if (mgr && mgr.accountStatus !== 'active')
+          throw new BadRequestException(
+            'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
+          );
+        const e = await (
+          tx ? tx.getRepository(Employee) : this.employees
+        ).save(create());
+        await (
+          tx ? tx.getRepository(EmployeeActivity) : this.empActivity
+        ).save(
+          this.empActivity.create({
+            employeeId: e.id,
+            action: 'employee.created',
+            details: activityDetails,
+          }),
+        );
+        return e;
+      },
+    );
+  }
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
     // إنشاء سجل موظف بكود المسار employees.manage (المالك أو
     // ممنوحه) — السجل وحده لا يمنح صلاحيات؛ إسناد الدور لمالك
@@ -7750,22 +7799,18 @@ export class OpsService {
         );
     }
     try {
-      const e = await this.employees.save(
-        this.employees.create({
-          userId: dto.userId,
-          jobTitle: dto.jobTitle,
-          departmentId: dto.departmentId,
-          managerId: dto.managerId,
-          hireDate: dto.hireDate ?? null,
-          accountStatus: 'active',
-        }),
-      );
-      await this.empActivity.save(
-        this.empActivity.create({
-          employeeId: e.id,
-          action: 'employee.created',
-          details: { by: user.id, jobTitle: dto.jobTitle },
-        }),
+      const e = await this.insertEmployeeWithParents(
+        dto,
+        () =>
+          this.employees.create({
+            userId: dto.userId,
+            jobTitle: dto.jobTitle,
+            departmentId: dto.departmentId,
+            managerId: dto.managerId,
+            hireDate: dto.hireDate ?? null,
+            accountStatus: 'active',
+          }),
+        { by: user.id, jobTitle: dto.jobTitle },
       );
       await this.log(user.id, 'employee.created', 'employee', e.id, {
         userId: dto.userId,
@@ -7981,6 +8026,25 @@ export class OpsService {
       }
     }
     const prevAccountStatus = e.accountStatus;
+    // Child-insert: roleCleared is proven before the save so the
+    // activity row can commit inside the same transaction as the
+    // employee update (a delete landing between save and activity
+    // insert orphaned the activity row).
+    let roleCleared = false;
+    if (dto.accountStatus === 'terminated') {
+      const linked0 = await this.users.findOne({ where: { id: e.userId } });
+      roleCleared = !!linked0?.customRoleId;
+    }
+    const activityRow = () =>
+      this.empActivity.create({
+        employeeId: id,
+        action: 'employee.updated',
+        details: {
+          by: user.id,
+          changes: dto,
+          ...(roleCleared ? { roleCleared: true } : {}),
+        },
+      });
     let saved: Employee;
     if (dto.managerId !== undefined) {
       // Team-extra P2-5: manager-chain validation + write under one
@@ -7988,6 +8052,16 @@ export class OpsService {
       // two concurrent edits (A under B, B under A) used to both
       // pass the read-then-save cycle check.
       saved = await this.ds.transaction(async (tx) => {
+        // Child-insert: department row FOR SHARE first (no FK on
+        // employees.departmentId) so a concurrent department
+        // delete waits and recounts, or wins and this refuses.
+        if (dto.departmentId) {
+          const dept = await tx.findOne(Department, {
+            where: { id: dto.departmentId },
+            lock: { mode: 'pessimistic_read' },
+          });
+          if (!dept) throw new NotFoundException('الإدارة غير موجودة');
+        }
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           'employee-manager-hierarchy',
         ]);
@@ -7998,6 +8072,14 @@ export class OpsService {
         const byId = new Map(rows.map((r) => [r.id, r]));
         const meRow = byId.get(id);
         if (!meRow) throw new NotFoundException('الموظف غير موجود');
+        if (
+          meRow.accountStatus === 'terminated' &&
+          dto.accountStatus !== undefined &&
+          dto.accountStatus !== 'terminated'
+        )
+          throw new ConflictException(
+            'خدمة الموظف منتهية — الرجوع للعمل يكون بتعيين جديد صريح، مش بتفعيل السجل القديم',
+          );
         if (dto.managerId) {
           const mgr = byId.get(dto.managerId);
           if (!mgr) throw new NotFoundException('سجل موظف المدير غير موجود');
@@ -8017,12 +8099,51 @@ export class OpsService {
           }
         }
         Object.assign(meRow, dto);
-        return tx.save(meRow);
+        const out = await tx.save(meRow);
+        await tx.getRepository(EmployeeActivity).save(activityRow());
+        return out;
+      });
+      Object.assign(e, saved);
+    } else if (
+      (this.ds as { isInitialized?: boolean })?.isInitialized === true &&
+      typeof this.ds?.transaction === 'function'
+    ) {
+      // Child-insert: lock the employee row FOR UPDATE and apply
+      // the patch to the LOCKED row (a stale full-entity save
+      // resurrected a just-terminated status and repointed
+      // departmentId at a deleted department — no FK); department
+      // row FOR SHARE + recheck; activity in the same transaction.
+      saved = await this.ds.transaction(async (tx) => {
+        if (dto.departmentId) {
+          const dept = await tx.findOne(Department, {
+            where: { id: dto.departmentId },
+            lock: { mode: 'pessimistic_read' },
+          });
+          if (!dept) throw new NotFoundException('الإدارة غير موجودة');
+        }
+        const locked = await tx.findOne(Employee, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) throw new NotFoundException('الموظف غير موجود');
+        if (
+          locked.accountStatus === 'terminated' &&
+          dto.accountStatus !== undefined &&
+          dto.accountStatus !== 'terminated'
+        )
+          throw new ConflictException(
+            'خدمة الموظف منتهية — الرجوع للعمل يكون بتعيين جديد صريح، مش بتفعيل السجل القديم',
+          );
+        Object.assign(locked, dto);
+        const out = await tx.save(locked);
+        await tx.getRepository(EmployeeActivity).save(activityRow());
+        return out;
       });
       Object.assign(e, saved);
     } else {
       Object.assign(e, dto);
       saved = await this.employees.save(e);
+      await this.empActivity.save(activityRow());
     }
     // Hard rule (ChatGPT roles plan, Ahmed approved 2026-12-15):
     // suspending/terminating an employee revokes ALL his sessions at
@@ -8056,7 +8177,6 @@ export class OpsService {
     // and a later re-hire needs an explicit new assignment.
     // Permissions resolve from the DB on every request, and the
     // suspend/terminate transition above also revokes all sessions.
-    let roleCleared = false;
     if (dto.accountStatus === 'terminated') {
       const linked = await this.users.findOne({ where: { id: e.userId } });
       if (linked && linked.customRoleId) {
@@ -8073,17 +8193,6 @@ export class OpsService {
     } catch {
       /* */
     }
-    await this.empActivity.save(
-      this.empActivity.create({
-        employeeId: id,
-        action: 'employee.updated',
-        details: {
-          by: user.id,
-          changes: dto,
-          ...(roleCleared ? { roleCleared: true } : {}),
-        },
-      }),
-    );
     await this.log(user.id, 'employee.updated', 'employee', id, {
       changes: dto,
       ...(roleCleared ? { roleCleared: true } : {}),
@@ -8138,6 +8247,16 @@ export class OpsService {
           );
         if (locked.accountStatus !== 'terminated')
           throw new ConflictException('مسح سجل الموظف للمنتهية خدمته بس');
+        // Child-insert: subordinates still pointing at this record
+        // (employees.managerId has no FK) would dangle — a manager
+        // terminated with reports must have them reassigned first.
+        const subordinates = await tx
+          .getRepository(Employee)
+          .count({ where: { managerId: id } });
+        if (subordinates > 0)
+          throw new ConflictException(
+            `الموظف ده مدير ${subordinates} موظف — انقلهم لمدير تاني الأول`,
+          );
         const linkedLocked = await tx
           .getRepository(User)
           .findOne({ where: { id: locked.userId } });
@@ -8293,26 +8412,18 @@ export class OpsService {
     }
     if (existingUser && target) {
       try {
-        const e = await this.employees.save(
-          this.employees.create({
-            userId: target.id,
-            jobTitle: dto.jobTitle,
-            departmentId: dto.departmentId,
-            managerId: dto.managerId,
-            hireDate: dto.hireDate ?? null,
-            accountStatus: 'active',
-          }),
-        );
-        await this.empActivity.save(
-          this.empActivity.create({
-            employeeId: e.id,
-            action: 'employee.created',
-            details: {
-              by: user.id,
+        const e = await this.insertEmployeeWithParents(
+          dto,
+          () =>
+            this.employees.create({
+              userId: target.id,
               jobTitle: dto.jobTitle,
-              existingUser: true,
-            },
-          }),
+              departmentId: dto.departmentId,
+              managerId: dto.managerId,
+              hireDate: dto.hireDate ?? null,
+              accountStatus: 'active',
+            }),
+          { by: user.id, jobTitle: dto.jobTitle, existingUser: true },
         );
         await this.log(user.id, 'employee.created', 'employee', e.id, {
           userId: target.id,
@@ -8385,22 +8496,18 @@ export class OpsService {
       }
       throw e;
     }
-    const e = await this.employees.save(
-      this.employees.create({
-        userId: u.id,
-        jobTitle: dto.jobTitle,
-        departmentId: dto.departmentId,
-        managerId: dto.managerId,
-        hireDate: dto.hireDate ?? null,
-        accountStatus: 'active',
-      }),
-    );
-    await this.empActivity.save(
-      this.empActivity.create({
-        employeeId: e.id,
-        action: 'employee.created',
-        details: { by: user.id, jobTitle: dto.jobTitle },
-      }),
+    const e = await this.insertEmployeeWithParents(
+      dto,
+      () =>
+        this.employees.create({
+          userId: u.id,
+          jobTitle: dto.jobTitle,
+          departmentId: dto.departmentId,
+          managerId: dto.managerId,
+          hireDate: dto.hireDate ?? null,
+          accountStatus: 'active',
+        }),
+      { by: user.id, jobTitle: dto.jobTitle },
     );
     await this.log(user.id, 'employee.created', 'employee', e.id, {
       userId: u.id,

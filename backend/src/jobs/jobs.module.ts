@@ -22,6 +22,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { withParentRowsAlive } from '../parent-row-lock';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import {
@@ -906,8 +907,22 @@ export class JobsService {
     });
     if (existing) throw new ConflictException('إنت قدّمت على الوظيفة دي أصلًا');
     try {
-      const saved = await this.apps.save(
-        this.apps.create({
+      // Child-insert: job_applications.jobId has no FK — lock the
+      // job row FOR SHARE in the insert transaction so a concurrent
+      // job delete either waits and recounts this application, or
+      // wins and this insert refuses instead of orphaning.
+      const saved = await withParentRowsAlive(
+        this.ds,
+        [
+          {
+            entity: Job,
+            id: jobId,
+            missing: () => new NotFoundException('الوظيفة غير موجودة'),
+          },
+        ],
+        (tx) =>
+          (tx ? tx.getRepository(JobApplication) : this.apps).save(
+            this.apps.create({
           jobId,
           userId: user.id,
           name: dto.name,
@@ -924,7 +939,8 @@ export class JobsService {
             ? validateCvDataUrl(dto.cvData)
             : undefined,
           summary: dto.summary?.trim() || undefined,
-        }),
+            }),
+          ),
       );
       const v = await this.vendors.findOne({ where: { id: j.vendorId } });
       const appData = {

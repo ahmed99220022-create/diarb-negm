@@ -226,6 +226,7 @@ import {
   resetFlight,
   tryPlatformDestructiveLock,
 } from '../single-flight';
+import { withParentRowsAlive } from '../parent-row-lock';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import {
   resolveReportFilters,
@@ -1096,7 +1097,23 @@ export class AdminService {
     u.customRoleId = role ? role.id : null;
     u.scopeVendorId = dto.scopeVendorId ?? null;
     u.customRoleExpiresAt = role ? roleExpiresAt : null;
-    const saved = await this.users.save(u);
+    // Child-insert: users.customRoleId has no FK (may hold a legacy
+    // role name) — lock the role row FOR SHARE in the save
+    // transaction so a concurrent role delete either waits and
+    // recounts this holder, or wins and the assignment refuses.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      role
+        ? [
+            {
+              entity: RoleEntity,
+              id: role.id,
+              missing: () => new NotFoundException('الدور غير موجود'),
+            },
+          ]
+        : [],
+      (tx) => (tx ? tx.getRepository(User).save(u) : this.users.save(u)),
+    );
     // Role assign/revoke: force open streams to reconnect+resync
     // under the new permission set (retryable, not dead-token).
     try {

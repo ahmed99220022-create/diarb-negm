@@ -157,6 +157,7 @@ import {
   issueLegacyPreviewToken,
 } from '../legacy-destructive-confirm';
 import { tryPlatformDestructiveLock } from '../single-flight';
+import { withParentRowsAlive } from '../parent-row-lock';
 import {
   activationPowersOn,
   normalizePendingTerms,
@@ -2020,12 +2021,17 @@ export class CatalogService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('القسم غير موجود');
-      const used = await tx
-        .getRepository(Vendor)
-        .count({ where: { categoryId: id } });
+      // Child-insert: products keep the category they were created
+      // in even after their vendor moves sections, so they are
+      // guard children too — deleting the category orphaned them.
+      const used =
+        (await tx.getRepository(Vendor).count({ where: { categoryId: id } })) +
+        (await tx
+          .getRepository(Product)
+          .count({ where: { categoryId: id } }));
       if (used > 0)
         throw new ConflictException(
-          `القسم ده مستخدم في ${used} نشاط — ماينفعش يتمسح`,
+          `القسم ده مستخدم في ${used} نشاط/منتج — ماينفعش يتمسح`,
         );
       await tx.getRepository(Category).delete({ id });
       await tx.save(
@@ -2278,7 +2284,21 @@ export class CatalogService {
       paymentDetails,
       carsKind,
     });
-    const saved = await this.vendors.save(v);
+    // Child-insert: lock the category row FOR SHARE in the insert
+    // transaction (vendors.categoryId has no FK) so a concurrent
+    // category delete either waits and recounts this vendor, or
+    // wins and this insert refuses instead of orphaning.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: dto.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) => (tx ? tx.getRepository(Vendor).save(v) : this.vendors.save(v)),
+    );
     // Owner must act: a join request lands in his bell with an action.
     // Fix round 18 (B-01, R-33 pattern): the notification carries the
     // applicant's real name + userId in the body AND in `data`, so the
@@ -2395,8 +2415,18 @@ export class CatalogService {
         );
       dto.phone = ph;
     }
-    const saved = await this.vendors.save(
-      this.vendors.create({
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: dto.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) =>
+        (tx ? tx.getRepository(Vendor) : this.vendors).save(
+          this.vendors.create({
         ...business,
         ownerId: dto.ownerId,
         status: 'approved' as Vendor['status'],
@@ -2415,7 +2445,8 @@ export class CatalogService {
         )
           ? sanitizePaymentDetails(dto.paymentDetails)
           : {},
-      }),
+          }),
+        ),
     );
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
@@ -3223,7 +3254,20 @@ export class CatalogService {
       v.depositAmount =
         dto.depositAmount == null ? null : Number(dto.depositAmount);
     }
-    const saved = await this.vendors.save(v);
+    // Child-insert: a stale vendor save must not repoint the
+    // vendor at a category deleted in between (no FK on
+    // vendors.categoryId) — category row FOR SHARE + recheck.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: v.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) => (tx ? tx.getRepository(Vendor).save(v) : this.vendors.save(v)),
+    );
     const offered = availablePaymentMethods(
       saved.paymentDetails,
       saved.enabledPaymentMethods,
@@ -3631,7 +3675,20 @@ export class CatalogService {
         if (_needsReapproval) v.status = 'pending';
       }
     }
-    const saved = await this.vendors.save(v);
+    // Child-insert: a stale vendor save must not repoint the
+    // vendor at a category deleted in between (no FK on
+    // vendors.categoryId) — category row FOR SHARE + recheck.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: v.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) => (tx ? tx.getRepository(Vendor).save(v) : this.vendors.save(v)),
+    );
     await this.audit.save(
       this.audit.create({
         actorId: u.id,
@@ -3730,7 +3787,20 @@ export class CatalogService {
     if (clean.closedFrom !== undefined) v.closedFrom = clean.closedFrom;
     if (clean.closedUntil !== undefined) v.closedUntil = clean.closedUntil;
     if (clean.closedReason !== undefined) v.closedReason = clean.closedReason;
-    const saved = await this.vendors.save(v);
+    // Child-insert: a stale vendor save must not repoint the
+    // vendor at a category deleted in between (no FK on
+    // vendors.categoryId) — category row FOR SHARE + recheck.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: v.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) => (tx ? tx.getRepository(Vendor).save(v) : this.vendors.save(v)),
+    );
     const cleared = !(saved.closedFrom && saved.closedUntil);
     await this.audit.save(
       this.audit.create({
@@ -3806,7 +3876,20 @@ export class CatalogService {
       throw new BadRequestException('مفيش حاجة تتعدّل');
     if (pm !== null) v.prepMinutes = pm;
     if (pw !== null) v.pickupWindowMinutes = pw;
-    const saved = await this.vendors.save(v);
+    // Child-insert: a stale vendor save must not repoint the
+    // vendor at a category deleted in between (no FK on
+    // vendors.categoryId) — category row FOR SHARE + recheck.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: v.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) => (tx ? tx.getRepository(Vendor).save(v) : this.vendors.save(v)),
+    );
     await this.audit.save(
       this.audit.create({
         actorId: u.id,
@@ -4062,7 +4145,20 @@ export class CatalogService {
     // can no longer flip the toggle back on. Any approval clears it.
     v.manuallySuspended = status === 'suspended';
     v.status = status;
-    const saved = await this.vendors.save(v);
+    // Child-insert: a stale vendor save must not repoint the
+    // vendor at a category deleted in between (no FK on
+    // vendors.categoryId) — category row FOR SHARE + recheck.
+    const saved = await withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: v.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) => (tx ? tx.getRepository(Vendor).save(v) : this.vendors.save(v)),
+    );
     // Team-extra P1-3: an owner re-point must not carry the previous
     // owner's team authority into the new owner's activity. In one
     // transaction (vendor row locked first, same order as
@@ -6428,8 +6524,21 @@ export class CatalogService {
       vendorId,
       rest.imageUrl,
     );
-    return this.products.save(
-      this.products.create({
+    // Child-insert: products.categoryId has no FK and the category
+    // delete guard now counts products — lock the category row
+    // FOR SHARE in the insert transaction + recheck it exists.
+    return withParentRowsAlive(
+      this.ds,
+      [
+        {
+          entity: Category,
+          id: dto.categoryId,
+          missing: () => new NotFoundException('القسم غير موجود'),
+        },
+      ],
+      (tx) =>
+        (tx ? tx.getRepository(Product) : this.products).save(
+          this.products.create({
         ...rest,
         menuSection: rest.menuSection?.trim() || null,
         sortOrder: rest.sortOrder ?? 0,
@@ -6454,7 +6563,8 @@ export class CatalogService {
         }),
         quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
         imageAiGenerated,
-      }),
+          }),
+        ),
     );
   }
 
@@ -6785,6 +6895,15 @@ export class CatalogService {
     const created: Array<{ row: number; id: string; name: string }> = [];
     if (valid.length) {
       const saved = await this.ds.transaction(async (manager) => {
+        // Child-insert: category row FOR SHARE + recheck inside
+        // the import transaction (products.categoryId has no FK).
+        if (v.categoryId) {
+          const aliveCat = await manager.findOne(Category, {
+            where: { id: v.categoryId },
+            lock: { mode: 'pessimistic_read' },
+          });
+          if (!aliveCat) throw new NotFoundException('القسم غير موجود');
+        }
         /* CATALOG-EXTRA P2-10: skip_existing check INSIDE the write
          * transaction under a per-vendor advisory lock — two parallel
          * imports of the same name can no longer both pass. */
