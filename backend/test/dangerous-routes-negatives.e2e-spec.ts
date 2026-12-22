@@ -441,7 +441,9 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
     );
     expect(ex.status).toBe(200);
     // Migrated account/test/freeze through the registry (synthetic
-    // DB; freeze is undone, account is cleared again).
+    // DB; freeze is undone, account is cleared again). These defs
+    // are idempotent:false (like provider.draft.save), so no
+    // idempotencyKey is sent — the executor 400s a key on them.
     const acct = await req(
       'POST',
       '/admin/actions/provider.account.save/execute',
@@ -453,7 +455,6 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
           accountMobile: '+201111111111',
           clearAccount: false,
         },
-        idempotencyKey: `adv-owner-acct-${Date.now()}`,
       },
     );
     expect(acct.status).toBe(200);
@@ -468,7 +469,6 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
           accountMobile: '',
           clearAccount: true,
         },
-        idempotencyKey: `adv-owner-clear-${Date.now()}`,
       },
     );
     expect(cleared.status).toBe(200);
@@ -478,7 +478,6 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       owner,
       {
         input: { serviceId: 'maps', frozen: true },
-        idempotencyKey: `adv-owner-freeze-${Date.now()}`,
       },
     );
     expect(frz.status).toBe(200);
@@ -488,7 +487,6 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       owner,
       {
         input: { serviceId: 'maps', frozen: false },
-        idempotencyKey: `adv-owner-unfreeze-${Date.now()}`,
       },
     );
     expect(unfrz.status).toBe(200);
@@ -500,7 +498,6 @@ describe('dangerous routes — HTTP negatives + owner positive controls', () => 
       owner,
       {
         input: { serviceId: 'maps' },
-        idempotencyKey: `adv-owner-test-${Date.now()}`,
       },
     );
     expect(tst.status).toBe(400);
