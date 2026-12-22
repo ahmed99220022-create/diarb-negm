@@ -31,7 +31,19 @@
 // orphan checks use $E2E_DB_URL (or $DATABASE_URL) — the jest-only
 // URL run-e2e.sh passes for cross-process suites. Synthetic rows
 // only; nothing here touches production.
-import { Client } from 'pg';
+// pg ships no types in this repo; this is the slice of its client
+// API the spec actually uses (same pattern as emergency-delegation).
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: { connectionString?: string }) => PgClient;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { Client } = require('pg') as { Client: PgClientCtor };
 import { lettersOnlyName } from './letters-name';
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -86,7 +98,7 @@ function envPw(name: string): string {
 
 describe('legacy child-insert race (real DB, service path)', () => {
   let owner = '';
-  let db: Client;
+  let db: PgClient;
 
   beforeAll(async () => {
     const url = process.env.E2E_DB_URL || process.env.DATABASE_URL;
