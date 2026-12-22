@@ -56,13 +56,13 @@ describe('classifySynchronizeTarget', () => {
     expect(classifySynchronizeTarget(probe())).toBe('empty');
   });
 
-  it('synchronize-built DB (entity baseline FK 5 / CHECK 17) stays bootable', () => {
+  it('synchronize-built DB (entity baseline FK 5 / CHECK 15) stays bootable', () => {
     expect(
       classifySynchronizeTarget(
         probe({
           publicTables: 101,
           fkCount: 5,
-          checkCount: 17,
+          checkCount: 15,
           indexCount: 368,
         }),
       ),

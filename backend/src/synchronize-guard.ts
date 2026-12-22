@@ -31,7 +31,7 @@
  *     interrupted chain, not an empty DB).
  *  2. Hardening fingerprint: FK/CHECK counts far above what entity
  *     metadata alone creates (synchronize-built baseline measured
- *     2026-12-22: FK 5, CHECK 17; migrated: FK 46, CHECK 223). This
+ *     2026-12-22: FK 5, CHECK 15; migrated: FK 46, CHECK 223). This
  *     backstop catches a migrated DB whose registry was dropped.
  *     Thresholds sit ~3-4x above the entity baseline; if entity
  *     metadata ever legitimately grows past them, raise them here
@@ -57,7 +57,7 @@ export interface SynchronizeProbe {
 
 export type SynchronizeTarget = 'empty' | 'sync-managed' | 'migrated';
 
-/** Entity-metadata-only baseline is FK 5 / CHECK 17 (measured);
+/** Entity-metadata-only baseline is FK 5 / CHECK 15 (measured);
  *  migrated is FK 46 / CHECK 223. See header before changing. */
 export const MIGRATED_FK_FINGERPRINT = 20;
 export const MIGRATED_CHECK_FINGERPRINT = 60;
