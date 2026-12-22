@@ -3,11 +3,11 @@ on:
   push:
     branches: [tmp/lint-nextbatch2-20261222]
 permissions:
-  contents: read
+  contents: write
 jobs:
-  discovery:
+  apply:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -19,27 +19,149 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: cd backend && npm ci --ignore-scripts
-      - name: eslint discovery
+      - name: semantic edits + prettier + AST proof
         run: |
-          set +e
-          cd backend && ./node_modules/.bin/eslint "{src,test}/**/*.ts" "tools/**/*.{js,mjs}" eslint.config.mjs -f json > /tmp/eslint-backend.json; echo backend_exit=$?
-          cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" "load/**/*.{js,mjs}" "perf-evidence/**/*.{mjs,cjs}" -f json > /tmp/eslint-root.json; echo root_exit=$?
-          node tools/lint-frontend-inline.mjs; echo inline_exit=$?
           python3 - << 'PY'
-          import json, collections, os
-          rows=[]
-          for f in ['/tmp/eslint-backend.json','/tmp/eslint-root.json']:
-              for e in json.load(open(f)):
-                  if e['messages']:
-                      rel=os.path.relpath(e['filePath'], os.getcwd())
-                      rows.append((len(e['messages']), rel, e['messages']))
-          rows.sort(reverse=True)
-          print('TOTAL', sum(r[0] for r in rows), 'FILES', len(rows))
-          print('ERRORS', sum(1 for _,_,ms in rows for m in ms if m['severity']==2), 'WARNINGS', sum(1 for _,_,ms in rows for m in ms if m['severity']==1))
-          rules=collections.Counter(m.get('ruleId') for _,_,ms in rows for m in ms)
-          print('RULES', rules.most_common())
-          for n,rel,ms in rows[:20]:
-              print(f'FILE {n} {rel}')
-              for m in ms:
-                  print(f"  {m['line']}:{m['column']} sev{m['severity']} {m.get('ruleId')} {m['message'][:220]}")
+          import pathlib
+          def edit(path, old, new, count=1):
+              p = pathlib.Path(path); s = p.read_text()
+              n = s.count(old)
+              assert n == count, (path, n, count, old[:80])
+              p.write_text(s.replace(old, new))
+              print('EDIT', path, count)
+          # semantic2: avoid Function.bind (typed as any); call through the
+          # typed view on the same object so `this` stays the service.
+          edit('backend/src/semantic2-stage3-fix-20261221.spec.ts',
+          """    const reverse = (
+      svc as unknown as {
+        reverseWalletSpendTx: (
+          tx: unknown,
+          input: Record<string, unknown>,
+        ) => Promise<number>;
+      }
+    ).reverseWalletSpendTx.bind(svc);""",
+          """    const reverse = (
+      tx: unknown,
+      input: Record<string, unknown>,
+    ): Promise<number> =>
+      (
+        svc as unknown as {
+          reverseWalletSpendTx: (
+            tx: unknown,
+            input: Record<string, unknown>,
+          ) => Promise<number>;
+        }
+      ).reverseWalletSpendTx(tx, input);""")
+          # backup-restore: scalar-only stringification. Non-scalars never
+          # fit varchar/uuid (was '[object Object]'); FK keys keep scalar
+          # form byte-identical and encode objects by JSON instead of the
+          # colliding '[object Object]'.
+          edit('backend/src/backup/backup-restore.ts',
+          "export function restoreTypeChangeSafe(",
+          """function restoreScalarString(v: unknown): string | null {
+            if (typeof v === 'string') return v;
+            if (
+              typeof v === 'number' ||
+              typeof v === 'boolean' ||
+              typeof v === 'bigint'
+            )
+              return String(v);
+            if (v instanceof Date) return String(v);
+            return null;
+          }
+
+          export function restoreTypeChangeSafe(""")
+          edit('backend/src/backup/backup-restore.ts',
+          "        v === null || v === undefined || String(v).length <= (cLen as number),",
+          """        v === null ||
+          v === undefined ||
+          (restoreScalarString(v)?.length ?? Infinity) <= (cLen as number),""")
+          edit('backend/src/backup/backup-restore.ts',
+          "      (v) => v === null || v === undefined || String(v).length <= cLen,",
+          """      (v) =>
+          v === null ||
+          v === undefined ||
+          (restoreScalarString(v)?.length ?? Infinity) <= cLen,""")
+          edit('backend/src/backup/backup-restore.ts',
+          "      (v) => v === null || v === undefined || UUID_VALUE_RE.test(String(v)),",
+          """      (v) =>
+          v === null ||
+          v === undefined ||
+          UUID_VALUE_RE.test(restoreScalarString(v) ?? ''),""")
+          edit('backend/src/backup/backup-restore.ts',
+          "        return v === null || v === undefined ? null : String(v);",
+          """        if (v === null || v === undefined) return null;
+          const scalar = restoreScalarString(v);
+          if (scalar !== null) return scalar;
+          try {
+            return `object:${JSON.stringify(v) ?? typeof v}`;
+          } catch {
+            return `object:${typeof v}`;
+          }""")
+          edit('backend/src/backup/backup-restore.ts',
+          "      ? (me.statusExpiresAt as string | Date)",
+          "      ? me.statusExpiresAt")
+          edit('backend/src/backup/backup-restore.ts',
+          "      actor.role === 'preparer' ? null : (actor.id as string),",
+          "      actor.role === 'preparer' ? null : actor.id,")
+          edit('backend/src/backup/backup-restore.ts',
+          "      actor.id as string,",
+          "      actor.id,")
+          # phase3: await queue close (floating promises x6)
+          edit('backend/src/phase3-team-c-scale.spec.ts',
+          "    q.close();", "    await q.close();", count=6)
+          # finance: drop two unused imports
+          edit('backend/src/finance/finance.module.ts',
+          "  assertNoPlatformVeto,\n  platformAuthorityLevel,\n", "")
           PY
+          mkdir -p /tmp/pre-prettier
+          for f in tools/chromium-ux.mjs backend/src/semantic2-stage3-fix-20261221.spec.ts backend/src/coverage-seed.spec.ts backend/src/backup/backup-restore.ts backend/src/admin/admin.module.ts tools/check-screen-registry.mjs backend/src/phase3-team-c-scale.spec.ts backend/src/jobs/jobs.module.ts backend/src/finance/finance.module.ts; do
+            mkdir -p "/tmp/pre-prettier/$(dirname "$f")"; cp "$f" "/tmp/pre-prettier/$f"
+          done
+          backend/node_modules/.bin/prettier --write tools/chromium-ux.mjs backend/src/semantic2-stage3-fix-20261221.spec.ts backend/src/coverage-seed.spec.ts backend/src/backup/backup-restore.ts backend/src/admin/admin.module.ts tools/check-screen-registry.mjs backend/src/phase3-team-c-scale.spec.ts backend/src/jobs/jobs.module.ts backend/src/finance/finance.module.ts
+          backend/node_modules/.bin/prettier --write tools/chromium-ux.mjs backend/src/semantic2-stage3-fix-20261221.spec.ts backend/src/coverage-seed.spec.ts backend/src/backup/backup-restore.ts backend/src/admin/admin.module.ts tools/check-screen-registry.mjs backend/src/phase3-team-c-scale.spec.ts backend/src/jobs/jobs.module.ts backend/src/finance/finance.module.ts
+          node - << 'JS'
+          const ts = require('./backend/node_modules/typescript');
+          const fs = require('fs');
+          const files = ['tools/chromium-ux.mjs','backend/src/semantic2-stage3-fix-20261221.spec.ts','backend/src/coverage-seed.spec.ts','backend/src/backup/backup-restore.ts','backend/src/admin/admin.module.ts','tools/check-screen-registry.mjs','backend/src/phase3-team-c-scale.spec.ts','backend/src/jobs/jobs.module.ts','backend/src/finance/finance.module.ts'];
+          function dump(file, text) {
+            const kind = file.endsWith('.mjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+            const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+            const out = [];
+            (function walk(n) {
+              if (n.kind === ts.SyntaxKind.ParenthesizedExpression) { walk(n.expression); return; }
+              let label = ts.SyntaxKind[n.kind];
+              if (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNumericLiteral(n) || ts.isBigIntLiteral(n) || ts.isRegularExpressionLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) label += ':' + n.text;
+              out.push(label);
+              n.forEachChild(walk);
+            })(sf);
+            return out;
+          }
+          let bad = 0;
+          for (const f of files) {
+            const a = dump(f, fs.readFileSync('/tmp/pre-prettier/' + f, 'utf8'));
+            const b = dump(f, fs.readFileSync(f, 'utf8'));
+            const same = a.length === b.length && a.every((x, i) => x === b[i]);
+            console.log('AST', f, a.length, b.length, same ? 'IDENTICAL' : 'DIFF');
+            if (!same) bad++;
+          }
+          if (bad) process.exit(1);
+          JS
+      - name: targeted eslint zero + supplychain
+        run: |
+          cd backend && ./node_modules/.bin/eslint src/semantic2-stage3-fix-20261221.spec.ts src/coverage-seed.spec.ts src/backup/backup-restore.ts src/admin/admin.module.ts src/phase3-team-c-scale.spec.ts src/jobs/jobs.module.ts src/finance/finance.module.ts && echo BACKEND_TARGET_ZERO
+          cd .. && backend/node_modules/.bin/eslint tools/chromium-ux.mjs tools/check-screen-registry.mjs && echo ROOT_TARGET_ZERO
+          bash .github/ci/supplychain-check.sh; echo supplychain_exit=$?
+          git status --porcelain
+          git diff --stat
+      - name: commit and push persistent branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'lint-nextbatch2'
+          git config user.email 'lint-nextbatch2@example.invalid'
+          git add tools/chromium-ux.mjs backend/src/semantic2-stage3-fix-20261221.spec.ts backend/src/coverage-seed.spec.ts backend/src/backup/backup-restore.ts backend/src/admin/admin.module.ts tools/check-screen-registry.mjs backend/src/phase3-team-c-scale.spec.ts backend/src/jobs/jobs.module.ts backend/src/finance/finance.module.ts
+          git diff --cached --stat
+          git commit -m 'fix(lint): zero next largest 9 files (66 problems)'
+          git rev-parse HEAD
+          git push "https://x-access-token:${GH_TOKEN}@github.com/ahmed99220022-create/diarb-negm.git" HEAD:refs/heads/fix/lint-debt-nextbatch2-20261222
