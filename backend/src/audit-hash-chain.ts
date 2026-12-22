@@ -486,7 +486,7 @@ export interface AuditHashChainResult {
 export async function enforceAuditHashChain(
   ds: DataSource,
 ): Promise<AuditHashChainResult> {
-  return withEnsureAdvisoryLock(ds, 'audit_hash_chain.ensure', () =>
+  return withEnsureAdvisoryLock(ds, 'boot-ddl.ensure', () =>
     enforceAuditHashChainInner(ds),
   );
 }

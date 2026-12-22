@@ -228,10 +228,16 @@ describeLive('ensure concurrency sweep live PG', () => {
     await enforceAuditHashChain(ds);
     await q(`ALTER TABLE audit_log DISABLE TRIGGER trg_audit_log_hash_chain`);
     await q(
+      `ALTER TABLE audit_log DISABLE TRIGGER trg_audit_log_hash_chain_advance`,
+    );
+    await q(
       `INSERT INTO audit_log (action, "resourceType", "seq", "prevHash", "entryHash")
        VALUES ('x','y', 99, repeat('a',64), repeat('b',64))`,
     );
     await q(`ALTER TABLE audit_log ENABLE TRIGGER trg_audit_log_hash_chain`);
+    await q(
+      `ALTER TABLE audit_log ENABLE TRIGGER trg_audit_log_hash_chain_advance`,
+    );
     await expect(enforceAuditHashChain(ds)).rejects.toThrow(
       /inconsistent|does not match/,
     );
