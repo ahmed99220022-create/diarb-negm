@@ -300,6 +300,7 @@ describe('stage5 bookings/delivery P1 live proof', () => {
         categoryId: edu.id,
         price: 80,
         stock: 100,
+        kind: 'service',
       },
     );
     if (![200, 201].includes(prod.status))
