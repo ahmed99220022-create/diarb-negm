@@ -284,3 +284,17 @@ src/whatsapp/whatsapp.service.spec.ts(65,9): error TS2353: Object literal may on
 test/delivery-extra-fix-20261221.e2e-spec.ts(124,40): error TS2554: Expected 0 arguments, but got 1.
 test/emergency-delegation.e2e-spec.ts(341,12): error TS18046: 'grant.body.effectiveResourceScopes' is of type 'unknown'.
 --- STEP tsc exit=2 duration_s=25 ---
+evidence push exit=0 at 2026-12-22T01:34:05Z
+--- STEP jest-specs start 2026-12-22T01:34:05Z ---
+(node:1478) ExperimentalWarning: VM Modules is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+PASS src/sections7-adv7-fix-20261221.spec.ts (7.974 s)
+PASS src/bookings8-adv8.spec.ts
+PASS src/bookings7-adv7.spec.ts
+
+Test Suites: 3 passed, 3 total
+Tests:       65 passed, 65 total
+Snapshots:   0 total
+Time:        8.818 s
+Ran all test suites matching src/sections7-adv7-fix-20261221.spec.ts|src/bookings8-adv8.spec.ts|src/bookings7-adv7.spec.ts.
+--- STEP jest-specs exit=0 duration_s=10 ---
