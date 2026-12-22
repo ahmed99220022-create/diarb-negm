@@ -34,7 +34,9 @@ describe('P1-1 uuid = varchar joins are cast', () => {
     }
   });
   it('the four reported routes carry the cast', () => {
-    expect(src('jobs/jobs.module.ts')).toContain('v.id::text = j."vendorId"::text');
+    expect(src('jobs/jobs.module.ts')).toContain(
+      'v.id::text = j."vendorId"::text',
+    );
     expect(src('commerce/commerce.module.ts')).toContain(
       "leftJoin(Vendor, 'v', 'v.id::text = r.\"vendorId\"::text')",
     );
