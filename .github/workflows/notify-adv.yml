@@ -25,4 +25,4 @@ jobs:
         run: npx jest src/notify-adv-20261222.spec.ts --runInBand 2>&1 | tail -120
       - name: existing-notify-unit-specs
         if: always()
-        run: npx jest src/push/push.service.spec.ts src/whatsapp/whatsapp.service.spec.ts src/notification-copy.spec.ts src/company-notify.spec.ts src/notify8-fix-20261222.spec.ts src/notify-extra-fix-20261221.spec.ts src/notify7-fix-20261221.spec.ts src/whatsapp-toggle-frontend.spec.ts --runInBand 2>&1 | tail -40
+        run: npx jest src/push/push.service.spec.ts src/whatsapp/whatsapp.service.spec.ts src/notification-copy.spec.ts src/company-notify.spec.ts src/notify8-fix-20261222.spec.ts src/notify-extra-fix-20261221.spec.ts src/notify7-fix-20261221.spec.ts src/whatsapp-toggle-frontend.spec.ts --runInBand 2>&1 | grep -E '^(PASS|FAIL)|Test Suites:|Tests:' 
