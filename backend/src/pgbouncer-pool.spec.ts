@@ -6,12 +6,14 @@
 // 503 + Retry-After overload contract.
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { isDbUnavailable, isPoolCheckoutTimeout } from './http-exception-filter';
+import {
+  isDbUnavailable,
+  isPoolCheckoutTimeout,
+} from './http-exception-filter';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import { trySessionAdvisoryLock } from './session-advisory-lock';
 
-const src = (rel: string): string =>
-  readFileSync(join(__dirname, rel), 'utf8');
+const src = (rel: string): string => readFileSync(join(__dirname, rel), 'utf8');
 
 describe('pgbouncer transaction-mode pool contract', () => {
   it('classifies pooler queueing as pool-timeout 503', () => {
