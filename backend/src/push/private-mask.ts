@@ -188,16 +188,26 @@ export function maskPrivateForPush(text: string): string {
       )
       // Amount after a financial label (بمبلغ/قيمة/راتب/إيجار/الفعلي…)
       .replace(
-        /(بمبلغ|المبلغ|مبلغ|بقيمة|قيمة|بسعر|السعر|سعر|الإجمالي|إجمالي|المستحق|المتبقي|المدفوع|الراتب|راتب|الإيجار|إيجار|المصروف الفعلي|الفعلي|المخطط|المنفق|الرصيد|العمولة|الخصم|الاسترداد|الدفعة|القسط|المقدم|العربون)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?(\s+(?:منتج|منتجات|قطعة|قطع|طلب|طلبات|يوم|أيام|ساعة|ساعات|عميل|عملاء|مقعد|مقاعد|تذكرة|تذاكر))?/gi,
-        (whole, label: string, sep: string, countNoun?: string) =>
-          countNoun ? whole : `${label}${sep}مبلغ مخفي`,
+        /(بمبلغ|المبلغ|مبلغ|بقيمة|قيمة|بسعر|السعر|سعر|الإجمالي|إجمالي|المستحق|المتبقي|المدفوع|الراتب|راتب|الإيجار|إيجار|المصروف الفعلي|الفعلي|المخطط|المنفق|الرصيد|العمولة|الخصم|الاسترداد|الدفعة|القسط|المقدم|العربون)(\s*(?:هو|:|：|=)?\s*)([0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*)(?:\s*(?:جنيهًا|جنيها|جنيه|ج\.م\.?|EGP))?(\s+(?:منتج|منتجات|قطعة|قطع|طلب|طلبات|يوم|أيام|ساعة|ساعات|عميل|عملاء|مقعد|مقاعد|تذكرة|تذاكر))?/gi,
+        (whole, label: string, sep: string, num: string, countNoun?: string) =>
+          // Stage6 residual: count-noun exemption only for small
+          // counts («المتبقي 3 منتجات»); «المبلغ 5000 قطعة» is a
+          // financial label + big amount and must mask.
+          countNoun &&
+          Number(normalizeDigits(num).replace(/[,٬]/g, '')) < 100
+            ? whole
+            : `${label}${sep}مبلغ مخفي`,
       )
       // Notify7 P2-2: English financial labels without EGP leaked
       // («total 5000», «salary: 9000») to lock screen / EN WhatsApp.
       // Notify8 P2-3 over-mask guard: a count/year after a soft
       // label is not money («remaining 3 items», «actual 2026»,
       // «paid 2») — mask soft labels only for money-shaped
-      // numbers (currency, decimal/comma, k-suffix, or >= 100),
+      // numbers (currency, decimal/comma, k-suffix, or >= 10;
+      // stage6 residual lowered >=100: «paid 50»/«remaining 75»
+      // leaked the exact amount, and a bare two-digit number
+      // after paid/due/remaining in notification copy is money,
+      // not a count — counts carry a noun or stay single-digit),
       // and never when a count noun follows.
       .replace(
         /\b(total|subtotal|amount|salary|rent|balance|price|cost|fee|fees|due|owed|payment|paid|deposit|commission|discount|refund|installment|budget|spent|planned|actual|remaining|debt)(\s*(?:is|:|=)?\s*)(\$|€|£)?\s*([0-9٠-٩۰-۹][0-9٠-٩۰-۹.,٬٫]*)(\s*(?:k|K|EGP|pounds?|LE|dollars?|USD|euros?|EUR))?(\s+(?:items?|units?|pieces?|orders?|days?|hours?|minutes?|people|customers?|products?|seats?|tickets?|%))?/gi,
@@ -225,7 +235,7 @@ export function maskPrivateForPush(text: string): string {
             !!symbol ||
             !!suffix ||
             /[.,٫]/.test(num) ||
-            (Number.isFinite(value) && value >= 100);
+            (Number.isFinite(value) && value >= 10);
           const yearLike =
             /^(19|20)\d{2}$/.test(plain) && !symbol && !suffix;
           if (soft && (yearLike || !moneyShaped)) return whole;

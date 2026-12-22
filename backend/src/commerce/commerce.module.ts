@@ -252,6 +252,9 @@ import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, slimHeavyFields } from '../pagination';
 import {
   pickFields,
+  normalizePresenterViewer,
+  isOrderPartyViewer,
+  isBookingPartyViewer,
   presentOrderHistory,
   presentOrderItems,
   ORDER_FIELDS,
@@ -289,6 +292,7 @@ import {
   effectiveResourceScopes,
   platformOptionVeto,
 } from '../rbac';
+import { editedByLabel } from '../platform-owner';
 import {
   dispatchWorkMirror,
   stampNotificationEventKey,
@@ -5505,6 +5509,16 @@ export class CommerceService {
     cancelledByName?: string | null,
     viewer: PresenterViewer = 'customer',
   ) {
+    // Stage6 residual: safe-by-default — guest/unknown viewer gets
+    // only id/number, never the explicit party fields below.
+    viewer = normalizePresenterViewer(viewer);
+    if (!isOrderPartyViewer(viewer))
+      return {
+        id: o.id,
+        orderNumber: o.orderNumber,
+        items: [],
+        history: [],
+      };
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number(o.walletCreditApplied ?? 0);
     // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
@@ -26101,7 +26115,7 @@ export class CommerceService {
         details: {
           nameAr: r.nameAr,
           vendorId: r.vendorId,
-          editedBy: actor?.role === 'admin' ? 'owner' : 'vendor',
+          editedBy: editedByLabel(actor, 'vendor'),
         },
       }),
     );
@@ -26143,6 +26157,11 @@ export class CommerceService {
     vendor?: Vendor | null,
     opts?: { includeCustomerAddress?: boolean; viewer?: PresenterViewer },
   ) {
+    // Stage6 residual: safe-by-default — courier/guest/unknown get
+    // only id/number, never contact/payment/deposit fields below.
+    const viewer = normalizePresenterViewer(opts?.viewer ?? 'customer');
+    if (!isBookingPartyViewer(viewer))
+      return { id: b.id, bookingNumber: b.bookingNumber };
     const slotMinutes =
       r?.workingHours?.slotMinutes ?? (r?.type === 'salon' ? 30 : 60);
     const intervalMins =
@@ -26177,7 +26196,7 @@ export class CommerceService {
       // Depths P1-1: per-viewer allowlist, never `...b` (commission
       // snapshots / emergencyRecovery / past-due stamps are
       // vendor/owner only; visitReason/patientName never courier).
-      ...pickFields(b, BOOKING_FIELDS[opts?.viewer ?? 'customer']),
+      ...pickFields(b, BOOKING_FIELDS[viewer]),
       id: b.id,
       bookingNumber: b.bookingNumber,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail

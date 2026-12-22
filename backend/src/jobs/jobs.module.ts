@@ -72,6 +72,7 @@ import {
   teamRowGrantsWithToggles,
 } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
+import { editedByLabel } from '../platform-owner';
 import {
   ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
   assertActivityNotFrozen,
@@ -1242,7 +1243,10 @@ export class JobsService {
     await this.log(user.id, 'job.deleted', 'job', id, {
       title: j.title,
       vendorId: j.vendorId,
-      editedBy: user.role === 'admin' ? 'owner' : 'vendor',
+      editedBy: editedByLabel(
+        await this.users.findOne({ where: { id: user.id } }),
+        'vendor',
+      ),
     });
     if (v && v.ownerId !== user.id) {
       await this.notify(
@@ -2103,7 +2107,10 @@ export class JobsService {
     await this.log(user.id, 'application.deleted', 'job_application', id, {
       jobId: a.jobId,
       name: a.name,
-      editedBy: user.role === 'admin' ? 'owner' : 'applicant',
+      editedBy: editedByLabel(
+        await this.users.findOne({ where: { id: user.id } }),
+        'applicant',
+      ),
     });
     // Sections audit: withdrawing/deleting an application told the
     // other side nothing.
@@ -2154,7 +2161,10 @@ export class JobsService {
     // R64 (D5) — صف تدقيق بعد الحذف.
     await this.log(user.id, 'seeker.deleted', 'seeker_profile', id, {
       name: s.name,
-      editedBy: user.role === 'admin' ? 'owner' : 'seeker',
+      editedBy: editedByLabel(
+        await this.users.findOne({ where: { id: user.id } }),
+        'seeker',
+      ),
     });
     return { deleted: true, seekerId: id };
   }

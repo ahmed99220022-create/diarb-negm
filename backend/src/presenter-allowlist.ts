@@ -18,6 +18,38 @@ export type PresenterViewer =
   | 'courier'
   | 'guest';
 
+/** Stage6 residual (2026-12-22): presenters are safe-by-default for
+ *  ANY viewer value, not only the typed ones. An unknown/guest
+ *  viewer normalises to 'guest' (fail closed) instead of crashing
+ *  on ORDER_FIELDS[viewer] or — worse — falling through to the
+ *  explicit post-allowlist fields (customer name/phone/address,
+ *  payment snapshots, vendorDepositAmount) that presentOrder /
+ *  presentBooking add for legitimate parties. Party viewers keep
+ *  their exact current contracts; off-party viewers get only the
+ *  minimal id/number shape from the presenters. */
+const PRESENTER_VIEWERS: readonly string[] = [
+  'customer',
+  'vendor',
+  'owner',
+  'courier',
+  'guest',
+];
+export function normalizePresenterViewer(viewer: unknown): PresenterViewer {
+  return PRESENTER_VIEWERS.includes(viewer as string)
+    ? (viewer as PresenterViewer)
+    : 'guest';
+}
+/** Order parties: buyer, business, platform owner, assigned courier
+ *  (delivery need: name/phone/address). Guest/unknown: no. */
+export function isOrderPartyViewer(viewer: PresenterViewer): boolean {
+  return viewer !== 'guest';
+}
+/** Booking parties: patient, business, platform owner. A courier
+ *  has no booking need; guest/unknown: no. */
+export function isBookingPartyViewer(viewer: PresenterViewer): boolean {
+  return viewer === 'customer' || viewer === 'vendor' || viewer === 'owner';
+}
+
 /** Copy only `fields` that exist on `obj`. Never spreads the rest. */
 export function pickFields<T extends object>(
   obj: T,

@@ -88,8 +88,8 @@ const ERROR_MESSAGE_EN: Record<string, string> = {
     'The prescription image must be a valid JPEG, PNG or WebP image',
   'لم يُسند مسؤول توصيل للطلب بعد — يظهر الشات فور الإسناد':
     'No courier has been assigned to this order yet — chat appears as soon as one is assigned',
-  'قائمة الشرائح فاضية — ده هيخلي اشتراك كل نشاط جديد مجاني. لو قصدك كده ابعت confirmEmpty: true':
-    'The tier list is empty — that would make every new business subscription free. Send confirmEmpty: true if that is intended',
+  'قائمة الشرائح فاضية — ماينفعش تمسح كل الشرائح بطلب فاضي':
+    'The tier list is empty — all tiers cannot be wiped by an empty request',
   'الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك':
     'The password set at registration does not match — register again with the same email, set a new password, then enter the code you receive',
   'مفيش ظرف طارئ مفتوح على الحجز ده':

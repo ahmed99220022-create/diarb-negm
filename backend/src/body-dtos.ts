@@ -366,9 +366,9 @@ export class CategoryTiersBodyDto {
     size?: string;
     amount: number;
   }>;
-  // Accepted for API compatibility (mutations5); stage6 union keeps
-  // the stricter rule: an empty tier list is rejected regardless.
-  @IsOptional() @IsBoolean() confirmEmpty?: boolean;
+  // Stage6 residual: no empty-list escape hatch — an empty tier
+  // list is rejected outright (setCategoryTiers). A client still
+  // sending the old field has it stripped by the whitelist pipe.
 }
 
 export class VendorFeesBodyDto {

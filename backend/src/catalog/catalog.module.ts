@@ -176,6 +176,7 @@ import {
   platformAuthorityLevel,
 } from '../rbac';
 import type { PlatformAuthorityLevel } from '../rbac';
+import { editedByLabel, isPlatformOwnerIdentity } from '../platform-owner';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
   assertLegacyPreviewToken,
@@ -3639,7 +3640,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
             etisalat: maskDetail(details?.wallets?.etisalat),
             orange: maskDetail(details?.wallets?.orange),
           },
-          editedBy: isAdmin ? 'owner' : 'vendor',
+          editedBy: editedByLabel(me, 'vendor'),
           paymentMode: saved.paymentMode ?? null,
           depositAmount:
             saved.depositAmount != null ? Number(saved.depositAmount) : null,
@@ -3648,13 +3649,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     );
     // FINISH-LINE (notifications-audit): a vendor changing his own
     // payment details was audit-log-only — the owner (who pays out
-    // against those details) never learned they changed. Owner edits
-    // need no notice: the owner is the actor.
-    if (!isAdmin) {
+    // against those details) never learned they changed. Only the
+    // Platform Owner's own edit needs no notice (he is the actor);
+    // a second admin's edit notifies like a vendor's (stage6
+    // residual — the old isAdmin skip hid it from the owner).
+    if (!isPlatformOwnerIdentity(me)) {
       await this.notifyAdmins(
         'vendor',
         'تحديث بيانات الدفع لنشاط',
-        `حدّث صاحب نشاط «${v.nameAr}» بيانات الدفع الخاصة به — راجعها قبل أي تحويل`,
+        isAdmin
+          ? `حدّث أدمن بيانات الدفع لنشاط «${v.nameAr}» — راجعها قبل أي تحويل`
+          : `حدّث صاحب نشاط «${v.nameAr}» بيانات الدفع الخاصة به — راجعها قبل أي تحويل`,
         { vendorId, merchantName: v.nameAr },
       );
     }
@@ -9677,7 +9682,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         details: {
           nameAr: p.nameAr,
           vendorId: p.vendorId,
-          editedBy: actor?.role === 'admin' ? 'owner' : 'vendor',
+          editedBy: editedByLabel(actor, 'vendor'),
         },
       }),
     );

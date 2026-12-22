@@ -25,3 +25,18 @@ export function isPlatformOwnerIdentity(
     (db.email ?? '').trim().toLowerCase() === platformOwnerEmail()
   );
 }
+
+/** Stage6 residual (2026-12-22): audit `editedBy` must name the real
+ *  actor. Only the Platform Owner identity is 'owner'; a second
+ *  admin is 'admin' (the old `role==='admin' ? 'owner'` stamp made
+ *  every admin edit read as Ahmed's own). Non-admins keep the
+ *  caller's fallback label ('vendor'/'applicant'/'seeker'). The
+ *  audit row's actorId already identifies the account exactly. */
+export function editedByLabel(
+  db: { role?: string | null; email?: string | null } | null | undefined,
+  fallback: string,
+): string {
+  if (isPlatformOwnerIdentity(db)) return 'owner';
+  if (db?.role === 'admin') return 'admin';
+  return fallback;
+}
