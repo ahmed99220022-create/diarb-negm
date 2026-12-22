@@ -525,7 +525,16 @@ describe('R65 — per-vendor revenue-model choice', () => {
     );
     const dues = await req('GET', '/subscriptions/admin/dues', admin);
     expect(dues.status).toBe(200);
-    expect(dues.body.overdue.some((r) => r.vendorId === comm.id)).toBe(false);
+    // Depths P1-2 (موثّق في duesSummary): مدين العمولة يظهر في
+    // overdue بسطر عمولته المنفصل — لا كدين اشتراك. غائب من
+    // subscribers فوق، وowedAmount الاشتراكي صفر بالضبط،
+    // وcommissionOwed هي الرقم المستحق نفسه.
+    const commRow = mustRow(
+      dues.body.overdue.find((r) => r.vendorId === comm.id),
+    );
+    expect(commRow.revenueModel).toBe('commission');
+    expect(Number(commRow.owedAmount)).toBe(0);
+    expect(Number(commRow.commissionOwed)).toBeCloseTo(expected, 2);
   });
 
   it('commission receipt: over-owed 400, second pending 409, confirm writes the ledger, cash-paid caps at owed', async () => {

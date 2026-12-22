@@ -715,7 +715,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(receiptConfirmed).toHaveLength(0);
   });
 
-  it('reverse ordering (subscription): queue confirm first, then manual controls refuse — no double-settle', async () => {
+  it('reverse ordering (subscription): queue confirm first; record-payment buys a deliberate second rolling window, mark-cash-paid same month refuses', async () => {
     const v = await makeSubscriptionVendor();
     const submitted = await req(
       'POST',
@@ -738,8 +738,33 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(confirmed.body.alreadySettled).toBeUndefined();
     expect(await ledgerRowsFor(v.id)).toHaveLength(1);
     const subId = await subscriptionIdFor(v.id);
-    // record-payment must refuse: this month is already paid.
+    const view1 = await req('GET', `/subscriptions/vendor/${v.id}`, admin);
+    const paidUntil1 = String(view1.body.subscriptionPaidUntil ?? '');
+    expect(paidUntil1).toBeTruthy();
+    // Money-adversarial-2 (موثّق في recordSubscriptionPayment):
+    // مفيش حظر شهر تقويمي على record-payment — النموذج المتدحرج
+    // يشتري نافذة من نهاية التغطية الحالية، فدفعة تانية مقصودة
+    // (بمفتاح منع تكرار جديد) تشتري نافذة تانية وتتكدّس.
     const recorded = await req(
+      'POST',
+      `/subscriptions/${subId}/record-payment`,
+      admin,
+      {
+        method: 'cash',
+        idempotencyKey: `rf2-second-window-${Date.now()}`,
+      },
+    );
+    expect([200, 201]).toContain(recorded.status);
+    expect(await ledgerRowsFor(v.id)).toHaveLength(2);
+    const view2 = await req('GET', `/subscriptions/vendor/${v.id}`, admin);
+    const paidUntil2 = String(view2.body.subscriptionPaidUntil ?? '');
+    const [py, pm, pd] = paidUntil1.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(py, pm + 1, 0)).getUTCDate();
+    const expected2 = `${py + Math.floor(pm / 12)}-${String((pm % 12) + 1).padStart(2, '0')}-${String(Math.min(pd, lastDay)).padStart(2, '0')}`;
+    expect(paidUntil2).toBe(expected2);
+    // Money-adversarial-3: تكرار مطابق بلا مفتاح خلال 10 دقائق
+    // يترفض صراحة (double-submit) — لا نافذة تالتة بالغلط.
+    const dup = await req(
       'POST',
       `/subscriptions/${subId}/record-payment`,
       admin,
@@ -747,8 +772,9 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
         method: 'cash',
       },
     );
-    expect(recorded.status).toBe(409);
-    // mark-cash-paid for the same month must refuse too.
+    expect(dup.status).toBe(409);
+    expect(await ledgerRowsFor(v.id)).toHaveLength(2);
+    // mark-cash-paid للشهر التقويمي نفسه يرفض كما هو (مسار شهري).
     const marked = await req(
       'POST',
       `/subscriptions/${subId}/mark-cash-paid`,
@@ -760,6 +786,6 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     );
     expect(marked.status).toBe(409);
     expect(String(marked.body.message ?? '')).toMatch(/مدفوع.*أصلًا/);
-    expect(await ledgerRowsFor(v.id)).toHaveLength(1);
+    expect(await ledgerRowsFor(v.id)).toHaveLength(2);
   });
 });
