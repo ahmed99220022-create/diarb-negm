@@ -227,6 +227,8 @@ const PHRASES: Array<[string, string]> = [
 /** قاموس كلمات مفردة عربي -> إنجليزي (منتجات/خدمات/محتوى عام). */
 const WORDS: Record<string, string> = {
   // أكل وشرب
+  أكل: 'Food',
+  طعام: 'Food',
   فراخ: 'Chicken',
   دجاج: 'Chicken',
   لحم: 'Meat',
@@ -503,6 +505,8 @@ const WORDS: Record<string, string> = {
   مدرس: 'Teacher',
   ممرض: 'Nurse',
   راتب: 'Salary',
+  مصروفات: 'Expenses',
+  مصروف: 'Expense',
   خبرة: 'Experience',
   دوام: 'Shift',
   عمل: 'Work',
@@ -627,6 +631,10 @@ const WORDS: Record<string, string> = {
   جنيه: 'EGP',
   عمولة: 'Commission',
   اشتراك: 'Subscription',
+  // G-cluster: plan names «اشتراك شهري/سنوي» failed lifecycle
+  // (incomplete translation) for missing period words.
+  شهري: 'Monthly',
+  سنوي: 'Annual',
   مستحقات: 'Dues',
   مندوب_توصيل: 'Courier',
   مهمة: 'Task',
@@ -1864,7 +1872,11 @@ export function applyContentI18n(
       arKey !== primaryKey &&
       primary &&
       primary !== scalarText(old[primaryKey]).trim() &&
-      arIn === scalarText(old[arKey]).trim()
+      arIn === scalarText(old[arKey]).trim() &&
+      // G-cluster: a MANUAL Arabic twin is never regenerated over
+      // when the generic primary changes — only a twin that was
+      // itself generated from the old primary (or empty) refreshes.
+      (!arIn || arIn === arabicVersionOf(scalarText(old[primaryKey]).trim()))
     ) {
       arOut = arabicVersionOf(primary);
     }
@@ -1912,7 +1924,15 @@ export function applyContentI18n(
       old &&
       primary &&
       primary !== scalarText(old[primaryKey]).trim() &&
-      enIn === scalarText(old[enKey]).trim()
+      enIn === scalarText(old[enKey]).trim() &&
+      // G-cluster: this refresh used to overwrite a MANUAL English
+      // twin whenever the source changed (resolveBilingualUpdate
+      // had already kept it; the override undid that). Only a twin
+      // generated from the old source — or an empty one — refreshes;
+      // manual text stays and the lifecycle marks it stale.
+      (!enIn ||
+        enIn === englishVersionOf(scalarText(old[primaryKey]).trim()) ||
+        enIn === englishVersionOf(scalarText(old[arKey]).trim()))
     ) {
       enOut = englishVersionOf(primary);
     }

@@ -125,6 +125,31 @@ function presentReview(r: Review, customerName: string) {
 
 /** Scalar id text: strings pass, numbers stringify, objects never
  *  become '[object Object]' in a comparison or a push tag. */
+/** J-cluster: TypeORM's Postgres query() returns UPDATE…RETURNING
+ * as a [rows, affectedCount] tuple, not a bare rows array — reading
+ * rows[0].ratingAvg off the tuple yielded undefined, so every
+ * submit/recompute answered ratingAvg 0 / ratingCount 0 while the
+ * vendor row itself was updated correctly. Unwrap both shapes
+ * (bare array from unit mocks, tuple from real PG). */
+export function ratingFromUpdateReturning(result: unknown): {
+  ratingAvg: number;
+  ratingCount: number;
+} | null {
+  const rows = Array.isArray(result)
+    ? Array.isArray(result[0])
+      ? result[0]
+      : result
+    : [];
+  const row = rows[0] as
+    | { ratingCount?: unknown; ratingAvg?: unknown }
+    | undefined;
+  if (!row || typeof row !== 'object') return null;
+  return {
+    ratingAvg: Number(row.ratingAvg) || 0,
+    ratingCount: Number(row.ratingCount) || 0,
+  };
+}
+
 function scalarIdText(x: unknown): string {
   return typeof x === 'string'
     ? x
@@ -392,12 +417,8 @@ export class ReviewsService {
                     v."ratingAvg" AS "ratingAvg"`,
         [vendorId],
       );
-      if (rows?.length) {
-        return {
-          ratingAvg: Number(rows[0].ratingAvg) || 0,
-          ratingCount: Number(rows[0].ratingCount) || 0,
-        };
-      }
+      const rating = ratingFromUpdateReturning(rows);
+      if (rating) return rating;
       // Vendor row gone: fall through to the aggregate-only answer.
     }
     const row = await this.reviews
@@ -436,10 +457,9 @@ export class ReviewsService {
                   v."ratingAvg" AS "ratingAvg"`,
       [vendorId],
     );
-    return {
-      ratingAvg: Number(rows?.[0]?.ratingAvg) || 0,
-      ratingCount: Number(rows?.[0]?.ratingCount) || 0,
-    };
+    return (
+      ratingFromUpdateReturning(rows) ?? { ratingAvg: 0, ratingCount: 0 }
+    );
   }
 
   /** Final-audit W5 (§10 item 3 / 4.17) — owner-triggered recompute of

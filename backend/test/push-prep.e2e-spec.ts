@@ -304,8 +304,29 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     expect(del.body.removed).toBe(true);
     const empty = await req('GET', '/push/subscriptions', a.token);
     expect(empty.body).toHaveLength(0);
+    // H-cluster: a second test push inside a minute is the
+    // intentional per-user cooldown (notify-extra P2-6, 429) —
+    // the old pin expected the empty report from the SAME user
+    // seconds after his first test push. Assert the cooldown
+    // contract for a (429, or the empty report if a slow run
+    // crossed the minute), and prove the empty report
+    // deterministically with a fresh user who never test-pushed.
     const testAfter = await req('POST', '/push/test', a.token, {});
-    expect(testAfter.body).toEqual({
+    if (testAfter.status === 429) {
+      expect(String(testAfter.body.message ?? '')).toContain('دقيقة');
+    } else {
+      expect([200, 201]).toContain(testAfter.status);
+      expect(testAfter.body).toEqual({
+        subscriptions: 0,
+        sent: 0,
+        failed: 0,
+        results: [],
+      });
+    }
+    const c = await freshCustomer();
+    const testEmpty = await req('POST', '/push/test', c.token, {});
+    expect([200, 201]).toContain(testEmpty.status);
+    expect(testEmpty.body).toEqual({
       subscriptions: 0,
       sent: 0,
       failed: 0,

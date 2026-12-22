@@ -124,7 +124,12 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
   let empC!: VendorOwner; // orders.view only
   let empBRowId = '';
 
-  async function makeVendor(owner: VendorOwner, slug: string, name: string) {
+  async function makeVendor(
+    owner: VendorOwner,
+    slug: string,
+    name: string,
+    kind: 'product' | 'service' = 'product',
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -158,7 +163,10 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
         categoryId: cats[slug],
         price: 60,
         stock: 50,
-        kind: 'product',
+        // E-cluster: service bookings refuse physical products
+        // («الحجز للخدمات القابلة للحجز بس») — the education
+        // fixture is booked, so it must be a service.
+        kind,
       },
     );
     expect([200, 201]).toContain(p.status);
@@ -235,6 +243,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
       eduOwner,
       'education',
       'مركز موظفين فكرة واحد',
+      'service',
     ));
     customer = await freshCustomer('زبون اختبار فكرة واحد توصيل');
     empA = await freshCustomer('موظف عرض فكرة واحد اختبار');
@@ -259,9 +268,11 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     expect((await search('خالد سمير محمود رضوان', empB.phone)).body.found).toBe(
       false,
     );
-    // رقم صح + اسم ≥70٪ مش بالظبط (همزة/حرف ناقص) = يظهر بالاسم المسجّل
+    // رقم صح + اسم ≥70٪ مش بالظبط (همزة/حرف ناقص) = يظهر
+    // بالاسم مقنّعًا (Adv5 P2-8: الاسم الأول + أول حرف من التاني،
+    // أبدًا الاسم المسجّل كاملًا — البحث مش أوراكل هوية)
     const near = await search('موظف ايصالات فكرة واحد اختبار', empB.phone);
-    expect(near.body).toEqual({ found: true, name: empB.name });
+    expect(near.body).toEqual({ found: true, name: 'موظف إ…' });
     expect(
       (await search('موظف إيصالات فكرة واحد اختبا', empB.phone)).body.found,
     ).toBe(true);

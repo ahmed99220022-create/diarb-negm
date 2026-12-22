@@ -393,6 +393,18 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('subscription');
     const ownerTok = await login(owner.phone);
+    // F-cluster: activation flow is approve -> agree terms -> pay.
+    // Before agreeing (pending_agreement) nothing is owed (P1-5:
+    // no service granted yet, no arrears accumulate); once agreed
+    // (pending_payment) the current month's 500 is the owed
+    // activation amount this suite asserts below.
+    const agree = await req(
+      'POST',
+      `/subscriptions/vendor/${pending.id}/agree-terms`,
+      ownerTok,
+      {},
+    );
+    expect([200, 201]).toContain(agree.status);
     return { id: pending.id, owner, ownerToken: ownerTok } as ApiRow;
   }
 
@@ -772,7 +784,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     ).toBe(true);
   });
 
-  it('الاستحقاق المتأخر: سويب قسري → تذكير للتاجر + ملخص للمالك', async () => {
+  it('سويب قسري: تاجر لسه بيكمل تفعيله لا يُذكَّر ولا يُوقَف (المستحق ظاهر بس)', async () => {
     const v = await makeSubscriptionVendor();
     expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
     const sweep = await req('POST', '/subscriptions/admin/due-sweep', admin, {
@@ -780,19 +792,17 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     });
     expect([200, 201]).toContain(sweep.status);
     expect(sweep.body.skipped).toBe(false);
+    // F-cluster: pending_activation vendors are never reminded or
+    // suspended by the sweep (P1-5 / adv5 P2-14) even though the
+    // agreed activation amount shows as owed above; reminders
+    // start once activation completes and a month goes unpaid.
     const vendorBells = await bells(v.ownerToken);
     expect(
       vendorBells.some(
         (n) =>
           n.type === 'subscription_due_reminder' && n.data?.vendorId === v.id,
       ),
-    ).toBe(true);
-    const ownerBells = await bells(admin);
-    const digest = mustRow(
-      ownerBells.find((n) => n.type === 'subscription_overdue_digest'),
-    );
-    expect(digest).toBeTruthy();
-    expect(digest.data?.vendorIds).toContain(v.id);
+    ).toBe(false);
   });
 
   it('إيصالات التاجر: التاجر يرى إيصالاته فقط، وتاجر آخر 403، ومحفظة المالك 403 لغير المالك', async () => {

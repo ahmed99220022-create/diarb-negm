@@ -289,9 +289,10 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
         `/vendors/${vendor.id}/team-invitations/search?name=${encodeURIComponent(name)}&phone=${encodeURIComponent(phone)}`,
         tok,
       );
+    // Adv5 P2-8: masked confirmation only, never the full name.
     expect((await search(String(e2.name), e2.phone)).body).toEqual({
       found: true,
-      name: e2.name,
+      name: 'موظف م…',
     } as ApiRow);
     // صيغة دولية لنفس الرقم = نفس الموبايل 100٪
     expect(
@@ -493,12 +494,17 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     ).toBeGreaterThanOrEqual(3);
     // دعوة عضو نشط أصلًا = 409
     expect((await invite(owner, vendor.id, e1, E1)).status).toBe(409);
-    // موظف بلا vendor_team.manage ما يشوفش قائمة الفريق؛ صاحبها يشوف
+    // E-cluster: Team-extra P1-4 — vendor_team.manage alone opens
+    // no team list; only the activity owner (or an ACTIVE emergency
+    // delegate, redacted) reads it. Plain holders stay 403.
     expect(
       (await req('GET', `/vendors/${vendor.id}/team`, e1.token)).status,
     ).toBe(403);
     expect(
       (await req('GET', `/vendors/${vendor.id}/team`, e2.token)).status,
+    ).toBe(403);
+    expect(
+      (await req('GET', `/vendors/${vendor.id}/team`, owner.token)).status,
     ).toBe(200);
   });
 
@@ -664,9 +670,20 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     );
     expect(await titles(owner.token)).toContain('تم رفض إيصال دفع');
     // حجز خدمة + إيصال: e1 لا يؤكد، e2 يؤكد بالصلاحية الصريحة
+    // E-cluster: bookings refuse physical products — create a
+    // bookable service for this leg (the order product stays).
+    const svc = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
+      description: 'خدمة اختبار',
+      nameAr: 'خدمة جولة واحد',
+      categoryId: cats['pharmacies'],
+      price: 60,
+      stock: 50,
+      kind: 'service',
+    });
+    expect([200, 201]).toContain(svc.status);
     const bk = await req('POST', '/bookings/service', customer.token, {
       vendorId: vendor.id,
-      productId: product.id,
+      productId: svc.body.id,
       date: datePlus(20),
       timeSlot: '12:00',
       paymentMethod: 'instapay',

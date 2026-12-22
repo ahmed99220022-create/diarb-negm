@@ -842,7 +842,7 @@ describe('R3 F1a receipt atomicity', () => {
     expect(Number(owed.body.owed ?? owed.body.commissionOwed ?? 0)).toBe(0);
   });
 
-  it('D129: concurrent reminder sweeps x4 — one reminder; concurrent escalation sweeps x4 — one escalation', async () => {
+  it('D129: concurrent reminder sweeps x4 — one reminder; future-dated sweep refused, no early escalation', async () => {
     const { owner, stmt } = await commissionVendorWithStatement();
     const today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Cairo',
@@ -873,7 +873,15 @@ describe('R3 F1a receipt atomicity', () => {
         }),
       ),
     );
-    for (const r of asRows(escalations)) expect([200, 201]).toContain(r.status);
+    // H-cluster: P2-2 — a future-dated sweep would escalate
+    // statements before their grace week ends, so the manual
+    // button refuses future dates outright (400 Arabic); the
+    // escalation itself fires from the daily sweep once the
+    // statement is actually late. No early escalation is planted.
+    for (const r of asRows(escalations)) {
+      expect(r.status).toBe(400);
+      expect(msgOf(r)).toMatch(ARABIC);
+    }
     const adminBell = await bell(admin);
     expect(
       adminBell.filter(
@@ -881,6 +889,6 @@ describe('R3 F1a receipt atomicity', () => {
           n.type === 'commission_late_escalation' &&
           n.data?.statementId === stmt.id,
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
   });
 });

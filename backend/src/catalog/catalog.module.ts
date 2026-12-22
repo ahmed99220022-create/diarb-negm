@@ -3025,8 +3025,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           OR (v."workingHours" IS NOT NULL
             AND v."workingHours"->>'from' IS NOT NULL
             AND v."workingHours"->>'to' IS NOT NULL
-            AND (:cairoHhmm < v."workingHours"->>'from'
-              OR :cairoHhmm >= v."workingHours"->>'to'))
+            AND CASE
+              -- I-cluster: overnight window (from > to, e.g.
+              -- 22:00-09:00, Food-extra F-16) is OPEN from the from-time
+              -- through midnight until the to-time; the old plain compare
+              -- marked every overnight vendor closed all day in
+              -- this filter while vendorClosedStatus said open.
+              WHEN v."workingHours"->>'from' > v."workingHours"->>'to'
+                THEN (:cairoHhmm < v."workingHours"->>'from'
+                  AND :cairoHhmm >= v."workingHours"->>'to')
+              ELSE (:cairoHhmm < v."workingHours"->>'from'
+                OR :cairoHhmm >= v."workingHours"->>'to')
+            END)
         )`,
         {
           cairoDay: parts.date,

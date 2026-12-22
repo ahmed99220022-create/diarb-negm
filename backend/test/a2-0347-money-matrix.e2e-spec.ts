@@ -250,7 +250,12 @@ const ui: UiSandbox = (() => {
     egp: (n: number) => `${Number(n) || 0} ج.م`,
     esc: (s: string | number | null | undefined) => String(s ?? ''),
   };
+  // J-cluster: the sliced display functions now interpolate ids
+  // through escJs (inline-handler JS-string escaping); load the
+  // REAL escJs from the page into the sandbox instead of stubbing
+  // it, so the money-matrix assertions exercise the shipped code.
   vm.createContext(sandbox);
+  vm.runInContext(slice('function escJs(s){', '/* R4-D428'), sandbox);
   vm.runInContext(src, sandbox);
   return sandbox as UiSandbox;
 })();

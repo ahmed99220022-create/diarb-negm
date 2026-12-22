@@ -4967,6 +4967,15 @@ export class PeopleService {
     // 5 s is coalesced (current view returned, no write, no
     // nearby-notice scan) instead of amplifying DB writes.
     if (prevAt !== null && nowMs - prevAt < 5000) {
+      // H-cluster: coalescing must not swallow the nearby notice.
+      // The courier may have picked up (arming the notice) inside
+      // the 5s window and re-posted the same near position; the
+      // early return skipped the scan and the customer was never
+      // notified. The scan is read + once-only claim, so running
+      // it here keeps the write bound without losing the notice.
+      if (!courierGpsJumpRejected(c.lat, c.lng, prevAt, lat, lng, nowMs)) {
+        await this.maybeNotifyCourierNearby(c, lat, lng);
+      }
       return this.courierView(c, true);
     }
     // ADV5-GEO P1-2 plausibility: implied speed >120 km/h at ANY
@@ -7733,10 +7742,18 @@ export class PeopleService {
       const pendingKind = normalizePendingTerms(v.pendingTerms)?.kind;
       if (
         v.activationState === 'pending_agreement' ||
-        v.activationState === 'pending_payment' ||
         (v.activationState === 'paused_terms' &&
           (pendingKind === 'initial' || pendingKind === 'trial'))
       )
+        return 0;
+      // F-cluster: agreed-but-unpaid (pending_payment) owes the
+      // CURRENT month's activation amount — visible as owed and
+      // reminded by the due sweep — but earlier pending months
+      // never accumulate arrears (P1-5 above): only mm == curMonth
+      // accrues, so a vendor pending across a month boundary still
+      // owes one month, never a growing debt for a service not yet
+      // granted. Falls through to the priced due below for curMonth.
+      if (v.activationState === 'pending_payment' && mm !== curMonth)
         return 0;
       // Cancelled subscription: no accrual after the cancellation
       // month (historical due survives). See subscription-math.

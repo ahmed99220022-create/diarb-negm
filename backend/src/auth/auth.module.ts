@@ -953,10 +953,18 @@ export class AuthService {
           select: {
             id: true,
             vendorId: true,
+            // E-cluster: userId must ride along — the toggle lookup
+            // scopes employee/user rows by it; without it every
+            // employee/user toggle was read under an empty scope.
+            // resourceScopes/emergencyDelegation likewise feed
+            // effectiveResourceScopes + the delegation grant below.
+            userId: true,
             role: true,
             permissions: true,
             status: true,
             permissionWindows: true,
+            resourceScopes: true,
+            emergencyDelegation: true,
             expiresAt: true,
           },
         })

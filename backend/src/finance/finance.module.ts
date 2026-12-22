@@ -1817,7 +1817,7 @@ export class FinanceService {
     const resolvedVendorByBooking = new Map<string, string>();
     const orphanRows = await this.bookings
       .createQueryBuilder('b')
-      .innerJoin('bookable_resources', 'res', 'res.id = b."resourceId"')
+      .innerJoin('bookable_resources', 'res', 'res.id::text = b."resourceId"')
       .select([
         'b.id AS id',
         'b.status AS status',

@@ -182,7 +182,7 @@ describe('email uniqueness + return restores data + owner delete frees email', (
     token = v.body.token ?? '';
     expect(token).toBeTruthy();
   });
-  it('duplicate same email (any case) rejected; same phone rejected', async () => {
+  it('duplicate same email (any case) rejected; same phone opens a claim, never attaches', async () => {
     const dup = await req('POST', '/auth/register-email', undefined, {
       fullName: name,
       email: email.toUpperCase(),
@@ -190,13 +190,27 @@ describe('email uniqueness + return restores data + owner delete frees email', (
       phone: `011${String(stamp).slice(-8)}`,
     });
     expect(dup.status).toBe(400);
+    // I-cluster: the first account is email-verified but its phone
+    // was never phone-verified, so it is a SOFT holder
+    // (auth-extra P1-1 / adv5 P1-3): a new registration with that
+    // phone is accepted WITHOUT the number — it rides the
+    // activation code as pending and only opens a 7-day
+    // PhoneClaim at verification; the holder keeps the number and
+    // is notified. A PROVEN holder (phone-verified / vendor /
+    // courier / team) still blocks with 400. The old pin expected
+    // 400 for the soft case, contradicting the claim design.
     const dupPhone = await req('POST', '/auth/register-email', undefined, {
       fullName: name,
       email: `other-${stamp}@example.test`,
       password: pw,
       phone,
     });
-    expect(dupPhone.status).toBe(400);
+    expect([200, 201]).toContain(dupPhone.status);
+    expect(dupPhone.body.id).toBeTruthy();
+    expect(dupPhone.body.id).not.toBe(firstId);
+    // The number did NOT move: the first account still owns it.
+    const meFirst = await req('GET', '/auth/me', token);
+    expect(meFirst.body.phone).toBe(phone);
   });
   it('no self-delete endpoint; returning login restores same account/data', async () => {
     expect(

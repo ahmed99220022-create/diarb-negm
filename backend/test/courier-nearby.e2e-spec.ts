@@ -248,6 +248,9 @@ async function postLocation(courierTok: string, lat: number, lng: number) {
   const r = await req('POST', '/couriers/me/location', courierTok, {
     lat,
     lng,
+    // H-cluster: Coverage1 P2-16 — the first fix must carry a
+    // tight GPS accuracy (<=100m); a bare lat/lng is a 400.
+    accuracy: 20,
   });
   // تحديث الموقع لا يفشل أبدًا بسبب الإشعار — حتى مع غياب إعداد VAPID.
   expect([200, 201]).toContain(r.status);

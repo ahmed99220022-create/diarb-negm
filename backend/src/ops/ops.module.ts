@@ -1277,6 +1277,23 @@ export class OpsService {
     }
     throw new ForbiddenException('النشاط ده مش بتاعك');
   }
+  /** E-cluster: team grant/edit/revoke paths must surface the
+   * owner-only grant rule («لصاحب النشاط بس»), not the generic
+   * vendorOrAdmin 403 — a plain employee (even holding
+   * vendor_team.manage) and the platform admin alike. An ACTIVE
+   * emergency delegate still passes for his scoped scheduling
+   * edits (updateTeamMember re-checks scope inside). */
+  private async teamVendorGrantGate(vendorId: string, user: AuthedUser) {
+    try {
+      return await this.vendorOrAdmin(vendorId, user);
+    } catch (e) {
+      if (!UUID_RE.test(vendorId)) throw e;
+      const v = await this.vendors.findOne({ where: { id: vendorId } });
+      if (!v) throw e;
+      assertActivityOwnerOnly(v, user);
+      throw e;
+    }
+  }
   /** Coverage P1-7: badge paths 404 on a nonexistent vendor
    *  instead of minting orphan verification/violation rows. */
   private async assertBadgeVendorExists(vendorId: string): Promise<Vendor> {
@@ -3446,7 +3463,7 @@ export class OpsService {
     return scopes;
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    const teamVendor = await this.teamVendorGrantGate(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
@@ -3471,7 +3488,7 @@ export class OpsService {
     user: AuthedUser,
     rawDto: UpdateTeamMemberDto,
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    const teamVendor = await this.teamVendorGrantGate(vendorId, user);
     // Emergency delegation (R6): a non-owner may edit a member ONLY
     // as an ACTIVE emergency delegate (owner-granted, named
     // resources, <=72h, vendor_team.manage effective) and then only
@@ -3920,7 +3937,7 @@ export class OpsService {
       : view;
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    const teamVendor = await this.teamVendorGrantGate(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team member removal (permission revoke)
     // Coverage P2-10: removal is a security-reducing revoke —

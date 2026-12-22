@@ -430,7 +430,12 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
     });
     expect(r2).toBe(200);
     expect(await countNotifs()).toBe(1);
-    // A new sell-out (10 -> 0) + restock (0 -> 3): a second notification.
+    // A new sell-out (10 -> 0) + restock (0 -> 3) INSIDE the
+    // 10-minute anti-toggle cooldown (stock-watch P2-6): toggling
+    // out->in repeatedly must not re-notify every cycle, so the
+    // count stays 1 and the watcher is re-armed to this event.
+    // (A second notification is due only for a stockout event
+    // starting >=10min after the notified one.)
     const { status: z1 } = await req('PATCH', `/products/${prodId}`, admin, {
       stock: 0,
     });
@@ -440,7 +445,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
       stock: 3,
     });
     expect(r3).toBe(200);
-    expect(await countNotifs()).toBe(2);
+    expect(await countNotifs()).toBe(1);
 
     // Unwatch: the bell state clears (idempotent).
     const { status: u1, body: ub1 } = await req(
