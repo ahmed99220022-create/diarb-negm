@@ -322,6 +322,7 @@ function makeService(
   // fixture vendor (count below is computed from that row, not fixed).
   type UserRow = {
     id: string;
+    fullName: string;
     role: string;
     status: string;
     customRoleId: string | null;
@@ -330,6 +331,7 @@ function makeService(
   const usersById: Record<string, UserRow> = {
     'emp-1': {
       id: 'emp-1',
+      fullName: 'موظف الاختبار',
       role: 'customer',
       status: 'active',
       customRoleId: null,
@@ -337,6 +339,7 @@ function makeService(
     },
     'owner-1': {
       id: 'owner-1',
+      fullName: 'صاحب النشاط',
       role: 'vendor',
       status: 'active',
       customRoleId: null,
@@ -344,6 +347,7 @@ function makeService(
     },
     'admin-1': {
       id: 'admin-1',
+      fullName: 'مدير الاختبار',
       role: 'admin',
       status: 'active',
       customRoleId: null,
@@ -511,6 +515,13 @@ function makeService(
         }),
       ),
   };
+  // Coverage-API P2-3 writeAudit (import) + undo audit read the actor
+  // via this.users and save via this.audit; the bare {} doubles that
+  // predated that audit broke every successful-import test with
+  // "this.users.findOne is not a function" (notify8 cc15e615 fixed the
+  // same double in its slice). Capture rows so tests assert the audit
+  // meaning instead of swallowing it.
+  const auditRows: Array<Record<string, unknown>> = [];
   const people = {
     assertFirstSubscriptionPaid: () => {
       if (opts.activationError) return Promise.reject(opts.activationError);
@@ -545,9 +556,18 @@ function makeService(
         return Promise.resolve();
       },
     } as never,
+    {
+      findOne: ({ where }: { where: { id: string } }) =>
+        Promise.resolve(usersById[where.id] ?? null),
+    } as never,
     {} as never,
-    {} as never,
-    {} as never,
+    {
+      create: (x: Record<string, unknown>) => x,
+      save: (x: Record<string, unknown>) => {
+        auditRows.push(x);
+        return Promise.resolve(x);
+      },
+    } as never,
     {} as never,
     {} as never,
     {} as never,
@@ -557,7 +577,7 @@ function makeService(
     {} as never,
     {} as never,
   );
-  return { svc, saved };
+  return { svc, saved, auditRows };
 }
 const FILE = (csv: string) => ({
   buffer: Buffer.from(csv),
@@ -589,7 +609,7 @@ async function confirmOpts(
 
 describe('خدمة الاستيراد', () => {
   it('صاحب النشاط: السليم يدخل في قسم نشاطه والفاشل يرجع', async () => {
-    const { svc, saved } = makeService();
+    const { svc, saved, auditRows } = makeService();
     const out = await svc.importProducts(
       VENDOR_ID,
       'owner-1',
@@ -609,12 +629,22 @@ describe('خدمة الاستيراد', () => {
       categoryId: 'cat-1',
       unit: 'kilo',
     });
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({
+      actorId: 'owner-1',
+      actorName: 'صاحب النشاط',
+      action: 'product.imported',
+      resourceType: 'vendor',
+      resourceId: VENDOR_ID,
+      details: { createdCount: 1, failedCount: 1, skippedCount: 0 },
+    });
   });
   it('موظف فريق بلا products.create يترفض 403، وبها يدخل', async () => {
     const no = makeService({ teamPerms: ['orders.view'] });
     await expect(
       no.svc.importProducts(VENDOR_ID, 'emp-1', FILE(GOOD), false),
     ).rejects.toMatchObject({ status: 403 });
+    expect(no.auditRows).toEqual([]);
     const yes = makeService({ teamPerms: ['products.create'] });
     const out = await yes.svc.importProducts(
       VENDOR_ID,
@@ -625,6 +655,12 @@ describe('خدمة الاستيراد', () => {
       await confirmOpts(yes.svc, 'emp-1', FILE(GOOD)),
     );
     expect(out.createdCount).toBe(1);
+    expect(yes.auditRows).toHaveLength(1);
+    expect(yes.auditRows[0]).toMatchObject({
+      actorId: 'emp-1',
+      actorName: 'موظف الاختبار',
+      action: 'product.imported',
+    });
   });
   it('غريب عن النشاط يترفض', async () => {
     const { svc } = makeService();
@@ -849,7 +885,7 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
   it('التراجع مربوط بدفعة مسجلة بس داخل النشاط', async () => {
     const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
     const existing: ExistingRow[] = [];
-    const { svc } = makeService({ existing });
+    const { svc, auditRows } = makeService({ existing });
     const out = await svc.importProducts(
       VENDOR_ID,
       'owner-1',
@@ -873,8 +909,20 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
       out.batchId,
     );
     expect(undone.deleted).toHaveLength(2);
+    expect(auditRows.map((r) => r.action)).toEqual([
+      'product.imported',
+      'product.import_undone',
+    ]);
+    expect(auditRows[1]).toMatchObject({
+      actorId: 'owner-1',
+      actorName: 'صاحب النشاط',
+      resourceType: 'vendor',
+      resourceId: VENDOR_ID,
+      details: { batchId: out.batchId, deletedCount: 2 },
+    });
     await expect(
       svc.undoImportProducts(VENDOR_ID, 'stranger', out.batchId),
     ).rejects.toMatchObject({ status: 403 });
+    expect(auditRows).toHaveLength(2);
   });
 });
