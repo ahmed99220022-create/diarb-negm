@@ -731,22 +731,40 @@ export class MailerService {
       const dayN = await bump(dayKey);
       dayBumped = true;
       if (dayN > dayCap) throw capError();
+      // Stage5 P2-1 narrow race (proven live on isolated PG
+      // 2026-12-22): claim + distinct bump in ONE statement. As
+      // two statements, a second holder could join (n=2, assuming
+      // counted) before the creator's distinct bump completed;
+      // if that bump then failed, distinct stayed undercounted
+      // while a live holder relied on it. One statement applies
+      // both or neither, so a failed creator never leaves an
+      // uncounted row for the next holder to join.
       const claimed = (await q(
-        `INSERT INTO app_config (key, value, description)
-         VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
-         ON CONFLICT (key) DO UPDATE
-           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+1),
-               "updatedAt" = now()
-         RETURNING (value->>'n')::int AS n`,
-        [addrKey],
-      )) as Array<{ n?: number }>;
+        `WITH claim AS (
+           INSERT INTO app_config (key, value, description)
+           VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
+           ON CONFLICT (key) DO UPDATE
+             SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+1),
+                 "updatedAt" = now()
+           RETURNING (value->>'n')::int AS n
+         ), bumped AS (
+           INSERT INTO app_config (key, value, description)
+           SELECT $2, '{"n":1}'::jsonb, 'mail rate counter'
+            WHERE EXISTS (SELECT 1 FROM claim WHERE n = 1)
+           ON CONFLICT (key) DO UPDATE
+             SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,0)+1),
+                 "updatedAt" = now()
+           RETURNING (value->>'n')::int AS n
+         )
+         SELECT (SELECT n FROM claim) AS addr_n,
+                (SELECT n FROM bumped) AS distinct_n`,
+        [addrKey, distinctKey],
+      )) as Array<{ addr_n?: number; distinct_n?: number | null }>;
       addrClaimed = true;
-      if (Number(claimed?.[0]?.n ?? 1) === 1) {
-        const distinctN = await bump(distinctKey);
-        distinctCounted = true;
-        if (distinctN > dayCap) throw capError();
-      } else {
-        distinctCounted = true;
+      distinctCounted = true;
+      const distinctN = claimed?.[0]?.distinct_n;
+      if (distinctN != null && Number(distinctN) > dayCap) {
+        throw capError();
       }
     } catch (e) {
       await rollbackReservation();

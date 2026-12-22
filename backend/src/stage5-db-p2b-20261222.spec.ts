@@ -20,8 +20,23 @@ function fakeMailDs(failOnKeyFragment?: string) {
   const store = new Map<string, number>();
   const query = async (sql: string, params: unknown[]) => {
     const key = String(params[0]);
-    if (failOnKeyFragment && key.includes(failOnKeyFragment)) {
+    if (
+      failOnKeyFragment &&
+      params.some((p) => String(p).includes(failOnKeyFragment))
+    ) {
       throw new Error('synthetic db failure');
+    }
+    if (sql.includes('WITH claim AS')) {
+      // Atomic claim+distinct statement: both apply or neither.
+      const addrN = (store.get(key) ?? 0) + 1;
+      store.set(key, addrN);
+      let distinctN: number | null = null;
+      if (addrN === 1) {
+        const dk = String(params[1]);
+        distinctN = (store.get(dk) ?? 0) + 1;
+        store.set(dk, distinctN);
+      }
+      return [{ addr_n: addrN, distinct_n: distinctN }];
     }
     if (sql.includes('INSERT INTO app_config')) {
       const n = (store.get(key) ?? 0) + 1;
