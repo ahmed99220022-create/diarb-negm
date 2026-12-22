@@ -7800,7 +7800,17 @@ check("F16 R-12 seed areas are the repro pair (chef «وسط البلد», kheir
 def _f16_first_product(vid):
     s, ps = call("GET", f"/vendors/{vid}/products")
     assert s == 200 and ps, f"f16 products {vid} -> {s} {ps}"
-    return next(p for p in ps if float(p.get("stock", 0)) > 0)["id"]
+    in_stock = next((p for p in ps if float(p.get("stock", 0) or 0) > 0), None)
+    if in_stock:
+        return in_stock["id"]
+    # Fixture age: thousands of earlier orders drained the seed stock
+    # (chef 50+30) to zero. Restock the first product as owner so the
+    # delivery-fee checks below test fees, not inventory exhaustion.
+    pid = ps[0]["id"]
+    rs, _rb = call("PATCH", f"/products/{pid}", admin, {"stock": 50})
+    assert rs in (200, 201), f"f16 restock {pid} -> {rs} {_rb}"
+    print(f"NOTE harness: restocked depleted fixture product {pid} to 50")
+    return pid
 _f16_chef_pid = _f16_first_product(_f16_chef["id"])
 _f16_kheir_pid = _f16_first_product(_f16_kheir["id"])
 _f16_mob2_pid = _f16_first_product(_f16_mob2["id"])
