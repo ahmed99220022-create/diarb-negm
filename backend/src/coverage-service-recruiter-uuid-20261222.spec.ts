@@ -56,6 +56,14 @@ describe('coverage-service recruiter-uuid convergence', () => {
       /ALTER TABLE vendor_recruiter_history ENABLE ROW LEVEL SECURITY/,
     );
     expect(sql).not.toMatch(/^CREATE TABLE/m);
+    // The recruiter-history indexes are created by the applied
+    // file immediately after this one; re-declaring them here
+    // duplicated the names across the chain and failed
+    // verify-chain's static duplicate-index check (388/1).
+    expect(sql).not.toMatch(/CREATE (UNIQUE )?INDEX/);
+    const applied = read(join(MIGRATIONS, APPLIED_FILE));
+    expect(applied).toContain('IDX_vendor_recruiter_history_vendor_from');
+    expect(applied).toContain('IDX_vendor_recruiter_history_employee');
   });
 
   it('entity and applied migration already agree on uuid (no drift left in code)', () => {
@@ -77,8 +85,6 @@ describe('coverage-service recruiter-uuid convergence', () => {
   it('README documents the new file and its position hazard', () => {
     const readme = read(join(MIGRATIONS, 'README.md'));
     expect(readme).toContain(NEW_FILE);
-    expect(readme.indexOf(NEW_FILE)).toBeLessThan(
-      readme.indexOf(APPLIED_FILE),
-    );
+    expect(readme.indexOf(NEW_FILE)).toBeLessThan(readme.indexOf(APPLIED_FILE));
   });
 });
