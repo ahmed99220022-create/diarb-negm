@@ -140,9 +140,7 @@ export async function trySessionAdvisoryLock(
       if (opts.blocking) {
         // Session SET on our OWN dedicated connection — safe, it
         // dies with the client and never reaches another client.
-        await client.query(
-          `SET lock_timeout = '${opts.lockTimeout ?? '30s'}'`,
-        );
+        await client.query(`SET lock_timeout = '${opts.lockTimeout ?? '30s'}'`);
         await client.query(lockSql(key, 'block'), [key]);
         locked = true;
       } else {
@@ -189,9 +187,7 @@ export async function trySessionAdvisoryLock(
       await runner.query(`SELECT pg_advisory_xact_lock(${arg})`, [key]);
       locked = true;
     } else if (opts.blocking) {
-      await runner.query(
-        `SET lock_timeout = '${opts.lockTimeout ?? '30s'}'`,
-      );
+      await runner.query(`SET lock_timeout = '${opts.lockTimeout ?? '30s'}'`);
       await runner.query(lockSql(key, 'block'), [key]);
       locked = true;
     } else {
