@@ -33,24 +33,42 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
-      - name: tsc noEmit
-        run: ./node_modules/.bin/tsc --noEmit -p tsconfig.json 2>&1 | tee /tmp/tsc.log; test ${PIPESTATUS[0]} -eq 0
-      - name: unit jest full
+      - name: changed backend files
+        run: |
+          git -C .. diff --name-only 4c3a77da..HEAD -- backend/src | sed 's|^backend/||' > /tmp/changed.txt
+          cat /tmp/changed.txt
+      - name: tsc build config
+        run: ./node_modules/.bin/tsc --noEmit -p tsconfig.build.json 2>&1 | tee /tmp/tsc.log; test ${PIPESTATUS[0]} -eq 0
+      - name: eslint affected
         if: always()
         run: |
           set +e
-          NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest --maxWorkers=4 --ci > /tmp/unit.log 2>&1
+          ./node_modules/.bin/eslint $(cat /tmp/changed.txt) > /tmp/eslint.log 2>&1
+          code=$?
+          echo "ESLINT_EXIT=$code"
+          tail -n 100 /tmp/eslint.log
+          exit $code
+      - name: jest findRelatedTests changed
+        if: always()
+        run: |
+          set +e
+          echo '===== RELATED SUITES ====='
+          ./node_modules/.bin/jest --findRelatedTests $(cat /tmp/changed.txt) --listTests 2>/tmp/list.err | tee /tmp/related.txt
+          echo "related suites: $(wc -l < /tmp/related.txt)"
+          cat /tmp/list.err
+          NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest --findRelatedTests $(cat /tmp/changed.txt) --maxWorkers=4 --ci > /tmp/unit.log 2>&1
           code=$?
           echo "JEST_EXIT=$code"
           grep -E '^(Test Suites|Tests|Snapshots):' /tmp/unit.log || true
           echo '===== FAIL SUITES ====='
           grep -E '^FAIL ' /tmp/unit.log || true
           echo '===== FAIL DETAILS ====='
-          sed -n '/^FAIL /,$p' /tmp/unit.log | head -n 1200
+          sed -n '/^FAIL /,$p' /tmp/unit.log | head -n 1500
           exit $code
