@@ -241,14 +241,24 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 const ui: UiSandbox = (() => {
-  const src = slice(
-    'function dnPayTotalOf(ent, hint){',
-    'function dnTrackModel(o, t, d){',
-  );
+  // Dyn25 spec-debt: the extracted display slice calls escJs (inline
+  // onclick JS-string escaping) which lives OUTSIDE the slice — the
+  // sandbox must run the REAL esc/escJs from index.html, not stubs,
+  // or every receipt-state line throws ReferenceError in the vm.
+  const escSrc = slice('function esc(s){', '\n');
+  const escJsSrc = slice('function escJs(s){', '\n');
+  const src =
+    escSrc +
+    '\n' +
+    escJsSrc +
+    '\n' +
+    slice(
+      'function dnPayTotalOf(ent, hint){',
+      'function dnTrackModel(o, t, d){',
+    );
   const sandbox: Record<string, unknown> = {
     console,
     egp: (n: number) => `${Number(n) || 0} ج.م`,
-    esc: (s: string | number | null | undefined) => String(s ?? ''),
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox);

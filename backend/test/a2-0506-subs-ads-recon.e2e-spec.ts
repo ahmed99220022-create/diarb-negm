@@ -46,6 +46,20 @@ interface ApiBody {
   totals: ApiBody;
   truncated: boolean;
 }
+import { Client } from 'pg';
+// pg ships no types here; typed view of the client surface used.
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: unknown[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -124,6 +138,77 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     });
     expect([200, 201]).toContain(ap.status);
     return { id: cv.body.id, owner };
+  }
+
+  // Dyn25 spec-debt (P1-5): no subscription accrual before the FIRST
+  // activation completes (agree + first confirmed payment), so a
+  // genuinely overdue vendor is seeded by completing activation via
+  // the real receipt flow, then ageing the subscription/payment/
+  // terms rows two months in the throwaway DB: month -2 paid,
+  // months -1 and current owed.
+  async function ageSubscriptionTwoMonths(vendorId: string) {
+    const url = process.env.E2E_DB_URL || process.env.A2_DB_URL;
+    if (!url) throw new Error('E2E_DB_URL/A2_DB_URL required for DB seeding');
+    const client = new PgClient({ connectionString: url });
+    await client.connect();
+    try {
+      await client.query(
+        `UPDATE subscriptions
+            SET "startsAt" = (date_trunc('month', CURRENT_DATE) - interval '2 months')::date,
+                "endsAt" = (date_trunc('month', CURRENT_DATE) - interval '1 month')::date,
+                "paidAt" = now() - interval '2 months'
+          WHERE "vendorId" = $1`,
+        [vendorId],
+      );
+      await client.query(
+        `UPDATE subscription_payments
+            SET "paidAt" = now() - interval '2 months',
+                "periodStart" = (date_trunc('month', CURRENT_DATE) - interval '2 months')::date,
+                "periodEnd" = (date_trunc('month', CURRENT_DATE) - interval '1 month')::date
+          WHERE "vendorId" = $1 AND kind = 'subscription'`,
+        [vendorId],
+      );
+      await client.query(
+        `UPDATE vendor_terms_history
+            SET "validFrom" = now() - interval '2 months'
+          WHERE "vendorId" = $1`,
+        [vendorId],
+      );
+    } finally {
+      await client.end();
+    }
+  }
+
+  /** Agree + first confirmed receipt = completed activation (P1-5). */
+  async function activateVendor(
+    v: { id: string; owner: { token: string } },
+    amount: number,
+  ) {
+    const agree = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/agree-terms`,
+      v.owner.token,
+      {},
+    );
+    expect([200, 201]).toContain(agree.status);
+    const rc = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-receipt`,
+      v.owner.token,
+      {
+        method: 'instapay',
+        receiptNumber: `A20506-ACT-${Date.now()}-${seq++}`,
+        amount,
+      },
+    );
+    expect([200, 201]).toContain(rc.status);
+    const conf = await req(
+      'POST',
+      `/subscriptions/receipts/${rc.body.id}/confirm`,
+      admin,
+      { reason: 'تفعيل أول' },
+    );
+    expect([200, 201]).toContain(conf.status);
   }
 
   it('A2-05 subscription receipt lifecycle: pending/rejected/underpaid never pay; confirmed pays once', async () => {
@@ -239,12 +324,12 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
 
   it('A2-05 cancelled subscription is terminal; suspended reactivates only into labelled grace with arrears intact', async () => {
     const v = await makeVendor(300);
-    await req(
-      'POST',
-      `/subscriptions/vendor/${v.id}/agree-terms`,
-      v.owner.token,
-      {},
-    );
+    // P1-5: arrears only exist after first activation completes —
+    // activate for real, age two months (600 owed), then suspend.
+    await activateVendor(v, 300);
+    await ageSubscriptionTwoMonths(v.id);
+    const owedView = await req('GET', `/subscriptions/vendor/${v.id}`, admin);
+    expect(Number(owedView.body.owedAmount)).toBeCloseTo(600, 2);
     await req('POST', `/subscriptions/vendor/${v.id}/suspend`, admin, {});
     const rea = await req(
       'POST',
@@ -256,8 +341,9 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     expect((rea.body.subscription as ApiBody).status).toBe('grace');
     expect((rea.body.subscription as ApiBody).graceUntil).toBeTruthy();
     const view = await req('GET', `/subscriptions/vendor/${v.id}`, admin);
-    expect(Number(view.body.totalPaidLifetime)).toBe(0);
-    expect(Number(view.body.owedAmount)).toBeGreaterThan(0);
+    expect(Number(view.body.totalPaidLifetime)).toBe(300);
+    // Arrears survive suspend+reactivate-into-grace untouched.
+    expect(Number(view.body.owedAmount)).toBeCloseTo(600, 2);
 
     const v2 = await makeVendor(300);
     await req(

@@ -313,15 +313,25 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
   it('admin direct refund capped at collected deposit; negative/zero/sub-piastre/overflow rejected', async () => {
     const cust = await freshUser(`عميل تدقيق تلاتة ${tag}`);
     const { order } = await splitOrderPaid(cust);
+    // Dyn25 spec-debt: the direct-refund reason is mandatory
+    // server-side on EVERY path — pin it with a VALID amount first
+    // (400, no credit), then each bad amount WITH a reason so the
+    // rejection is provably about the amount, not the missing reason.
+    const noReason = await req('POST', `/orders/${order.id}/refund`, admin, {
+      amount: 50,
+    });
+    expect(noReason.status).toBe(400);
     for (const bad of [200, 50.01, -5, 0, 10.005, 1e12]) {
       const r = await req('POST', `/orders/${order.id}/refund`, admin, {
         amount: bad,
+        reason: 'تدقيق مبلغ مرفوض',
       });
       expect(r.status).toBe(400);
     }
     expect(m2(await wallet(cust.token))).toBe('0.00');
     const ok = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'استرداد مباشر بعد تدقيق',
       idempotencyKey: `madv-${tag}-direct`,
     });
     if (![200, 201].includes(ok.status))
@@ -332,10 +342,12 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
     // Idempotent replay + a further 0.01: no second credit.
     await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'استرداد مباشر بعد تدقيق',
       idempotencyKey: `madv-${tag}-direct`,
     });
     const extra = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 0.01,
+      reason: 'محاولة زيادة بعد السقف',
     });
     expect([400, 409]).toContain(extra.status);
     expect(m2(await wallet(cust.token))).toBe('50.00');

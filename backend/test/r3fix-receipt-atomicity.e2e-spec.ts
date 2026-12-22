@@ -9,6 +9,20 @@
 // keep their documented contracts (order/booking confirm replay
 // idempotent 201 with no second notification; same-number receipt
 // re-submit idempotent; subscription re-confirm 409).
+import { Client } from 'pg';
+// pg ships no types here; typed view of the client surface used.
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: unknown[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 import { lettersOnlyName } from './letters-name';
 type ApiRow = {
   [key: string]: unknown;
@@ -86,6 +100,22 @@ function mustRow<T>(row: T | undefined): T {
 }
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+
+// Dyn25 spec-debt (P2-2): the reminder sweep refuses a FUTURE date
+// (it would escalate statements before their deadline), so tests
+// seed an OLD statement in the throwaway DB and sweep with the real
+// today instead of time-travelling the sweep itself.
+async function dbExec(sql: string, params: unknown[] = []) {
+  const url = process.env.E2E_DB_URL || process.env.A2_DB_URL;
+  if (!url) throw new Error('E2E_DB_URL/A2_DB_URL required for DB seeding');
+  const client = new PgClient({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query(sql, params);
+  } finally {
+    await client.end();
+  }
+}
 jest.setTimeout(180000);
 
 async function req(
@@ -863,13 +893,27 @@ describe('R3 F1a receipt atomicity', () => {
           n.data?.statementId === stmt.id,
       ),
     ).toHaveLength(1);
-    const late = new Date(Date.now() + 10 * 86400000)
-      .toISOString()
-      .slice(0, 10);
+    // P2-2 pin: a future-dated sweep is refused; seed the statement
+    // 10 days old instead and sweep with the real today.
+    const future = await req(
+      'POST',
+      '/subscriptions/admin/run-commission-reminders',
+      admin,
+      {
+        date: new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10),
+      },
+    );
+    expect(future.status).toBe(400);
+    await dbExec(
+      `UPDATE commission_statements
+          SET "createdAt" = now() - interval '10 days'
+        WHERE id = $1`,
+      [stmt.id],
+    );
     const escalations = await Promise.all(
       Array.from({ length: 4 }, () =>
         req('POST', '/subscriptions/admin/run-commission-reminders', admin, {
-          date: late,
+          date: today,
         }),
       ),
     );

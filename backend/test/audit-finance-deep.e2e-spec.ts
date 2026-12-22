@@ -15,6 +15,20 @@
 //      2× the due / 2 paid-period rows. Advisory-lock serialised.
 // Real HTTP against $API_BASE on a FRESH seed (SEED=true);
 // OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env.
+import { Client } from 'pg';
+// pg ships no types here; typed view of the client surface used.
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: unknown[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 import { lettersOnlyName } from './letters-name';
 // Typed view of the JSON bodies this suite reads over HTTP: each
 // field it touches, in the shape it is used as. The index
@@ -39,6 +53,21 @@ interface ApiRow {
   totalPrice: number;
 }
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+
+// Dyn25 spec-debt (P0-3): completing a FUTURE booking is refused
+// (it freed the slot for resale), so the completed-booking leg seeds
+// the appointment as already started in the throwaway DB.
+async function dbExec(sql: string, params: unknown[] = []) {
+  const url = process.env.E2E_DB_URL || process.env.A2_DB_URL;
+  if (!url) throw new Error('E2E_DB_URL/A2_DB_URL required for DB seeding');
+  const client = new PgClient({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query(sql, params);
+  } finally {
+    await client.end();
+  }
+}
 jest.setTimeout(90000);
 
 async function req(
@@ -160,7 +189,10 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
     const created = await req('POST', '/bookings', customer, {
       resourceId: field.id,
       paymentMethod: 'instapay',
-      date: '2027-06-15',
+      // Run-unique future slot inside the 365-day horizon.
+      date: new Date(Date.now() + (30 + (Date.now() % 200)) * 86400000)
+        .toISOString()
+        .slice(0, 10),
       startTime: '18:00',
       hoursCount: 1,
     });
@@ -185,6 +217,21 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
       {},
     );
     expect([200, 201]).toContain(conf.status);
+    // P0-3 pin: the appointment has not started — early completion
+    // (which would free the slot for resale) is refused.
+    const early = await req(
+      'POST',
+      `/bookings/${created.body.id}/complete`,
+      fieldOwner,
+      {},
+    );
+    expect(early.status).toBe(400);
+    // Seed the appointment as started (yesterday), then complete.
+    await dbExec(
+      `UPDATE bookings SET date = (CURRENT_DATE - interval '1 day')::date
+        WHERE id = $1`,
+      [created.body.id],
+    );
     const done = await req(
       'POST',
       `/bookings/${created.body.id}/complete`,

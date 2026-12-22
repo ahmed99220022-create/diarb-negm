@@ -404,7 +404,18 @@ describe('reports/money/wallet adversarial verification', () => {
       },
     );
     expect([200, 201]).toContain(pol.status);
-    const date = new Date(Date.now() + (400 + (Number(tag) % 200)) * 86400000)
+    // Dyn25 spec-debt: bookings cap at a 365-day horizon — pin the
+    // beyond-horizon rejection, then book inside it (>7 days out so
+    // the deposit still refunds in full below, slot run-unique).
+    const beyond = await req('POST', '/bookings', cust.token, {
+      resourceId: hall.id,
+      date: new Date(Date.now() + 400 * 86400000).toISOString().slice(0, 10),
+      startTime: '12:00',
+      hoursCount: 1,
+      paymentMethod: 'instapay',
+    });
+    expect(beyond.status).toBe(400);
+    const date = new Date(Date.now() + (30 + (Number(tag) % 300)) * 86400000)
       .toISOString()
       .slice(0, 10);
     const booking = await req('POST', '/bookings', cust.token, {

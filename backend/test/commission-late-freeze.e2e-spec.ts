@@ -7,6 +7,20 @@
 //     يدفعوا المستحقات ويتمتعوا بصلاحيات العميل العادي بس.
 //  4) فك التجميد عند الدفع. E2E over HTTP.
 
+import { Client } from 'pg';
+// pg ships no types here; typed view of the client surface used.
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: unknown[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 import { lettersOnlyName } from './letters-name';
 
 // Typed view of the JSON this spec reads back from the API: every
@@ -54,6 +68,21 @@ const must = <T>(value: T | undefined, label = 'expected row'): T => {
   return value;
 };
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Dyn25 spec-debt (P2-2): the reminder sweep refuses a FUTURE date
+// (it would escalate statements before their deadline), so tests
+// seed an OLD statement in the throwaway DB and sweep with the real
+// today instead of time-travelling the sweep itself.
+async function dbExec(sql: string, params: unknown[] = []) {
+  const url = process.env.E2E_DB_URL || process.env.A2_DB_URL;
+  if (!url) throw new Error('E2E_DB_URL/A2_DB_URL required for DB seeding');
+  const client = new PgClient({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query(sql, params);
+  } finally {
+    await client.end();
+  }
+}
 
 // كل اختبار بيبني تاجر/فريق/طلب كاملين عبر HTTP — أطول من مهلة
 // Jest الافتراضية (5 ثواني).
@@ -369,8 +398,23 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
         stmt.id,
       ),
     ).toBe(false);
-    // بعد المهلة (8 أيام): إشعار التأخر لأحمد والموظف معًا.
-    const r = await runReminders(shiftDays(today, 8));
+    // P2-2 pin: a future-dated sweep is refused outright.
+    const future = await req(
+      'POST',
+      '/subscriptions/admin/run-commission-reminders',
+      admin,
+      { date: shiftDays(today, 8) },
+    );
+    expect(future.status).toBe(400);
+    // بعد المهلة: الكشف نفسه قديم (أُنشئ من 8 أيام) والسويب بتاريخ
+    // اليوم الحقيقي — إشعار التأخر لأحمد والموظف معًا.
+    await dbExec(
+      `UPDATE commission_statements
+          SET "createdAt" = now() - interval '8 days'
+        WHERE id = $1`,
+      [stmt.id],
+    );
+    const r = await runReminders(today);
     expect(r.escalated).toBeGreaterThanOrEqual(1);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmt.id),
@@ -420,8 +464,16 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
     expect(
       hasBell(await bells(v.ownerToken), 'commission_extension', v.id),
     ).toBe(true);
-    // عند موعد التأخر القديم (+8): لسه في المهلة الممدودة — تذكير، بلا تصعيد.
-    await runReminders(shiftDays(today, 8));
+    // عند موعد التأخر القديم (الكشف عمره 8 أيام): لسه في المهلة
+    // الممدودة — تذكير، بلا تصعيد. (السويب بتاريخ اليوم؛ P2-2 يرفض
+    // تاريخًا مستقبليًا.)
+    await dbExec(
+      `UPDATE commission_statements
+          SET "createdAt" = now() - interval '8 days'
+        WHERE id = $1`,
+      [stmt.id],
+    );
+    await runReminders(today);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmt.id),
     ).toBe(false);
@@ -445,8 +497,15 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
       shiftDays(today, 14),
     );
     expect((list.body as unknown as ApiBody[])[0].late).toBe(false);
-    // بعد المهلة الممدودة (+15): التأخر يتصعّد من جديد للطرفين.
-    await runReminders(shiftDays(today, 15));
+    // بعد المهلة الممدودة: بذر انتهائها (أمس) ثم سويب اليوم —
+    // التأخر يتصعّد من جديد للطرفين.
+    await dbExec(
+      `UPDATE commission_statements
+          SET "extendedUntil" = $2
+        WHERE id = $1`,
+      [stmt.id, shiftDays(today, -1)],
+    );
+    await runReminders(today);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmt.id),
     ).toBe(true);

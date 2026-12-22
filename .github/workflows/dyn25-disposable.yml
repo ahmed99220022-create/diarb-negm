@@ -1,7 +1,7 @@
-name: Dyn25 classify disposable
+name: Dyn25 spec-debt disposable
 on:
   push:
-    branches: [tmp-dyn25-classify-20261222]
+    branches: [tmp-dyn25-specdebt-20261222]
 permissions:
   contents: read
 env:
@@ -37,7 +37,7 @@ jobs:
       TRANSLATION_DB_HOST: 127.0.0.1
       TRANSLATION_DB_PORT: '55432'
       TRANSLATION_DB_USER: diarbnegm
-      ONLY_SUITE: employee-commission,commission-late-freeze
+      ONLY_SUITE: a2-0347-money-matrix,a2-0506-subs-ads-recon,vendor-dues-payment,commission-late-freeze,r3fix-receipt-atomicity,fix-r2-finance,fix-refund-loop,money-adversarial-20261215,reports-money-wallet-verify,audit-finance-deep,employee-commission
     services:
       postgres:
         image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
@@ -70,11 +70,28 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: Ensure psql client
         run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
-      - name: Install + build backend (stage6 tsc debt known; emit must exist)
+      - name: Install backend
         working-directory: backend
         run: |
           npm ci --ignore-scripts
           npm rebuild bcrypt @parcel/watcher
+      - name: ESLint FIRST (the 10 spec-debt suites)
+        working-directory: backend
+        run: >-
+          ./node_modules/.bin/eslint
+          test/a2-0347-money-matrix.e2e-spec.ts
+          test/a2-0506-subs-ads-recon.e2e-spec.ts
+          test/vendor-dues-payment.e2e-spec.ts
+          test/commission-late-freeze.e2e-spec.ts
+          test/r3fix-receipt-atomicity.e2e-spec.ts
+          test/fix-r2-finance.e2e-spec.ts
+          test/fix-refund-loop.e2e-spec.ts
+          test/money-adversarial-20261215.e2e-spec.ts
+          test/reports-money-wallet-verify.e2e-spec.ts
+          test/audit-finance-deep.e2e-spec.ts
+      - name: Build backend (stage6 tsc debt known; emit must exist)
+        working-directory: backend
+        run: |
           npm run build || true
           test -f dist/main.js
       - name: Generate throwaway VAPID keys
@@ -91,7 +108,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: dyn25-e2e-logs
+          name: dyn25-specdebt-e2e-logs
           path: /tmp/dn-ci-logs
           retention-days: 3
           if-no-files-found: ignore

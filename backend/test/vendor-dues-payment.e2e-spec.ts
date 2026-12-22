@@ -9,6 +9,20 @@
 // (push + صف جرس).
 // E2E over HTTP, harness from revenue-followup-2.e2e-spec.ts.
 import * as http from 'http';
+import { Client } from 'pg';
+// pg ships no types here; typed view of the client surface used.
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: unknown[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 type ApiRow = {
   [key: string]: unknown;
   error: string;
@@ -178,8 +192,6 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   let restCat: ApiRow;
   let customer: { token: string };
   let photoServer: http.Server;
-  let photoA: string;
-  let photoB: string;
 
   beforeAll(async () => {
     admin = await ownerToken();
@@ -208,9 +220,6 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     await new Promise<void>((resolve) =>
       photoServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    const port = (photoServer.address() as { port: number }).port;
-    photoA = `http://127.0.0.1:${port}/a.png`;
-    photoB = `http://127.0.0.1:${port}/b.png`;
   });
 
   afterAll(async () => {
@@ -393,7 +402,74 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('subscription');
     const ownerTok = await login(owner.phone);
+    // P1-5: agree the terms — the vendor is now pending_payment.
+    // No subscription debt accrues until the first confirmed
+    // payment completes activation (pinned in the tests below).
+    const agree = await req(
+      'POST',
+      `/subscriptions/vendor/${pending.id}/agree-terms`,
+      ownerTok,
+      {},
+    );
+    expect([200, 201]).toContain(agree.status);
     return { id: pending.id, owner, ownerToken: ownerTok } as ApiRow;
+  }
+
+  // Dyn25 spec-debt (P1-5): no subscription accrual before the FIRST
+  // activation completes (agree + first confirmed payment), so a
+  // genuinely overdue vendor is seeded by completing activation via
+  // the real receipt flow, then ageing the subscription/payment/
+  // terms rows two months in the throwaway DB: month -2 paid,
+  // months -1 and current owed.
+  async function ageSubscriptionTwoMonths(vendorId: string) {
+    const url = process.env.E2E_DB_URL || process.env.A2_DB_URL;
+    if (!url) throw new Error('E2E_DB_URL/A2_DB_URL required for DB seeding');
+    const client = new PgClient({ connectionString: url });
+    await client.connect();
+    try {
+      await client.query(
+        `UPDATE subscriptions
+            SET "startsAt" = (date_trunc('month', CURRENT_DATE) - interval '2 months')::date,
+                "endsAt" = (date_trunc('month', CURRENT_DATE) - interval '1 month')::date,
+                "paidAt" = now() - interval '2 months'
+          WHERE "vendorId" = $1`,
+        [vendorId],
+      );
+      await client.query(
+        `UPDATE subscription_payments
+            SET "paidAt" = now() - interval '2 months',
+                "periodStart" = (date_trunc('month', CURRENT_DATE) - interval '2 months')::date,
+                "periodEnd" = (date_trunc('month', CURRENT_DATE) - interval '1 month')::date
+          WHERE "vendorId" = $1 AND kind = 'subscription'`,
+        [vendorId],
+      );
+      await client.query(
+        `UPDATE vendor_terms_history
+            SET "validFrom" = now() - interval '2 months'
+          WHERE "vendorId" = $1`,
+        [vendorId],
+      );
+    } finally {
+      await client.end();
+    }
+  }
+
+  /** Complete first activation with a confirmed 500 receipt. */
+  async function activateSubscriptionVendor(v: ApiRow) {
+    const submitted = await req(
+      'POST',
+      `/subscriptions/vendor/${v.id}/submit-receipt`,
+      v.ownerToken,
+      { method: 'cash', amount: 500 },
+    );
+    expect([200, 201]).toContain(submitted.status);
+    const confirmed = await req(
+      'POST',
+      `/subscriptions/receipts/${submitted.body.id}/confirm`,
+      admin,
+      { reason: 'تحقق تفعيل أول' },
+    );
+    expect([200, 201]).toContain(confirmed.status);
   }
 
   async function makeCommissionVendor(price: number): Promise<ApiRow> {
@@ -455,7 +531,9 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
 
   it('إيصال اشتراك → محفظة المالك معلّق بلا خصم؛ تأكيد → محفظة صفر + خصم من حساب التاجر', async () => {
     const v = await makeSubscriptionVendor();
-    expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
+    // P1-5 pin: pending_payment — no debt accrues before the first
+    // confirmed payment completes activation.
+    expect(await subscriptionOwed(v.id)).toBeCloseTo(0, 2);
     const accBefore = await account(v.ownerToken, v.id);
     expect(Number(accBefore.subscriptionPaid)).toBe(0);
     expect(Number(accBefore.accountBalance)).toBeCloseTo(0, 2);
@@ -494,7 +572,8 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       Number(accBefore.accountBalance),
       2,
     );
-    expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
+    // Still pending_payment while the receipt is unconfirmed: owed 0.
+    expect(await subscriptionOwed(v.id)).toBeCloseTo(0, 2);
     // التاجر يرى إيصاله معلّقًا.
     const mine = await vendorReceipts(v.ownerToken, v.id);
     expect(mine.some((r) => r.id === receiptId && r.status === 'pending')).toBe(
@@ -593,8 +672,10 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
       collectedBefore,
       2,
     );
-    // المبلغ يفضل مستحقًا، وحساب التاجر بلا خصم.
-    expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
+    // P1-5: الرفض لا يفعّل ولا يراكم دينًا — لسه pending_payment
+    // والمستحق صفر، وحساب التاجر بلا خصم. (الدين يبدأ بعد اكتمال
+    // التفعيل الأول بس.)
+    expect(await subscriptionOwed(v.id)).toBeCloseTo(0, 2);
     const acc = await account(v.ownerToken, v.id);
     expect(Number(acc.subscriptionPaid)).toBe(0);
     // التاجر أُبلغ بالرفض (جرس) ويمكنه إعادة الإرسال.
@@ -774,7 +855,11 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
 
   it('الاستحقاق المتأخر: سويب قسري → تذكير للتاجر + ملخص للمالك', async () => {
     const v = await makeSubscriptionVendor();
-    expect(await subscriptionOwed(v.id)).toBeCloseTo(500, 2);
+    // Genuinely overdue: complete first activation (P1-5), then age
+    // the subscription two months — months -1 and current owed.
+    await activateSubscriptionVendor(v);
+    await ageSubscriptionTwoMonths(v.id);
+    expect(await subscriptionOwed(v.id)).toBeCloseTo(1000, 2);
     const sweep = await req('POST', '/subscriptions/admin/due-sweep', admin, {
       force: true,
     });

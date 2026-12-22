@@ -294,6 +294,14 @@ async function makePaidOrder(
   return order;
 }
 
+// Dyn25 spec-debt (depths allowlist): proofImageSha is owner-only and
+// disputeTicketId is owner+vendor only — the customer view must NOT
+// carry them. Read the same refund as each viewer and pin both sides.
+async function refundAs(token: string, refundId: string) {
+  const r = await req('GET', `/refunds/${refundId}`, token);
+  expect(r.status).toBe(200);
+  return r.body;
+}
 async function refundsMine(token: string) {
   const r = await req('GET', '/refunds/mine', token);
   expect(r.status).toBe(200);
@@ -382,7 +390,6 @@ async function assignRole(
 // the tag AND a per-run salt, so every test uses its OWN image and the
 // global photo-hash dedup never collides across tests or runs.
 let imgServer: http.Server;
-let imgBase = '';
 const IMG_SALT = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 
 describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute, partial offer', () => {
@@ -404,7 +411,6 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     await new Promise<void>((resolve) =>
       imgServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    imgBase = `http://127.0.0.1:${(imgServer.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {
@@ -684,7 +690,15 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect([200, 201]).toContain(photo.status);
     expect(photo.body.payoutState).toBe('awaiting_customer_confirmation');
     expect(photo.body.proofImageUrl).toBeTruthy();
-    expect(photo.body.proofImageSha).toBeTruthy();
+    // Allowlist: the vendor (submitter) never sees the internal hash;
+    // the owner does, and it is really stored.
+    expect(photo.body.proofImageSha ?? null).toBeNull();
+    const admin = await ownerToken();
+    const ownerView = await refundAs(admin, refund2Id);
+    expect(ownerView.proofImageSha).toBeTruthy();
+    const customerView = await refundAs(customer2.token, refund2Id);
+    expect(customerView.proofImageSha ?? null).toBeNull();
+    expect(customerView.proofImageUrl).toBeTruthy();
   }, 30000);
 
   it('customer confirms receipt → wallet zeroes, refund settled_customer, vendor debt cleared, second confirm is idempotent', async () => {
@@ -803,7 +817,14 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect([200, 201]).toContain(dispute.status);
     expect(dispute.body.status).toBe('disputed');
     expect(dispute.body.payoutState).toBe('disputed');
-    expect(dispute.body.disputeTicketId).toBeTruthy();
+    // Allowlist: the customer view carries NO disputeTicketId; the
+    // owner and the vendor (ticket parties) read it from their views.
+    expect(dispute.body.disputeTicketId ?? null).toBeNull();
+    const ownerRefund = await refundAs(admin, refundId);
+    const disputeTicketId = ownerRefund.disputeTicketId;
+    expect(disputeTicketId).toBeTruthy();
+    const vendorRefund = await refundAs(vTok, refundId);
+    expect(vendorRefund.disputeTicketId).toBe(disputeTicketId);
     expect(dispute.body.disputeReason).toBe('مفيش فلوس وصلت');
     // The money is still in the wallet while disputed — it is owed.
     expect(walletBalanceFor(await walletMine(customer.token), vendor.id)).toBe(
@@ -811,11 +832,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     );
 
     // The ticket exists for the owner.
-    const ticket = await req(
-      'GET',
-      `/tickets/${dispute.body.disputeTicketId}`,
-      admin,
-    );
+    const ticket = await req('GET', `/tickets/${disputeTicketId}`, admin);
     expect(ticket.status).toBe(200);
     expect(ticket.body.status).toBe('new');
 
@@ -823,7 +840,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // the vendor must pay again (or the customer spends the credit).
     const upheld = await req(
       'POST',
-      `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`,
+      `/refunds/disputes/${disputeTicketId}/resolve`,
       admin,
       { upheld: true, note: 'الإيصال غير مقنع' },
     );
@@ -893,11 +910,14 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     );
     expect([200, 201]).toContain(dispute.status);
     expect(dispute.body.status).toBe('disputed');
+    expect(dispute.body.disputeTicketId ?? null).toBeNull();
+    const disputeTicketId = (await refundAs(admin, refundId)).disputeTicketId;
+    expect(disputeTicketId).toBeTruthy();
 
     // Owner rejects the dispute (vendor right): settled like a confirm.
     const rejected = await req(
       'POST',
-      `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`,
+      `/refunds/disputes/${disputeTicketId}/resolve`,
       admin,
       { upheld: false, note: 'التحويل موثّق عند التاجر' },
     );
@@ -1039,21 +1059,57 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
 
     // --- Reject path: full cancel + full refund ---
     // Fresh customer: the first customer's wallet now holds the
-    // partial refund from the accept leg.
+    // partial refund from the accept leg. Dyn25 spec-debt (P1-7): a
+    // partial offer removing EVERY unit is refused (that is a full
+    // cancel with its refund cycle, not a live empty order carrying
+    // a delivery fee) — pin the 400 on the multi-item order, then
+    // offer removing ONE item and reject it.
     const customer2 = await freshCustomer();
-    const order2 = await makePaidOrder(
+    const order2 = await makeOrder(
       customer2.token,
-      vTok,
       vendor.id,
-      product.id,
+      [
+        { productId: product.id, quantity: 1 },
+        { productId: product2.id, quantity: 1 },
+      ],
+      'instapay',
     );
+    const sub2 = await req(
+      'POST',
+      `/orders/${order2.id}/receipt`,
+      customer2.token,
+      {
+        method: 'instapay',
+        receiptNumber: receiptNo('RL-PO2'),
+        amount: Number(order2.onlinePayableTotal),
+      },
+    );
+    expect([200, 201]).toContain(sub2.status);
+    const conf2 = await req(
+      'POST',
+      `/orders/${order2.id}/confirm-receipt`,
+      vTok,
+    );
+    expect(conf2.body.paymentStatus).toBe('paid');
     const total2 = Number(order2.total);
+    const removeAll = await req(
+      'POST',
+      `/orders/${order2.id}/partial-offer`,
+      vTok,
+      {
+        items: [
+          { productId: product.id, quantity: 1 },
+          { productId: product2.id, quantity: 1 },
+        ],
+      },
+    );
+    expect(removeAll.status).toBe(400);
     const offer2 = await req(
       'POST',
       `/orders/${order2.id}/partial-offer`,
       vTok,
       {
-        items: [{ productId: product.id, quantity: 1 }],
+        items: [{ productId: product2.id, quantity: 1 }],
       },
     );
     expect([200, 201]).toContain(offer2.status);
@@ -1416,9 +1472,13 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     ).toBeTruthy();
 
     // الحسم لصالح العميل ينبّه الطرفين؛ ثم إثبات جديد + تأكيد ينبّه التاجر.
+    // (disputeTicketId من عرض المالك — عرض العميل لا يحمله، allowlist.)
+    expect(dispute.body.disputeTicketId ?? null).toBeNull();
+    const disputeTicketId = (await refundAs(admin, refundId)).disputeTicketId;
+    expect(disputeTicketId).toBeTruthy();
     const upheld = await req(
       'POST',
-      `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`,
+      `/refunds/disputes/${disputeTicketId}/resolve`,
       admin,
       { upheld: true, note: 'الإيصال غير مقنع' },
     );

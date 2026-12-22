@@ -286,15 +286,42 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect([200, 201]).toContain(bconf.status);
 
     // --- Service booking (resourceId NULL) under the restaurant
-    // vendor — its product is booked as a service.
+    // vendor. Dyn25 spec-debt (P0-1): a PHYSICAL product is never
+    // bookable as a service hour (that bypassed stock/cart/delivery/
+    // commission) — pin the 400, then book a REAL kind='service'
+    // product of the same vendor so D9(d) counts it under the
+    // vendor's category.
+    const physical = await req('POST', '/bookings/service', customer.token, {
+      vendorId: restaurant.vendor.id,
+      productId: restaurant.product.id,
+      date: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      timeSlot: 'morning',
+      paymentMethod: 'vodafone_cash',
+    });
+    expect(physical.status).toBe(400);
+    const svcProduct = await req(
+      'POST',
+      `/vendors/${restaurant.vendor.id}/products`,
+      vTok,
+      {
+        description: 'خدمة حجز اختبار تقارير',
+        nameAr: `خدمة تقارير ر اثنان ${Date.now()}`,
+        categoryId: restaurant.vendor.categoryId,
+        price: 50,
+        stock: 100,
+        kind: 'service',
+      },
+    );
+    expect([200, 201]).toContain(svcProduct.status);
+    expect(svcProduct.body.kind).toBe('service');
     const { status: svcStatus, body: svcBooking } = await req(
       'POST',
       '/bookings/service',
       customer.token,
       {
         vendorId: restaurant.vendor.id,
-        productId: restaurant.product.id,
-        date: '2027-01-16',
+        productId: svcProduct.body.id,
+        date: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
         timeSlot: 'morning',
         paymentMethod: 'vodafone_cash',
       },
