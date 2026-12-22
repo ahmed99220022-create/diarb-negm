@@ -152,6 +152,11 @@ function baseSvc(proto: object): Svc {
   return svc;
 }
 
+type DelFn = (id: string, u: typeof actor) => Promise<Row>;
+function delOf(svc: Svc, name: string): DelFn {
+  return (svc[name] as DelFn).bind(svc) as DelFn;
+}
+
 describe('legacy delete: subscription money history', () => {
   it('paid subscription (ledger row > 0) is 409 and nothing deletes', async () => {
     const svc = baseSvc(PeopleService.prototype);
@@ -180,9 +185,7 @@ describe('legacy delete: subscription money history', () => {
     // Pre-fix path deletes payments by subscriptionId unconditionally;
     // give it the same ledger through the outer repos too.
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteSubscription as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteSubscription');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
     expect(audits).toEqual([]);
@@ -211,9 +214,7 @@ describe('legacy delete: subscription money history', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteSubscription as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteSubscription');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
   });
@@ -241,9 +242,7 @@ describe('legacy delete: subscription money history', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteSubscription as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteSubscription');
     const out = await del(TARGET, actor);
     expect(out.deleted).toBe(true);
     expect(deleted.map(([e]) => e)).toContain(Subscription);
@@ -270,9 +269,7 @@ describe('legacy delete: plan reference race + price history', () => {
       repos: new Map([[Subscription, { count: () => Promise.resolve(1) }]]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deletePlan as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deletePlan');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(removed).toEqual([]);
     expect(deleted).toEqual([]);
@@ -297,9 +294,7 @@ describe('legacy delete: plan reference race + price history', () => {
       repos: new Map([[Subscription, { count: () => Promise.resolve(0) }]]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deletePlan as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deletePlan');
     const out = await del(TARGET, actor);
     expect(out.deleted).toBe(true);
     expect(deleted.map(([e]) => e)).toContain(PlanPriceHistory);
@@ -326,9 +321,7 @@ describe('legacy delete: service-request confirm race', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteServiceRequest as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteServiceRequest');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
   });
@@ -358,9 +351,7 @@ describe('legacy delete: delivery accept race', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteDelivery as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteDelivery');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(removed).toEqual([]);
     expect(audits).toEqual([]);
@@ -414,9 +405,7 @@ describe('legacy delete: receipt parent-live race', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteReceipt as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteReceipt');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(removed).toEqual([]);
     expect(
@@ -456,9 +445,7 @@ describe('legacy delete: ticket dispute race', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = (
-      svc.deleteTicket as (id: string, u: typeof actor) => Promise<Row>
-    ).bind(svc);
+    const del = delOf(svc, 'deleteTicket');
     await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
     void TicketReply;
