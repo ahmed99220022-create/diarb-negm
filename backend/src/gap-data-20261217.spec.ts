@@ -436,7 +436,10 @@ describe('gap: إشعارات — حالات الإرسال', () => {
       tag: 'order-2',
     });
     const payload = JSON.parse(bodies[0]) as { url: string; title: string };
-    expect(payload.url).toBe('/');
+    // PWA P1-5 (e7ca303e): home fallback is './' (SW-scope relative),
+    // never '/' (origin root, outside /diarb-negm/ on GitHub Pages);
+    // pinned in pwa-extra.spec.ts. This expectation was stale '/'.
+    expect(payload.url).toBe('./');
     expect(payload.title.length).toBeLessThanOrEqual(100);
     // No lone surrogate at the cut point.
     const last = payload.title.charCodeAt(payload.title.length - 1);
