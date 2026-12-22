@@ -20,7 +20,7 @@ import { isProductionLike, testAffordancesAllowed } from '../prod-env';
 import { opsBool } from '../env-bool';
 import {
   recordOpsOutcome,
-  resolveDrainTimeoutMs,
+  remainingDrainBudgetMs,
   sanitizeBoundedInt,
 } from '../reliability';
 import { createHash } from 'crypto';
@@ -205,6 +205,12 @@ export class MailerService implements OnModuleDestroy {
   // flood burns Gmail quota/reputation; per-mailbox caps in auth
   // do not bound distinct real addresses). Env-tunable.
   private sendLog: Array<{ at: number; to: string; id?: number }> = [];
+  // Stage6 reliability audit: reserveQuota used ++this.sendSeq with
+  // no declaration — a type error (tsc NOT RUN on the union) and, if
+  // transpiled unchecked, NaN ids that quota release could never
+  // match (x.id !== NaN is always true), burning the in-memory cap
+  // on every failed send.
+  private sendSeq = 0;
   /** Reliability7 P1-5: bounded background outbox for NON-code
    *  notice mail only (activation/reset codes are never queued —
    *  they expire in 10m and the user is waiting; codes get
@@ -217,7 +223,14 @@ export class MailerService implements OnModuleDestroy {
     attempts: number;
     nextAt: number;
     dedupeKey: string;
+    /** Stage6 reliability audit: quota/failure-cap deferrals were
+     *  unbounded (attempts never grew on that path), so an entry
+     *  could hold an outbox slot forever. Bounded separately. */
+    deferrals?: number;
   }> = [];
+  /** Dedupe keys currently being flushed (removed from the queue
+   *  for the pass) — queueNoticeRetry must not duplicate them. */
+  private noticeInFlightKeys = new Set<string>();
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private noticeFlushInFlight: Promise<void> | null = null;
   // Reliability8 P1-2: provider-outage amplification guards —
@@ -746,27 +759,13 @@ export class MailerService implements OnModuleDestroy {
         }
       | undefined;
     if (!ds || typeof ds.query !== 'function') {
-      const now = Date.now();
-      this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
-      const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
-      const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
-      if (
-        lastHour.length >= hourCap ||
-        this.sendLog.length >= dayCap ||
-        (distinctDay >= dayCap &&
-          !this.sendLog.some((x) => x.to === email.toLowerCase()))
-      ) {
-        this.log.warn(
-          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
-        );
-        throw capError();
-      }
-      const entry = { at: now, to: email.toLowerCase() };
-      this.sendLog.push(entry);
-      return () => {
-        this.sendLog = this.sendLog.filter((x) => x !== entry);
-        return Promise.resolve();
-      };
+      // Stage6 reliability audit: both callers (deliver, outbox
+      // flush) already took the in-memory reserveQuota slot, so
+      // the old fallback pushed a SECOND sendLog entry per send —
+      // halving the effective cap without a DataSource and leaving
+      // an id-less entry quota release could not target. The
+      // in-memory reservation is the count; nothing more to take.
+      return async () => undefined;
     }
     // bind()/call() return `any` in the TS lib; the guard above
     // proved ds.query is a function, so narrow it once here and
@@ -953,17 +952,25 @@ export class MailerService implements OnModuleDestroy {
       entry.timer.unref?.();
       this.sendWaiters.push(entry);
     });
-    this.sendRunning += 1;
+    // Slot ownership transfers from the releaser (sendRunning is
+    // unchanged) — incrementing here let a new caller that slipped
+    // in between release and this resume push concurrency to cap+1.
   }
   private releaseSendSlot(): void {
-    this.sendRunning -= 1;
     const next = this.sendWaiters.shift();
     if (next) {
       clearTimeout(next.timer);
-      next.resolve();
+      next.resolve(); // ownership transfer; sendRunning unchanged
+    } else {
+      this.sendRunning -= 1;
     }
   }
 
+  /** Stage6 reliability audit: callers need the failure CLASS.
+   *  'confirmed' = provider refused / never attempted (quota may
+   *  be released, notice may queue); 'ambiguous' = mail may
+   *  already be delivered (quota stays burned, no retry queue) —
+   *  classifyMailFailure existed but no caller ever saw it. */
   private async tryTransports(
     email: string,
     subject: string,
@@ -974,17 +981,21 @@ export class MailerService implements OnModuleDestroy {
       messageId?: string;
       reserveAttempt?: () => Promise<() => Promise<void>>;
     } = {},
-  ): Promise<'gmail-api' | 'smtp' | null> {
+  ): Promise<{
+    sent: 'gmail-api' | 'smtp' | null;
+    failureClass: 'confirmed' | 'ambiguous';
+  }> {
     // P1-2 circuit breaker: after repeated provider failures,
     // fail fast for a cooldown instead of every request hammering
     // the provider; one half-open probe tests recovery.
     const now = Date.now();
     if (this.circuit.openUntil > now) {
       this.log.warn(`${label} refused — mail circuit open`);
-      return null;
+      return { sent: null, failureClass: 'confirmed' };
     }
     const probing = this.circuit.openUntil !== 0;
-    if (probing && this.circuit.probing) return null;
+    if (probing && this.circuit.probing)
+      return { sent: null, failureClass: 'confirmed' };
     if (probing) this.circuit.probing = true;
     const deadlineAt = now + this.sendDeadlineMs();
     try {
@@ -992,7 +1003,7 @@ export class MailerService implements OnModuleDestroy {
     } catch (e) {
       if (probing) this.circuit.probing = false;
       this.log.warn(`${label} shed: ${redactLogString((e as Error).message)}`);
-      return null;
+      return { sent: null, failureClass: 'confirmed' };
     }
     try {
       const result = await this.tryTransportsInner(
@@ -1014,9 +1025,12 @@ export class MailerService implements OnModuleDestroy {
         this.log.warn(
           `${label} transport error: ${redactLogString((e as Error)?.message ?? 'unknown')}`,
         );
-        return null;
+        return {
+          sent: null,
+          failureClass: classifyMailFailure(e),
+        } as const;
       });
-      if (result) {
+      if (result.sent) {
         this.circuit = { consecutiveFailures: 0, openUntil: 0, probing: false };
       } else {
         this.circuit.consecutiveFailures += 1;
@@ -1056,7 +1070,10 @@ export class MailerService implements OnModuleDestroy {
     deadlineAt: number,
     messageId?: string,
     reserveAttempt?: () => Promise<() => Promise<void>>,
-  ): Promise<'gmail-api' | 'smtp' | null> {
+  ): Promise<{
+    sent: 'gmail-api' | 'smtp' | null;
+    failureClass: 'confirmed' | 'ambiguous';
+  }> {
     const attempts = sanitizeBoundedInt(process.env.MAIL_SEND_ATTEMPTS, 2, 3);
     const transports: Array<{
       name: 'gmail-api' | 'smtp';
@@ -1110,13 +1127,16 @@ export class MailerService implements OnModuleDestroy {
       }
     };
     let madeAttempt = false;
+    let lastFailureClass: 'confirmed' | 'ambiguous' = 'confirmed';
     for (const tr of transports) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
         const remainingMs = deadlineAt - Date.now();
         if (remainingMs <= 0) {
           this.log.warn(`${label} deadline exceeded — stopping retries`);
           await settleHeld(false);
-          return null;
+          // Deadline before any attempt on this transport: if an
+          // earlier attempt already ran, its class stands.
+          return { sent: null, failureClass: lastFailureClass };
         }
         if (reserveAttempt) {
           try {
@@ -1148,7 +1168,7 @@ export class MailerService implements OnModuleDestroy {
             `${label} sent via ${tr.name} to ${redactLogString(email)}`,
           );
           await settleHeld(true);
-          return tr.name;
+          return { sent: tr.name, failureClass: 'confirmed' as const };
         } catch (e) {
           this.failureLog.push(Date.now());
           if (held.length && mailFailureIsAmbiguous(e))
@@ -1163,10 +1183,16 @@ export class MailerService implements OnModuleDestroy {
           const ambiguous =
             (e as { ambiguous?: boolean })?.ambiguous === true ||
             mailFailureIsAmbiguous(e);
+          lastFailureClass = ambiguous ? 'ambiguous' : 'confirmed';
+          // Any ambiguous class (timeout, 5xx, network) stops the
+          // retry/fallback loop: the provider may have accepted,
+          // so another attempt risks a duplicate delivery. Its
+          // per-attempt quota slot stays burned (settleHeld skips
+          // ambiguous); confirmed earlier slots release.
           if (ambiguous) {
             if (held.length) held[held.length - 1].ambiguous = true;
             await settleHeld(false);
-            return null;
+            return { sent: null, failureClass: 'ambiguous' as const };
           }
           const backoff = Math.min(250 * attempt, deadlineAt - Date.now());
           if (attempt < attempts && backoff > 0)
@@ -1175,7 +1201,7 @@ export class MailerService implements OnModuleDestroy {
       }
     }
     await settleHeld(false);
-    return null;
+    return { sent: null, failureClass: lastFailureClass };
   }
 
   private queueNoticeRetry(entry: {
@@ -1197,6 +1223,11 @@ ${entry.text}`,
       this.log.warn('mail notice retry dropped — shutting down');
       return;
     }
+    if (
+      this.noticeOutbox.some((x) => x.dedupeKey === dedupeKey) ||
+      this.noticeInFlightKeys.has(dedupeKey)
+    )
+      return;
     if (this.noticeOutbox.length >= 100) {
       this.log.warn('mail notice outbox full (100) — retry dropped');
       return;
@@ -1226,9 +1257,19 @@ ${entry.text}`,
    *  Single-flight; entries process in parallel (send semaphore
    *  bounds provider concurrency) so one slow entry cannot
    *  head-of-line block the rest; quota + failure caps apply. */
-  async flushNoticeOutbox(nowMs: number = Date.now()): Promise<void> {
-    if (this.noticeFlushInFlight) return this.noticeFlushInFlight;
-    const work = this.flushNoticeOutboxInner(nowMs, false);
+  async flushNoticeOutbox(
+    nowMs: number = Date.now(),
+    forceAll = false,
+  ): Promise<void> {
+    if (this.noticeFlushInFlight) {
+      // A drain (forceAll) must not report done while a timer
+      // flush still holds entries outside the queue: wait for it,
+      // then run the forced pass over whatever it requeued.
+      await this.noticeFlushInFlight.catch(() => undefined);
+      if (!forceAll) return;
+      return this.flushNoticeOutbox(nowMs, true);
+    }
+    const work = this.flushNoticeOutboxInner(nowMs, forceAll);
     this.noticeFlushInFlight = work;
     try {
       await work;
@@ -1244,34 +1285,61 @@ ${entry.text}`,
     this.noticeOutbox = this.noticeOutbox.filter(
       (x) => !forceAll && x.nextAt > nowMs,
     );
+    for (const e of due) this.noticeInFlightKeys.add(e.dedupeKey);
+    // Bounded deferral: quota/failure-cap waits requeue at most
+    // 288 x 5m (~24h), then the entry is dropped loudly instead
+    // of holding an outbox slot forever.
+    const defer = (entry: (typeof due)[number]): void => {
+      entry.deferrals = (entry.deferrals ?? 0) + 1;
+      if (entry.deferrals > 288) {
+        recordOpsOutcome('mail', false);
+        this.log.warn(
+          'mail notice outbox entry deferred >24h — dropped',
+        );
+        return;
+      }
+      entry.nextAt = nowMs + 5 * 60_000;
+      this.noticeOutbox.push(entry);
+    };
+    try {
     await Promise.all(
       due.map(async (entry) => {
         if (this.failureCapReached(nowMs)) {
-          entry.nextAt = nowMs + 5 * 60_000;
-          this.noticeOutbox.push(entry);
+          defer(entry);
           return;
         }
         let reservationId: number;
         try {
           reservationId = this.reserveQuota(entry.email);
         } catch {
-          entry.nextAt = nowMs + 5 * 60_000;
-          this.noticeOutbox.push(entry);
+          defer(entry);
           return;
         }
         // Fencing-union: retries are real sends — durable quota
         // PER ATTEMPT inside tryTransports (ambiguous keeps,
         // confirmed releases); in-memory reservation above stays.
-        const sent = await this.tryTransports(
+        const outcome = await this.tryTransports(
           entry.email,
           entry.subject,
           entry.text,
           entry.html,
           'notice email (outbox)',
           { reserveAttempt: () => this.reserveMailQuota(entry.email) },
-        ).catch(() => null);
-        if (sent) {
+        ).catch(() => ({
+          sent: null,
+          failureClass: 'ambiguous' as const,
+        }));
+        if (outcome.sent) {
           recordOpsOutcome('mail', true);
+          return;
+        }
+        if (outcome.failureClass === 'ambiguous') {
+          // May already be delivered: quota stays burned and the
+          // entry is NOT requeued (a retry would duplicate it).
+          recordOpsOutcome('mail', false);
+          this.log.warn(
+            'mail notice outbox ambiguous failure — not requeued',
+          );
           return;
         }
         this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
@@ -1286,6 +1354,9 @@ ${entry.text}`,
         }
       }),
     );
+    } finally {
+      for (const e of due) this.noticeInFlightKeys.delete(e.dedupeKey);
+    }
     this.scheduleNoticeRetry();
   }
   noticeOutboxSize(): number {
@@ -1299,10 +1370,11 @@ ${entry.text}`,
       clearTimeout(this.noticeTimer);
       this.noticeTimer = null;
     }
-    if (!this.noticeOutbox.length) return true;
+    if (!this.noticeOutbox.length && !this.noticeFlushInFlight)
+      return true;
     let settled = false;
     await Promise.race([
-      this.flushNoticeOutboxInner(Date.now(), true).then(() => {
+      this.flushNoticeOutbox(Date.now(), true).then(() => {
         settled = true;
       }),
       new Promise((r) => setTimeout(r, Math.max(0, timeoutMs))),
@@ -1315,7 +1387,7 @@ ${entry.text}`,
   }
   async onModuleDestroy(): Promise<void> {
     this.shuttingDown = true;
-    await this.drainNoticeOutbox(Math.min(5000, resolveDrainTimeoutMs())).catch(
+    await this.drainNoticeOutbox(Math.min(5000, remainingDrainBudgetMs())).catch(
       () => undefined,
     );
   }
@@ -1375,9 +1447,12 @@ ${entry.text}`,
       reservationId = this.reserveQuota(email);
     }
     if (hasTransport) {
-      let transport: 'gmail-api' | 'smtp' | null;
+      let outcome: {
+        sent: 'gmail-api' | 'smtp' | null;
+        failureClass: 'confirmed' | 'ambiguous';
+      };
       try {
-        transport = await this.tryTransports(
+        outcome = await this.tryTransports(
         email,
         subject,
         text,
@@ -1393,19 +1468,24 @@ ${entry.text}`,
           this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
         throw e;
       }
-      if (transport) {
+      if (outcome.sent) {
         recordOpsOutcome('mail', true);
-        return { sent: true, transport };
+        return { sent: true, transport: outcome.sent };
       }
-      // Release in-memory reservation: failed sends do not burn
-      // the local cap (durable per-attempt slots already settled
-      // inside tryTransports; ambiguous ones stay burned there).
-      if (reservationId !== null)
-        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+      // Release quota ONLY on confirmed refusal / never attempted.
+      // Ambiguous (timeout/5xx) may already be delivered: releasing
+      // let a retry loop resend delivered mail without ever
+      // burning the global cap (notify8 P1-3, unwired in union).
+      if (outcome.failureClass === 'confirmed') {
+        if (reservationId !== null)
+          this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+      }
       recordOpsOutcome('mail', false);
       // Non-code notices retry from the bounded outbox; codes are
       // never queued (see noticeOutbox) and fail retryable-503.
-      if (!opts.code) this.queueNoticeRetry({ email, subject, text, html });
+      // Ambiguous notices are not queued either (duplicate risk).
+      if (!opts.code && outcome.failureClass === 'confirmed')
+        this.queueNoticeRetry({ email, subject, text, html });
       throw new ServiceUnavailableException(opts.failMessage);
     }
     if (!testAffordancesAllowed()) {

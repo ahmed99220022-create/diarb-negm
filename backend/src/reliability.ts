@@ -601,15 +601,25 @@ export function createFencingContext(opts: {
 export async function bumpFencingToken(
   query: LockQueryFn,
   name: string,
+  timeoutMs = 10_000,
 ): Promise<number | null> {
   try {
-    const fr = await query(
+    // Client-side deadline: the bump UPDATE can block behind a
+    // predecessor's FOR SHARE verifyInTransaction; pooled
+    // lock_timeout normally bounds it, but DB_LOCK_TIMEOUT_MS=0
+    // (documented disable) left the successor hanging forever
+    // while holding the advisory lock, heartbeat not yet started.
+    const fr = await withLockQueryTimeout(
+      query(
       `INSERT INTO scheduler_fencing_tokens (name, token, "updatedAt")
        VALUES ($1, 1, now())
        ON CONFLICT (name) DO UPDATE
          SET token = scheduler_fencing_tokens.token + 1, "updatedAt" = now()
        RETURNING token`,
-      [name],
+        [name],
+      ),
+      timeoutMs,
+      'fencing-token-bump',
     );
     const tok = Number(fr.rows?.[0]?.token);
     if (Number.isFinite(tok) && tok > 0) return tok;
@@ -621,7 +631,7 @@ export async function bumpFencingToken(
     // (OFF by default) — never silently tokenless fencing.
     if ((e as { code?: string })?.code === '42P01') return null;
     console.error(
-      `[fencing ${name}] token bump failed — running heartbeat-only:`,
+      `[fencing ${name}] token bump failed — failing closed:`,
       redactLogString(e instanceof Error ? e.message : String(e)),
     );
     void dispatchExternalAlert({
@@ -629,7 +639,12 @@ export async function bumpFencingToken(
       dedupeKey: `fencing-bump-${name}-${new Date().toISOString().slice(0, 13)}`,
       reasonCode: 'token-bump-failed',
     });
-    return null;
+    // Stage6 reliability audit: heartbeat-only was silent
+    // unfencing exactly when the token table was unhealthy (and a
+    // timed-out bump leaves the query queued on the lock
+    // connection, poisoning heartbeat probes). Exclusive callers
+    // skip this tick and retry; only 42P01 stays tokenless.
+    throw e;
   }
 }
 
@@ -742,4 +757,23 @@ export function resolveDrainTimeoutMs(
 ): number {
   const n = sanitizeBoundedInt(env.SHUTDOWN_DRAIN_TIMEOUT_MS, 25_000, 110_000);
   return Math.max(1000, n);
+}
+
+/** Stage6 reliability audit: Nest runs onModuleDestroy hooks
+ *  sequentially, and scheduler/push/mail each took the FULL
+ *  drain budget (25s + 25s + 5s) while main's global force-exit
+ *  deadline is budget+15s — the process was force-exited
+ *  mid-drain despite every comment claiming budgets are shared.
+ *  One process-wide shutdown clock: the first component to ask
+ *  stamps the start; later components get only what remains. */
+let drainStartedAt: number | null = null;
+export function remainingDrainBudgetMs(
+  env: Record<string, string | undefined> = process.env,
+  nowMs: number = Date.now(),
+): number {
+  if (drainStartedAt === null) drainStartedAt = nowMs;
+  return Math.max(0, resolveDrainTimeoutMs(env) - (nowMs - drainStartedAt));
+}
+export function resetDrainClockForTest(): void {
+  drainStartedAt = null;
 }

@@ -137,10 +137,17 @@ export async function withLeaderLock<T>(
     // task and commit points assert/verify it (see
     // subscription-scheduler.service.ts). Lock loss also fires the
     // DB-independent external alert (OFF by default).
-    const fencingToken = await bumpFencingToken(
-      (sql, params) => client.query(sql, params),
-      name,
-    );
+    let fencingToken: number | null;
+    try {
+      fencingToken = await bumpFencingToken(
+        (sql, params) => client.query(sql, params),
+        name,
+      );
+    } catch {
+      // Fencing infra unhealthy: lock-error (fail closed), not an
+      // fn-style throw — the finally below unlocks + ends.
+      return { acquired: false, reason: 'lock-error' };
+    }
     const ctx = createFencingContext({
       name,
       fencingToken,

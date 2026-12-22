@@ -64,6 +64,7 @@ import {
   recordOpsOutcome,
   recordSchedulerTaskOutcome,
   recordSchedulerTaskSkip,
+  remainingDrainBudgetMs,
   resolveDrainTimeoutMs,
   resolveHeartbeatMs,
   unlockedFencingContext,
@@ -372,7 +373,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     const raw = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
     const cap =
       Number.isFinite(raw) && raw >= 1 ? Math.min(4, Math.floor(raw)) : 2;
-    if (this.lockSlotsInUse >= cap) {
+    // FIFO: never jump queued waiters (a raised env cap used to
+    // let new callers starve the queue indefinitely).
+    if (this.lockSlotsInUse >= cap || this.lockSlotWaiters.length > 0) {
       // C3: bounded wait — a zombie holding slots must not queue
       // every later task forever; timeout skips this tick.
       await new Promise<void>((resolve, reject) => {
@@ -396,11 +399,22 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     return () => {
       if (released) return;
       released = true;
-      const next = this.lockSlotWaiters.shift();
-      if (next) {
+      this.lockSlotsInUse--;
+      // Wake as many waiters as the (possibly raised) cap allows.
+      const rawCap = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
+      const capNow =
+        Number.isFinite(rawCap) && rawCap >= 1
+          ? Math.min(4, Math.floor(rawCap))
+          : 2;
+      while (
+        this.lockSlotsInUse < capNow &&
+        this.lockSlotWaiters.length > 0
+      ) {
+        const next = this.lockSlotWaiters.shift()!;
         clearTimeout(next.timer);
+        this.lockSlotsInUse++;
         next.resolve();
-      } else this.lockSlotsInUse--;
+      }
     };
   }
   private lastRun: DailyJobReport | null = null;
@@ -609,7 +623,28 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       runner.query(sql, params).then((rows) => ({
         rows: rows as Array<Record<string, unknown>>,
       }));
-    const fencingToken = await bumpFencingToken(query, name);
+    let fencingToken: number | null;
+    try {
+      fencingToken = await bumpFencingToken(query, name);
+    } catch {
+      // Fencing infra unhealthy (table present): fail closed for
+      // exclusive tasks instead of running unfenced; release the
+      // advisory lock + pooled session first (this path previously
+      // had no unlock guard around the bump at all).
+      await runner
+        .query('SELECT pg_advisory_unlock(hashtext($1))', [`dn-sched:${name}`])
+        .catch(() => undefined);
+      await runner.release().catch(() => undefined);
+      if (exclusive) return { acquired: false, reason: 'lock-error' };
+      console.error(
+        `[scheduler-lock ${name}] concurrent-safe task running unlocked`,
+      );
+      return {
+        acquired: true,
+        reason: 'unlocked-concurrent-safe',
+        result: await fn(unlockedFencingContext()),
+      };
+    }
     const ctx = createFencingContext({
       name,
       fencingToken,
@@ -930,7 +965,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     this.stop();
     // P2-3: scheduler drain + external-alert flush share ONE
     // budget instead of each taking a full one sequentially.
-    const budget = resolveDrainTimeoutMs();
+    const budget = remainingDrainBudgetMs();
     const startedAt = Date.now();
     await this.drain(Math.floor(budget * 0.8));
     const remaining = Math.max(0, budget - (Date.now() - startedAt));

@@ -92,7 +92,7 @@ import { maskPrivateForPush } from './private-mask';
 import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
 import {
   recordOpsOutcome,
-  resolveDrainTimeoutMs,
+  remainingDrainBudgetMs,
   sanitizeBoundedInt,
 } from '../reliability';
 export { maskPrivateForPush, maskPhonesForPush } from './private-mask';
@@ -2193,7 +2193,7 @@ export class PushService {
     }
     // P2-3: queue.close gets at most half the budget; direct
     // sends drain with the rest — components share, not stack.
-    const budget = resolveDrainTimeoutMs();
+    const budget = remainingDrainBudgetMs();
     const drain = (async () => {
       if (this.queue)
         await Promise.race([
