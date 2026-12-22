@@ -981,18 +981,22 @@ export class OpsService {
    *  authoritative for new rows; legacy rows are recognised only
    *  through unforgeable links — refund_requests.disputeTicketId
    *  and the dispute-opened audit rows — never subject text. */
-  private async financialDispute(t: SupportTicket): Promise<{
+  private async financialDispute(
+    t: SupportTicket,
+    mgr?: EntityManager,
+  ): Promise<{
     kind: 'receipt' | 'refund';
     refundDisputed: boolean;
   } | null> {
+    const refundsRepo = mgr ? mgr.getRepository(RefundRequest) : this.refunds;
     if (t.disputeKind === 'receipt' || t.disputeKind === 'refund') {
       let refundDisputed = false;
       if (t.disputeKind === 'refund') {
         const r = t.disputeRefId
-          ? await this.refunds
+          ? await refundsRepo
               .findOne({ where: { id: t.disputeRefId } })
               .catch(() => null)
-          : await this.refunds
+          : await refundsRepo
               .findOne({ where: { disputeTicketId: t.id } })
               .catch(() => null);
         refundDisputed = r?.status === 'disputed';
@@ -1000,7 +1004,7 @@ export class OpsService {
       return { kind: t.disputeKind, refundDisputed };
     }
     if (t.type !== 'payment') return null;
-    const linked = await this.refunds
+    const linked = await refundsRepo
       .findOne({ where: { disputeTicketId: t.id } })
       .catch(() => null);
     if (linked)
@@ -6996,6 +7000,20 @@ export class OpsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('تذكرة الدعم غير موجودة');
+      // Legacy-delete audit 2026-12-22: the dispute guard above ran
+      // before the lock — a dispute opening in between deleted the
+      // ticket out from under a live refund dispute. Re-prove it
+      // on the locked row, reading refunds through the same tx.
+      const lockedDispute = await this.financialDispute(locked, tx);
+      if (
+        lockedDispute &&
+        (OpsService.OPEN_TICKET_STATUSES.includes(locked.status) ||
+          lockedDispute.refundDisputed)
+      ) {
+        throw new ConflictException(
+          'دي تذكرة نزاع مالي لسه ما اتحسمش — ماينفعش تتمسح قبل حسم النزاع',
+        );
+      }
       await tx.delete(TicketReply, { ticketId: id });
       await tx.delete(TicketInternalNote, { ticketId: id });
       await tx
@@ -7038,7 +7056,10 @@ export class OpsService {
     this.limiter ??= sharedLimiter();
     const key = `ad-bump:${ip}:${id}:${field}`;
     if (!(await this.limiter.reserve(key, 30, 60 * 1000))) {
-      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
+      throw new HttpException(
+        'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',
+        429,
+      );
     }
     const r = await this.ads.increment({ id }, field, 1);
     if (r && !r.affected) throw new NotFoundException('الإعلان غير موجود');

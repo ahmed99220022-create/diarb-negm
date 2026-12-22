@@ -2065,25 +2065,50 @@ export class ServiceRequestsService {
         'طلب الخدمة المؤكد بحجز ماينفعش يتمسح — ألغي الحجز أو اقفل دورة الطلب الأول',
       );
     }
-    const { requestNumber, type, status } = r;
-    const notifyVendorId = r.vendorId ?? null;
-    const notifyCustomerId = r.userId;
-    await this.ds.transaction(async (tx) => {
-      await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });
-      await tx.getRepository(ServiceRequest).delete({ id });
-    });
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'service_request.deleted',
-        resourceType: 'service_request',
-        resourceId: id,
-        resourceName: requestNumber,
-        details: { requestNumber, type, status },
-      }),
-    );
+    // Legacy-delete audit 2026-12-22: the P2-4 money guard above
+    // read the row BEFORE the transaction, so a confirm landing in
+    // between deleted a confirmed money record. Re-prove it under
+    // the row lock; audit commits in the same transaction.
+    const { requestNumber, type, notifyVendorId, notifyCustomerId } =
+      await this.ds.transaction(async (tx) => {
+        const locked = await tx.findOne(ServiceRequest, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) throw new NotFoundException('طلب الخدمة غير موجود');
+        if (
+          locked.status === 'confirmed' ||
+          (locked.status === 'done' && locked.bookingId)
+        ) {
+          throw new ConflictException(
+            'طلب الخدمة المؤكد بحجز ماينفعش يتمسح — ألغي الحجز أو اقفل دورة الطلب الأول',
+          );
+        }
+        await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });
+        await tx.getRepository(ServiceRequest).delete({ id });
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: admin.id,
+            actorName: actor?.fullName ?? null,
+            action: 'service_request.deleted',
+            resourceType: 'service_request',
+            resourceId: id,
+            resourceName: locked.requestNumber,
+            details: {
+              requestNumber: locked.requestNumber,
+              type: locked.type,
+              status: locked.status,
+            },
+          }),
+        );
+        return {
+          requestNumber: locked.requestNumber,
+          type: locked.type,
+          notifyVendorId: locked.vendorId ?? null,
+          notifyCustomerId: locked.userId,
+        };
+      });
     // P2-4: the concerned parties hear about the deletion.
     try {
       if (notifyCustomerId !== admin.id) {

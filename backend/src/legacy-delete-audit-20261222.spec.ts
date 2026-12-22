@@ -127,8 +127,7 @@ function makeDs(tx: unknown, repos?: Map<unknown, Row>) {
   return {
     transaction: (cb: (t: unknown) => Promise<unknown>) => cb(tx),
     getRepository: (entity: unknown) => ({
-      findOne: () =>
-        Promise.resolve(entity === User ? ownerRow : null),
+      findOne: () => Promise.resolve(entity === User ? ownerRow : null),
       find: () => Promise.resolve([]),
       count: () => Promise.resolve(0),
       create: (x: Row) => x,
@@ -156,7 +155,12 @@ function baseSvc(proto: object): Svc {
 describe('legacy delete: subscription money history', () => {
   it('paid subscription (ledger row > 0) is 409 and nothing deletes', async () => {
     const svc = baseSvc(PeopleService.prototype);
-    const sub = { id: TARGET, vendorId: VENDOR, planId: OTHER, status: 'active' };
+    const sub = {
+      id: TARGET,
+      vendorId: VENDOR,
+      planId: OTHER,
+      status: 'active',
+    };
     svc.subs = { findOne: () => Promise.resolve(sub) };
     const { tx, deleted, audits } = makeTx({
       locked: new Map([[Subscription, sub]]),
@@ -165,7 +169,9 @@ describe('legacy delete: subscription money history', () => {
           SubscriptionPayment,
           {
             find: () =>
-              Promise.resolve([{ id: OTHER, amount: 500, kind: 'subscription' }]),
+              Promise.resolve([
+                { id: OTHER, amount: 500, kind: 'subscription' },
+              ]),
           },
         ],
         [SubscriptionPaymentReceipt, { find: () => Promise.resolve([]) }],
@@ -174,20 +180,22 @@ describe('legacy delete: subscription money history', () => {
     // Pre-fix path deletes payments by subscriptionId unconditionally;
     // give it the same ledger through the outer repos too.
     svc.ds = makeDs(tx);
-    const del = svc.deleteSubscription as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deleteSubscription as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
     expect(audits).toEqual([]);
   });
 
   it('pending dues receipt is 409 (evidence of money in flight)', async () => {
     const svc = baseSvc(PeopleService.prototype);
-    const sub = { id: TARGET, vendorId: VENDOR, planId: OTHER, status: 'active' };
+    const sub = {
+      id: TARGET,
+      vendorId: VENDOR,
+      planId: OTHER,
+      status: 'active',
+    };
     svc.subs = { findOne: () => Promise.resolve(sub) };
     const { tx, deleted } = makeTx({
       locked: new Map([[Subscription, sub]]),
@@ -197,27 +205,27 @@ describe('legacy delete: subscription money history', () => {
           SubscriptionPaymentReceipt,
           {
             find: () =>
-              Promise.resolve([
-                { id: OTHER, amount: 500, status: 'pending' },
-              ]),
+              Promise.resolve([{ id: OTHER, amount: 500, status: 'pending' }]),
           },
         ],
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deleteSubscription as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deleteSubscription as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
   });
 
   it('unpaid subscription still deletes, audit inside the same tx', async () => {
     const svc = baseSvc(PeopleService.prototype);
-    const sub = { id: TARGET, vendorId: VENDOR, planId: OTHER, status: 'active' };
+    const sub = {
+      id: TARGET,
+      vendorId: VENDOR,
+      planId: OTHER,
+      status: 'active',
+    };
     svc.subs = { findOne: () => Promise.resolve(sub) };
     const { tx, deleted, audits } = makeTx({
       locked: new Map([[Subscription, sub]]),
@@ -227,19 +235,16 @@ describe('legacy delete: subscription money history', () => {
           SubscriptionPaymentReceipt,
           {
             find: () =>
-              Promise.resolve([
-                { id: OTHER, amount: 500, status: 'rejected' },
-              ]),
+              Promise.resolve([{ id: OTHER, amount: 500, status: 'rejected' }]),
           },
         ],
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deleteSubscription as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    const out = await del.call(svc, TARGET, actor);
+    const del = (
+      svc.deleteSubscription as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    const out = await del(TARGET, actor);
     expect(out.deleted).toBe(true);
     expect(deleted.map(([e]) => e)).toContain(Subscription);
     expect(audits.map((a) => a.action)).toContain('subscription.deleted');
@@ -249,7 +254,12 @@ describe('legacy delete: subscription money history', () => {
 describe('legacy delete: plan reference race + price history', () => {
   it('subscription landing after the pre-check blocks plan delete', async () => {
     const svc = baseSvc(PeopleService.prototype);
-    const plan = { id: TARGET, nameAr: 'باقة', priceMonthly: 100, categoryId: null };
+    const plan = {
+      id: TARGET,
+      nameAr: 'باقة',
+      priceMonthly: 100,
+      categoryId: null,
+    };
     svc.plans = {
       findOne: () => Promise.resolve(plan),
       remove: jest.fn((x: Row) => Promise.resolve(x)),
@@ -260,23 +270,23 @@ describe('legacy delete: plan reference race + price history', () => {
       repos: new Map([[Subscription, { count: () => Promise.resolve(1) }]]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deletePlan as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deletePlan as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(removed).toEqual([]);
     expect(deleted).toEqual([]);
-    expect(
-      (svc.plans as { remove: jest.Mock }).remove,
-    ).not.toHaveBeenCalled();
+    expect((svc.plans as { remove: jest.Mock }).remove).not.toHaveBeenCalled();
   });
 
   it('unused plan deletes with its price history, audit in tx', async () => {
     const svc = baseSvc(PeopleService.prototype);
-    const plan = { id: TARGET, nameAr: 'باقة', priceMonthly: 100, categoryId: null };
+    const plan = {
+      id: TARGET,
+      nameAr: 'باقة',
+      priceMonthly: 100,
+      categoryId: null,
+    };
     svc.plans = {
       findOne: () => Promise.resolve(plan),
       remove: jest.fn((x: Row) => Promise.resolve(x)),
@@ -287,11 +297,10 @@ describe('legacy delete: plan reference race + price history', () => {
       repos: new Map([[Subscription, { count: () => Promise.resolve(0) }]]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deletePlan as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    const out = await del.call(svc, TARGET, actor);
+    const del = (
+      svc.deletePlan as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    const out = await del(TARGET, actor);
     expect(out.deleted).toBe(true);
     expect(deleted.map(([e]) => e)).toContain(PlanPriceHistory);
     expect(audits.map((a) => a.action)).toContain('plan.deleted');
@@ -317,13 +326,10 @@ describe('legacy delete: service-request confirm race', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deleteServiceRequest as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deleteServiceRequest as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
   });
 });
@@ -352,13 +358,10 @@ describe('legacy delete: delivery accept race', () => {
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deleteDelivery as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deleteDelivery as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(removed).toEqual([]);
     expect(audits).toEqual([]);
     expect(
@@ -387,26 +390,34 @@ describe('legacy delete: receipt parent-live race', () => {
     };
     svc.orders = {
       findOne: () =>
-        Promise.resolve({ id: OTHER, status: 'cancelled', paymentStatus: 'paid' }),
+        Promise.resolve({
+          id: OTHER,
+          status: 'cancelled',
+          paymentStatus: 'paid',
+        }),
     };
     svc.bookings = { findOne: () => Promise.resolve(null) };
     svc.uploads = { removeObject: jest.fn(() => Promise.resolve(undefined)) };
     const { tx, removed } = makeTx({
       locked: new Map([
         [PaymentReceipt, receipt],
-        [Order, { id: OTHER, status: 'confirmed', paymentStatus: 'receipt_submitted' }],
+        [
+          Order,
+          {
+            id: OTHER,
+            status: 'confirmed',
+            paymentStatus: 'receipt_submitted',
+          },
+        ],
         [Booking, null],
         [AdCampaign, null],
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deleteReceipt as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deleteReceipt as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(removed).toEqual([]);
     expect(
       (svc.receipts as { remove: jest.Mock }).remove,
@@ -439,20 +450,16 @@ describe('legacy delete: ticket dispute race', () => {
         [
           RefundRequest,
           {
-            findOne: () =>
-              Promise.resolve({ id: OTHER, status: 'disputed' }),
+            findOne: () => Promise.resolve({ id: OTHER, status: 'disputed' }),
           },
         ],
       ]),
     });
     svc.ds = makeDs(tx);
-    const del = svc.deleteTicket as (
-      id: string,
-      u: typeof actor,
-    ) => Promise<Row>;
-    await expect(del.call(svc, TARGET, actor)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    const del = (
+      svc.deleteTicket as (id: string, u: typeof actor) => Promise<Row>
+    ).bind(svc);
+    await expect(del(TARGET, actor)).rejects.toBeInstanceOf(ConflictException);
     expect(deleted).toEqual([]);
     void TicketReply;
     void TicketInternalNote;

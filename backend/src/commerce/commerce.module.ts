@@ -30577,43 +30577,64 @@ export class CommerceService {
       anchor?.vendorId ?? null,
       ['deliveries.delete'],
     );
-    if (['accepted', 'picked_up', 'on_way'].includes(d.status)) {
-      throw new ConflictException(
-        'ماينفعش تمسح مهمة التوصيل دي: مندوب شايلها دلوقتي — استنى لما تتسلّم أو تتلغي',
-      );
-    }
-    // Gap-ops D: an open-request («اطلب أي حاجة») job has no vendor
-    // whose PATCH could recreate it — deleting its pending job
-    // strands a live order forever. Cancel the order first.
-    if (
-      d.status === 'pending' &&
-      anchor?.isOpenRequest &&
-      !['cancelled', 'delivered'].includes(anchor.status)
-    ) {
-      throw new ConflictException(
-        'ماينفعش تمسح مهمة طلب مفتوح لسه حي — مفيش تاجر يعيد إنشاءها، ألغِ الطلب الأول',
-      );
-    }
-    const members = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
-    if (members.length > 1) {
-      throw new ConflictException(
-        'ماينفعش تمسح مهمة التوصيل دي: شايلة طلبات متعددة — امسح الطلبات الأول',
-      );
-    }
-    await this.deliveries.remove(d);
+    const assertDeletable = (job: Delivery, jobAnchor: Order | null): void => {
+      if (['accepted', 'picked_up', 'on_way'].includes(job.status)) {
+        throw new ConflictException(
+          'ماينفعش تمسح مهمة التوصيل دي: مندوب شايلها دلوقتي — استنى لما تتسلّم أو تتلغي',
+        );
+      }
+      // Gap-ops D: an open-request («اطلب أي حاجة») job has no vendor
+      // whose PATCH could recreate it — deleting its pending job
+      // strands a live order forever. Cancel the order first.
+      if (
+        job.status === 'pending' &&
+        jobAnchor?.isOpenRequest &&
+        !['cancelled', 'delivered'].includes(jobAnchor.status)
+      ) {
+        throw new ConflictException(
+          'ماينفعش تمسح مهمة طلب مفتوح لسه حي — مفيش تاجر يعيد إنشاءها، ألغِ الطلب الأول',
+        );
+      }
+      const members = job.groupOrderIds?.length
+        ? job.groupOrderIds
+        : [job.orderId];
+      if (members.length > 1) {
+        throw new ConflictException(
+          'ماينفعش تمسح مهمة التوصيل دي: شايلة طلبات متعددة — امسح الطلبات الأول',
+        );
+      }
+    };
+    assertDeletable(d, anchor);
     const actor = await this.users.findOne({ where: { id: user.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: user.id,
-        actorName: actor?.fullName ?? null,
-        action: 'delivery.deleted',
-        resourceType: 'delivery',
-        resourceId: id,
-        resourceName: null,
-        details: { orderId: d.orderId, status: d.status },
-      }),
-    );
-    return { deleted: true, deliveryId: id, orderId: d.orderId };
+    // Legacy-delete audit 2026-12-22: guards were check-then-remove
+    // with no lock — a courier accepting in between lost his live
+    // job. Re-prove every guard under the delivery row lock and
+    // commit the audit row in the same transaction.
+    const orderId = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Delivery, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('مهمة التوصيل غير موجودة');
+      const lockedAnchor = await tx.findOne(Order, {
+        where: { id: locked.orderId },
+      });
+      assertDeletable(locked, lockedAnchor);
+      await tx.getRepository(Delivery).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'delivery.deleted',
+          resourceType: 'delivery',
+          resourceId: id,
+          resourceName: null,
+          details: { orderId: locked.orderId, status: locked.status },
+        }),
+      );
+      return locked.orderId;
+    });
+    return { deleted: true, deliveryId: id, orderId };
   }
 
   /** R64 (D1-4) — حذف طلب استرداد واحد (مالك فقط، نمط F6). 409 ما دام
@@ -30677,57 +30698,79 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الدفع غير موجود');
     const r = await this.receipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('إيصال الدفع غير موجود');
-    if (r.status !== 'rejected') {
-      if (r.orderId) {
-        const o = await this.orders.findOne({ where: { id: r.orderId } });
-        // الأب النهائي (ملغى/مسلَّم) يُحرَّر إيصاله؛ شرط «إيصال
-        // قيد المراجعة» ينطبق فقط ما دام الطلب حيًا — بعد الإلغاء
-        // تبقى paymentStatus على receipt_submitted فلا يجوز أن
-        // تمنع الحذف إلى الأبد (وجدها اختبار R64).
-        const orderLive = o && !['cancelled', 'delivered'].includes(o.status);
-        if (orderLive) {
-          throw new ConflictException(
-            'ماينفعش تمسح الإيصال ده: طلبه لسه نشط — ألغِ الطلب أو كمّله الأول',
-          );
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    // Legacy-delete audit 2026-12-22: the live-parent guards were
+    // check-then-remove with no lock — a parent going live (or a
+    // payment confirmation landing) in between lost its evidence.
+    // Re-prove every guard under the receipt row lock, re-reading
+    // the parents inside the transaction; audit commits with it.
+    const lockedReceipt = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(PaymentReceipt, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('إيصال الدفع غير موجود');
+      if (locked.status !== 'rejected') {
+        if (locked.orderId) {
+          const o = await tx.findOne(Order, {
+            where: { id: locked.orderId },
+          });
+          const orderLive = o && !['cancelled', 'delivered'].includes(o.status);
+          if (orderLive) {
+            throw new ConflictException(
+              'ماينفعش تمسح الإيصال ده: طلبه لسه نشط — ألغِ الطلب أو كمّله الأول',
+            );
+          }
         }
-        if (orderLive && o.paymentStatus === 'receipt_submitted') {
-          throw new ConflictException(
-            'ماينفعش تمسح الإيصال ده: هو دليل دفع مستني التأكيد',
-          );
+        if (locked.bookingId) {
+          const b = await tx.findOne(Booking, {
+            where: { id: locked.bookingId },
+          });
+          const bookingLive =
+            b &&
+            ['confirmed', 'awaiting_payment_confirmation'].includes(b.status);
+          if (bookingLive) {
+            throw new ConflictException(
+              'ماينفعش تمسح الإيصال ده: حجزه لسه نشط — ألغِ الحجز أو كمّله الأول',
+            );
+          }
+        }
+        if (locked.adId) {
+          const a = await tx.findOne(AdCampaign, {
+            where: { id: locked.adId },
+          });
+          if (a && !['rejected', 'stopped', 'banned'].includes(a.status)) {
+            throw new ConflictException(
+              'ماينفعش تمسح الإيصال ده: إعلانه لسه نشط',
+            );
+          }
         }
       }
-      if (r.bookingId) {
-        const b = await this.bookings.findOne({ where: { id: r.bookingId } });
-        const bookingLive =
-          b &&
-          ['confirmed', 'awaiting_payment_confirmation'].includes(b.status);
-        if (bookingLive) {
-          throw new ConflictException(
-            'ماينفعش تمسح الإيصال ده: حجزه لسه نشط — ألغِ الحجز أو كمّله الأول',
-          );
-        }
-        if (bookingLive && b.paymentStatus === 'receipt_submitted') {
-          throw new ConflictException(
-            'ماينفعش تمسح الإيصال ده: هو دليل دفع مستني التأكيد',
-          );
-        }
-      }
-      if (r.adId) {
-        const a = await this.ds
-          .getRepository(AdCampaign)
-          .findOne({ where: { id: r.adId } });
-        if (a && !['rejected', 'stopped', 'banned'].includes(a.status)) {
-          throw new ConflictException(
-            'ماينفعش تمسح الإيصال ده: إعلانه لسه نشط',
-          );
-        }
-      }
-    }
-    await this.receipts.remove(r);
+      await tx.getRepository(PaymentReceipt).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'receipt.deleted',
+          resourceType: 'payment_receipt',
+          resourceId: id,
+          resourceName: null,
+          details: {
+            kind: locked.kind,
+            status: locked.status,
+            orderId: locked.orderId ?? null,
+            bookingId: locked.bookingId ?? null,
+            adId: locked.adId ?? null,
+            vendorId: locked.vendorId,
+          },
+        }),
+      );
+      return locked;
+    });
     // R64 Path A (D19) — صورة الإيصال في الدلو تُحذف مع الإيصال
     // (best-effort: فشل التخزين لا يمنع حذف الصف).
-    const receiptPhotoPath = extractStoragePath(r.receiptPhotoUrl, [
-      r.userId,
+    const receiptPhotoPath = extractStoragePath(lockedReceipt.receiptPhotoUrl, [
+      lockedReceipt.userId,
       user.id,
     ]);
     if (receiptPhotoPath) {
@@ -30737,25 +30780,6 @@ export class CommerceService {
         /* best effort — لا يمنع الحذف */
       }
     }
-    const actor = await this.users.findOne({ where: { id: user.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: user.id,
-        actorName: actor?.fullName ?? null,
-        action: 'receipt.deleted',
-        resourceType: 'payment_receipt',
-        resourceId: id,
-        resourceName: null,
-        details: {
-          kind: r.kind,
-          status: r.status,
-          orderId: r.orderId ?? null,
-          bookingId: r.bookingId ?? null,
-          adId: r.adId ?? null,
-          vendorId: r.vendorId,
-        },
-      }),
-    );
     return { deleted: true, receiptId: id };
   }
 

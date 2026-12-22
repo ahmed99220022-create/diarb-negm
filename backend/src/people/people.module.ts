@@ -5690,29 +5690,44 @@ export class PeopleService {
 
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('الباقة غير موجودة');
-    const refs = await this.subs.count({ where: { planId: id } });
-    if (refs > 0) {
-      throw new ConflictException(
-        `الباقة «${plan.nameAr}» مستخدمة في ${refs} اشتراك — انقل الاشتراكات دي أو شيلها الأول`,
-      );
-    }
-    await this.plans.remove(plan);
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'plan.deleted',
-        resourceType: 'subscription_plan',
-        resourceId: id,
-        resourceName: plan.nameAr,
-        details: {
-          nameAr: plan.nameAr,
-          priceMonthly: Number(plan.priceMonthly),
-          categoryId: plan.categoryId ?? null,
-        },
-      }),
-    );
+    // Legacy-delete audit 2026-12-22: the reference count is
+    // re-proven under the plan row lock (a subscription created
+    // between the old check and the remove orphaned itself), the
+    // price history goes with an unused plan instead of orphaning,
+    // and the audit row commits in the same transaction.
+    await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(SubscriptionPlan, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('الباقة غير موجودة');
+      const refs = await tx
+        .getRepository(Subscription)
+        .count({ where: { planId: id } });
+      if (refs > 0) {
+        throw new ConflictException(
+          `الباقة «${locked.nameAr}» مستخدمة في ${refs} اشتراك — انقل الاشتراكات دي أو شيلها الأول`,
+        );
+      }
+      await tx.getRepository(PlanPriceHistory).delete({ planId: id });
+      await tx.getRepository(SubscriptionPlan).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          actorName: actor?.fullName ?? null,
+          action: 'plan.deleted',
+          resourceType: 'subscription_plan',
+          resourceId: id,
+          resourceName: locked.nameAr,
+          details: {
+            nameAr: locked.nameAr,
+            priceMonthly: Number(locked.priceMonthly),
+            categoryId: locked.categoryId ?? null,
+          },
+        }),
+      );
+    });
     return {
       deleted: true,
       planId: id,
@@ -5721,11 +5736,16 @@ export class PeopleService {
     };
   }
 
-  /** R64 (D1-2) — حذف اشتراك واحد (مالك فقط، نمط F6). الاشتراك سجل
-   *  فوترة: مدفوعاته + إيصالات مدفوعاته تذهب معه أولًا (بواسطة
-   *  subscriptionId)، ثم الاشتراك نفسه. بلا حارس حالة — سجل النشاط
-   *  (التاجر) يبقى، وحالة الاشتراك تُشتق من السجل فلا يبقى خلفها
-   *  شيء معلّق. */
+  /** R64 (D1-2) — حذف اشتراك واحد (مالك فقط، نمط F6).
+   *  Legacy-delete audit 2026-12-22: the old cascade hard-deleted
+   *  the payment ledger + dues receipts with the subscription, so
+   *  a PAID subscription's money history vanished and the vendor's
+   *  dues silently reappeared — the same defect class the paid
+   *  settlement / approved refund / company-payment guards already
+   *  refuse. Now: any ledger row > 0, or a pending/confirmed dues
+   *  receipt > 0, is 409 under the subscription row lock; only an
+   *  unpaid subscription (zero/rejected rows only) deletes, with
+   *  the audit row in the same transaction. */
   async deleteSubscription(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.delete');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
@@ -5733,8 +5753,30 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
-    const { vendorId, planId, status } = s;
-    await this.ds.transaction(async (tx) => {
+    const actor = await this.users.findOne({ where: { id: admin.id } });
+    const { vendorId } = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Subscription, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('الاشتراك غير موجود');
+      const payments = await tx
+        .getRepository(SubscriptionPayment)
+        .find({ where: { subscriptionId: id } });
+      const receipts = await tx
+        .getRepository(SubscriptionPaymentReceipt)
+        .find({ where: { subscriptionId: id } });
+      const paidRows = payments.filter((p) => Number(p.amount) > 0);
+      const liveReceipts = receipts.filter(
+        (r) =>
+          (r.status === 'pending' || r.status === 'confirmed') &&
+          Number(r.amount) > 0,
+      );
+      if (paidRows.length > 0 || liveReceipts.length > 0) {
+        throw new ConflictException(
+          'ماينفعش تمسح اشتراك عليه مدفوعات أو إيصالات مستحقات حية — ده سجل مال، وقّفه أو سوِّيه بدل الحذف عشان سجل الدفع يفضل',
+        );
+      }
       await tx
         .getRepository(SubscriptionPayment)
         .delete({ subscriptionId: id });
@@ -5742,19 +5784,25 @@ export class PeopleService {
         .getRepository(SubscriptionPaymentReceipt)
         .delete({ subscriptionId: id });
       await tx.getRepository(Subscription).delete({ id });
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: admin.id,
+          actorName: actor?.fullName ?? null,
+          action: 'subscription.deleted',
+          resourceType: 'subscription',
+          resourceId: id,
+          resourceName: null,
+          details: {
+            vendorId: locked.vendorId,
+            planId: locked.planId,
+            status: locked.status,
+            zeroPaymentRows: payments.length,
+            rejectedReceiptRows: receipts.length,
+          },
+        }),
+      );
+      return { vendorId: locked.vendorId };
     });
-    const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(
-      this.audit.create({
-        actorId: admin.id,
-        actorName: actor?.fullName ?? null,
-        action: 'subscription.deleted',
-        resourceType: 'subscription',
-        resourceId: id,
-        resourceName: null,
-        details: { vendorId, planId, status },
-      }),
-    );
     return { deleted: true, subscriptionId: id, vendorId };
   }
 
