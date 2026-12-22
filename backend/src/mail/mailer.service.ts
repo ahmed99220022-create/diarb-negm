@@ -845,6 +845,17 @@ export class MailerService {
       if (hourTaken) await dec(hourKey);
     };
     try {
+      // Flags set only after the bump is known to have landed:
+      // decrementing on an ambiguous bump failure would refund
+      // another sender's quota (fail-open).
+      const hourN = await bump(hourKey);
+      hourTaken = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayTaken = true;
+      if (dayN > dayCap) throw capError();
+      const claimed = (await q(
+        `INSERT INTO app_config (key, value, description)
          VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
          ON CONFLICT (key) DO UPDATE
            SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,1)+1),
