@@ -41,7 +41,12 @@ if (!harnesses.length) {
 
 function findChrome() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
-  for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+  for (const name of [
+    'google-chrome',
+    'google-chrome-stable',
+    'chromium',
+    'chromium-browser',
+  ]) {
     const r = spawnSync('which', [name], { encoding: 'utf8' });
     if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
   }
@@ -73,7 +78,11 @@ const MIME = {
 const server = http.createServer((req, res) => {
   const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   const file = path.join(frontendDir, urlPath === '/' ? 'index.html' : urlPath);
-  if (!file.startsWith(frontendDir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+  if (
+    !file.startsWith(frontendDir) ||
+    !fs.existsSync(file) ||
+    fs.statSync(file).isDirectory()
+  ) {
     res.writeHead(404).end('not found');
     return;
   }
@@ -122,14 +131,17 @@ async function waitJson(url) {
 
 const baselinePath = path.join(root, 'tools/frontend-harness-baseline.json');
 const writeBaseline = process.argv.includes('--write-baseline');
-const baseline = !writeBaseline && fs.existsSync(baselinePath)
-  ? JSON.parse(fs.readFileSync(baselinePath, 'utf8'))
-  : {};
+const baseline =
+  !writeBaseline && fs.existsSync(baselinePath)
+    ? JSON.parse(fs.readFileSync(baselinePath, 'utf8'))
+    : {};
 const observed = {};
 let failures = 0;
 try {
   const targets = await waitJson(`http://127.0.0.1:${cdpPort}/json/list`);
-  const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+  const ws = new WebSocket(
+    targets.find((t) => t.type === 'page').webSocketDebuggerUrl,
+  );
   await new Promise((res, rej) => {
     ws.onopen = res;
     ws.onerror = rej;
@@ -192,19 +204,29 @@ try {
     const failLines = lines.filter((l) => l.startsWith('FAIL'));
     const timedOut = Date.now() - started >= timeoutMs;
     // r3-ownerweb reports metrics + DONE instead of PASS/FAIL lines.
-    const metricsDone = pass === 0 && lines.includes('DONE') && !failLines.length;
+    const metricsDone =
+      pass === 0 && lines.includes('DONE') && !failLines.length;
     return { pass, failLines, timedOut, text, metricsDone };
   };
   for (const harness of harnesses) {
     let r = await runOnce(harness);
-    if ((r.failLines.length || (r.pass === 0 && !r.metricsDone) || r.timedOut)) {
-      console.log(`HARNESS RETRY ${harness} (first attempt pass=${r.pass} fail=${r.failLines.length})`);
+    if (r.failLines.length || (r.pass === 0 && !r.metricsDone) || r.timedOut) {
+      console.log(
+        `HARNESS RETRY ${harness} (first attempt pass=${r.pass} fail=${r.failLines.length})`,
+      );
       r = await runOnce(harness);
     }
-    const failNames = r.failLines.map((l) => l.replace(/^FAIL\s+/, '').split(' ::')[0].trim());
+    const failNames = r.failLines.map((l) =>
+      l
+        .replace(/^FAIL\s+/, '')
+        .split(' ::')[0]
+        .trim(),
+    );
     observed[harness] = failNames;
     if (writeBaseline) {
-      console.log(`HARNESS ${harness}: pass=${r.pass} fail=${failNames.length} ${failNames.join(',')}`);
+      console.log(
+        `HARNESS ${harness}: pass=${r.pass} fail=${failNames.length} ${failNames.join(',')}`,
+      );
       continue;
     }
     const known = baseline[harness] || [];
@@ -212,18 +234,31 @@ try {
     const fixedKnown = known.filter((n) => !failNames.includes(n));
     if (newFails.length || (r.pass === 0 && !r.metricsDone) || r.timedOut) {
       failures++;
-      console.log(`HARNESS FAIL ${harness}: pass=${r.pass} fail=${failNames.length}` + (r.timedOut ? ' TIMEOUT' : ''));
+      console.log(
+        `HARNESS FAIL ${harness}: pass=${r.pass} fail=${failNames.length}` +
+          (r.timedOut ? ' TIMEOUT' : ''),
+      );
       for (const l of r.failLines) console.log('  ' + l);
-      if (r.pass === 0 && !r.metricsDone) console.log('  output: ' + r.text.slice(0, 500));
+      if (r.pass === 0 && !r.metricsDone)
+        console.log('  output: ' + r.text.slice(0, 500));
     } else if (known.length) {
-      console.log(`HARNESS KNOWN-FAIL ${harness}: pass=${r.pass} known=${known.length} (${known.join(',')})` + (fixedKnown.length ? ' now-passing: ' + fixedKnown.join(',') + ' (shrink baseline)' : ''));
+      console.log(
+        `HARNESS KNOWN-FAIL ${harness}: pass=${r.pass} known=${known.length} (${known.join(',')})` +
+          (fixedKnown.length
+            ? ' now-passing: ' + fixedKnown.join(',') + ' (shrink baseline)'
+            : ''),
+      );
     } else {
-      console.log(`HARNESS PASS ${harness}: pass=${r.pass} fail=0` + (r.metricsDone ? ' (metrics DONE)' : ''));
+      console.log(
+        `HARNESS PASS ${harness}: pass=${r.pass} fail=0` +
+          (r.metricsDone ? ' (metrics DONE)' : ''),
+      );
     }
   }
   if (writeBaseline) {
     const out = {};
-    for (const [h, names] of Object.entries(observed)) if (names.length) out[h] = names;
+    for (const [h, names] of Object.entries(observed))
+      if (names.length) out[h] = names;
     fs.writeFileSync(baselinePath, JSON.stringify(out, null, 2) + '\n');
     console.log('baseline written: ' + JSON.stringify(out));
   }

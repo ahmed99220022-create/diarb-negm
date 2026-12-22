@@ -333,7 +333,11 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  SCHEDULER_MAX_CONCURRENT_LOCKS clamps to 1..4, default 2 — the
    *  pool budget in scale-config.ts reserves for this bound. */
   private lockSlotsInUse = 0;
-  private lockSlotWaiters: Array<{ resolve: () => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }> = [];
+  private lockSlotWaiters: Array<{
+    resolve: () => void;
+    reject: (e: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
   private inFlight = new Set<Promise<unknown>>();
   private async acquireLockSlot(): Promise<() => void> {
     const raw = Number(process.env.SCHEDULER_MAX_CONCURRENT_LOCKS);
@@ -343,10 +347,16 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // C3: bounded wait — a zombie holding slots must not queue
       // every later task forever; timeout skips this tick.
       await new Promise<void>((resolve, reject) => {
-        const waiter = { resolve, reject, timer: setTimeout(() => {
-          this.lockSlotWaiters = this.lockSlotWaiters.filter((w) => w !== waiter);
-          reject(new Error('scheduler lock-slot wait timed out'));
-        }, 5 * 60_000) };
+        const waiter = {
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            this.lockSlotWaiters = this.lockSlotWaiters.filter(
+              (w) => w !== waiter,
+            );
+            reject(new Error('scheduler lock-slot wait timed out'));
+          }, 5 * 60_000),
+        };
         waiter.timer.unref?.();
         this.lockSlotWaiters.push(waiter);
       });
@@ -358,8 +368,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       if (released) return;
       released = true;
       const next = this.lockSlotWaiters.shift();
-      if (next) { clearTimeout(next.timer); next.resolve(); }
-      else this.lockSlotsInUse--;
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      } else this.lockSlotsInUse--;
     };
   }
   private lastRun: DailyJobReport | null = null;
@@ -792,7 +804,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   }
   /** C3: wait (bounded) for in-flight tasks + daily run to settle. */
   async drain(timeoutMs = 10_000): Promise<void> {
-    const pending = [...this.inFlight, ...(this.currentRun ? [this.currentRun] : [])];
+    const pending = [
+      ...this.inFlight,
+      ...(this.currentRun ? [this.currentRun] : []),
+    ];
     if (!pending.length) return;
     await Promise.race([
       Promise.allSettled(pending),
@@ -818,11 +833,23 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     const suspendEnabled = opts.suspend !== false;
     if (restoreWriteGateActive() && !this.currentRun) {
       const at = new Date().toISOString();
-      return { date: dayStr(now) ?? at.slice(0,10), startedAt: at, finishedAt: at, suspendEnabled,
-        graceExpired: [], suspended: [], suspensionSkipped: [], alreadySuspended: [],
-        suspendedTotal: 0, remindersSent: 0, remindersSkipped: 0, tasks: {},
-        skippedLocked: true, skippedReason: 'write-gate-active',
-        errors: ['skipped: write gate active (restore/wipe)'] };
+      return {
+        date: dayStr(now) ?? at.slice(0, 10),
+        startedAt: at,
+        finishedAt: at,
+        suspendEnabled,
+        graceExpired: [],
+        suspended: [],
+        suspensionSkipped: [],
+        alreadySuspended: [],
+        suspendedTotal: 0,
+        remindersSent: 0,
+        remindersSkipped: 0,
+        tasks: {},
+        skippedLocked: true,
+        skippedReason: 'write-gate-active',
+        errors: ['skipped: write gate active (restore/wipe)'],
+      };
     }
     if (this.currentRun) {
       // Audit-arch: a suspend-enabled caller (manual owner trigger /
