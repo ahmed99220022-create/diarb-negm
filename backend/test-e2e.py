@@ -1846,19 +1846,32 @@ else:
     check("F6 deleted order is gone", False, f"no scratch order id: {del_ord}")
 s, jvp_after = call("GET", f"/products/{_jvp_id}")
 check("F6 deleted order returns its stock", s == 200 and stock_before is not None and jvp_after.get("stock") is not None and float(jvp_after.get("stock")) == stock_before, (stock_before, jvp_after.get("stock")))
-s, del_bk = call("POST", "/bookings", customer, {
+# Scratch booking by a FRESH user: the seed customer has accumulated
+# 5 awaiting-payment bookings by this point and the pending-hold cap
+# (409) correctly refuses a sixth — fixture age, not a delete bug.
+F6_BK_MAIL = f"f6bk{int(time.time())}@example.com"
+s, _f6reg = call("POST", "/auth/register-email", body={"fullName": "حاجز حذف اختبار عام", "email": F6_BK_MAIL, "password": FIXTURE_PW, "phone": _r61_phone()})
+s, _f6ver = call("POST", "/auth/verify-email", body={"email": F6_BK_MAIL, "code": get_code(F6_BK_MAIL)}) if _f6reg.get("sent") is True else (0, {})
+f6_bk_token = _f6ver.get("token")
+s, del_bk = call("POST", "/bookings", f6_bk_token, {
     "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "16:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
 check("F6 scratch booking created for delete test", s in (200, 201) and del_bk.get("id"), del_bk)
-del_bid = del_bk["id"]
-expect403("F6 customer cannot delete a booking", "DELETE", f"/bookings/{del_bid}", mail_token)
-s, b = call("DELETE", f"/bookings/{del_bid}", admin)
-check("F6 owner hard-deletes the booking", s == 200 and b.get("deleted") is True, b)
-s, b = call("GET", f"/bookings/{del_bid}", admin)
-check("F6 deleted booking is gone", s == 404, b)
-s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE2}")
-check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
+del_bid = del_bk.get("id")
+if del_bid:
+    expect403("F6 customer cannot delete a booking", "DELETE", f"/bookings/{del_bid}", mail_token)
+    s, b = call("DELETE", f"/bookings/{del_bid}", admin)
+    check("F6 owner hard-deletes the booking", s == 200 and b.get("deleted") is True, b)
+    s, b = call("GET", f"/bookings/{del_bid}", admin)
+    check("F6 deleted booking is gone", s == 404, b)
+    s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE2}")
+    check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
+else:
+    check("F6 customer cannot delete a booking", False, f"no scratch booking id: {del_bk}")
+    check("F6 owner hard-deletes the booking", False, f"no scratch booking id: {del_bk}")
+    check("F6 deleted booking is gone", False, f"no scratch booking id: {del_bk}")
+    check("F6 deleted booking frees its slot", False, f"no scratch booking id: {del_bk}")
 # user delete: fresh account, then owner deletes it; owner account itself is protected
 DEL_MAIL = f"deluser{int(time.time())}@example.com"
 s, dreg = call("POST", "/auth/register-email", body={"fullName": "مستخدم حذف اختبار عام", "email": DEL_MAIL, "password": FIXTURE_PW, "phone": _r61_phone()})
