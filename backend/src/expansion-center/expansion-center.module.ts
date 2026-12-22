@@ -1822,10 +1822,7 @@ export class ExpansionCenterController {
   @RequirePermissions('admin.config')
   @HttpCode(200)
   @Post('freeze')
-  freeze(
-    @CurrentUser() u: AuthedUser,
-    @Body() dto: ExpansionFreezeDto,
-  ) {
+  freeze(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionFreezeDto) {
     return this.svc.freeze(u, dto);
   }
 }

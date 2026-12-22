@@ -22,7 +22,6 @@ import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
 import {
   AppConfig,
   AuditLog,
-  Product,
   User,
   Vendor,
   VendorTeamMember,
@@ -479,42 +478,42 @@ function makeService(
                     create: (x: Record<string, unknown>) => x,
                     save: (x: unknown) => Promise.resolve(x),
                   }
-              : {
-                  create: (x: Record<string, unknown>) => x,
-                  save: (rows: Array<Record<string, unknown>>) => {
-                    const withIds = rows.map((r, i) => ({
-                      ...r,
-                      id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
-                    }));
-                    saved.push(...withIds);
-                    return Promise.resolve(withIds);
+                : {
+                    create: (x: Record<string, unknown>) => x,
+                    save: (rows: Array<Record<string, unknown>>) => {
+                      const withIds = rows.map((r, i) => ({
+                        ...r,
+                        id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
+                      }));
+                      saved.push(...withIds);
+                      return Promise.resolve(withIds);
+                    },
+                    find: (arg?: {
+                      where?: Array<{ id?: string; vendorId?: string }>;
+                    }) =>
+                      Promise.resolve(
+                        Array.isArray(arg?.where)
+                          ? [...(opts.existing ?? []), ...saved].filter(
+                              (r: ExistingRow) =>
+                                arg.where?.some(
+                                  (w) =>
+                                    w.id === r.id && w.vendorId === r.vendorId,
+                                ),
+                            )
+                          : (opts.existing ?? []),
+                      ),
+                    remove: (row: { id?: string }) => {
+                      opts.existing?.splice(
+                        opts.existing.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      saved.splice(
+                        saved.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      return Promise.resolve();
+                    },
                   },
-                  find: (arg?: {
-                    where?: Array<{ id?: string; vendorId?: string }>;
-                  }) =>
-                    Promise.resolve(
-                      Array.isArray(arg?.where)
-                        ? [...(opts.existing ?? []), ...saved].filter(
-                            (r: ExistingRow) =>
-                              arg.where?.some(
-                                (w) =>
-                                  w.id === r.id && w.vendorId === r.vendorId,
-                              ),
-                          )
-                        : (opts.existing ?? []),
-                    ),
-                  remove: (row: { id?: string }) => {
-                    opts.existing?.splice(
-                      opts.existing.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    saved.splice(
-                      saved.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    return Promise.resolve();
-                  },
-                },
         }),
       ),
   };

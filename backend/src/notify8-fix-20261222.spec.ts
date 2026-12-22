@@ -83,10 +83,7 @@ function waSvc(
   enabled = true,
 ) {
   const store = new Map<string, unknown>([
-    [
-      'whatsapp',
-      { enabled, senderNumber: '01000000000', verifyToken: 'x' },
-    ],
+    ['whatsapp', { enabled, senderNumber: '01000000000', verifyToken: 'x' }],
   ]);
   const config = {
     findOne: jest.fn(({ where }: { where: { key: string } }) => {
@@ -153,7 +150,12 @@ describe('P1-2/P1-3 WhatsApp queue, OFF metrics, ambiguous failure', () => {
         'disabled',
       );
     const m = await svc.durableMetricsToday();
-    expect(m).toMatchObject({ sent: 0, failed: 0, skipped: 0, available: true });
+    expect(m).toMatchObject({
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+      available: true,
+    });
   });
 
   it('bounded queue: concurrency cap + drop beyond queue cap', async () => {
@@ -201,11 +203,19 @@ describe('P1-2/P1-3 WhatsApp queue, OFF metrics, ambiguous failure', () => {
 
 describe('P1-3/P2-4 mail ambiguous + partial reserve release', () => {
   it('classifies confirmed vs ambiguous', () => {
-    expect(classifyMailFailure(new Error('Gmail API send failed: HTTP 400'))).toBe('confirmed');
-    expect(classifyMailFailure(new Error('Gmail API send failed: HTTP 500'))).toBe('ambiguous');
-    expect(classifyMailFailure(new Error('Gmail API request timed out after 15s'))).toBe('ambiguous');
     expect(
-      classifyMailFailure(Object.assign(new Error('smtp'), { responseCode: 550 })),
+      classifyMailFailure(new Error('Gmail API send failed: HTTP 400')),
+    ).toBe('confirmed');
+    expect(
+      classifyMailFailure(new Error('Gmail API send failed: HTTP 500')),
+    ).toBe('ambiguous');
+    expect(
+      classifyMailFailure(new Error('Gmail API request timed out after 15s')),
+    ).toBe('ambiguous');
+    expect(
+      classifyMailFailure(
+        Object.assign(new Error('smtp'), { responseCode: 550 }),
+      ),
     ).toBe('confirmed');
     expect(classifyMailFailure(new Error('ECONNRESET'))).toBe('ambiguous');
   });
@@ -231,9 +241,7 @@ describe('P1-3/P2-4 mail ambiguous + partial reserve release', () => {
       ).reserveMailQuota('a@example.com'),
     ).rejects.toMatchObject({ status: 503 });
     // hour bump taken, day bump threw => hour decrement issued.
-    expect(
-      queries.some((q) => q.sql.includes('GREATEST')),
-    ).toBe(true);
+    expect(queries.some((q) => q.sql.includes('GREATEST'))).toBe(true);
     const mailer = read('mail/mailer.service.ts');
     expect(mailer).toContain("value->>'owner' = $2");
     expect(mailer).toContain('createHmac');
@@ -246,7 +254,7 @@ describe('P1-4/P2-5/P2-6 Excel undo + preview binding (source + behavior in prod
     const catalog = read('catalog/catalog.module.ts');
     expect(catalog).toContain('productSnapshots');
     expect(catalog).toContain('المنتج اتعدل بعد الاستيراد');
-    expect(catalog).toContain('targetType: \'product\'');
+    expect(catalog).toContain("targetType: 'product'");
     expect(catalog).toContain('undoneProductIds');
     expect(catalog).toContain('importReplayResult');
     expect(catalog).not.toContain('التدقيق لا يكسر تراجعًا تم فعلًا');
@@ -324,8 +332,7 @@ describe('P2-7/P2-9 push: WhatsApp survives push failure, in-flight coalescing',
       undefined,
       wa as never,
     );
-    process.env.VAPID_PUBLIC_KEY =
-      'BJx' + 'A'.repeat(84);
+    process.env.VAPID_PUBLIC_KEY = 'BJx' + 'A'.repeat(84);
     process.env.VAPID_PRIVATE_KEY = 'A'.repeat(43);
     process.env.VAPID_SUBJECT = 'mailto:test@example.invalid';
     await expect(

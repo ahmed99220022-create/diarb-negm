@@ -205,13 +205,10 @@ export { scalarQueryParam };
 import {
   syncNewsSectionBase,
   newsSectionEffectivelyVisible,
-  loadOwnerOptionsStore,
-  effectiveOption,
 } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   parsePagination,
-  paginateArray,
   paginationQueryError,
   slimProductForList,
 } from '../pagination';
