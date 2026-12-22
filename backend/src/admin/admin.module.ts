@@ -2616,6 +2616,29 @@ export class AdminService {
           WHERE "userId" = $1 GROUP BY "vendorId") t`,
       [u.id],
     );
+    // Stage6 on_way/group race (live-proven 200+201): counts alone
+    // do not move when a courier stage flips or confirm-code
+    // delivers — the preview fingerprint must bind order/delivery
+    // STATUSES, or a delete previewed while on_way executes blind
+    // after delivery and erases the delivered job/orders.
+    const orderStatuses = await this.ds.query<
+      Array<{ status: string; n: number }>
+    >(
+      `SELECT status, COUNT(*)::int AS n FROM orders
+        WHERE "userId" = $1 GROUP BY status ORDER BY status`,
+      [u.id],
+    );
+    const deliveryStatuses = await this.ds.query<
+      Array<{ status: string; n: number }>
+    >(
+      `SELECT d.status, COUNT(*)::int AS n FROM deliveries d
+        WHERE d."orderId" IN (SELECT id::text FROM orders WHERE "userId" = $1)
+           OR EXISTS (SELECT 1 FROM orders o
+                       WHERE o."userId" = $1
+                         AND d."groupOrderIds" @> jsonb_build_array(o.id::text))
+        GROUP BY d.status ORDER BY d.status`,
+      [u.id],
+    );
     return {
       userId: u.id,
       fullName: u.fullName,
@@ -2625,6 +2648,8 @@ export class AdminService {
       phone: u.phone ?? null,
       vendorIds: vendorRows.map((v) => v.id).sort(),
       walletBalance: Math.round(Number(walletRow?.[0]?.bal ?? 0) * 100),
+      orderStatuses,
+      deliveryStatuses,
       counts: {
         vendors: vendorRows.length,
         orders,
@@ -2863,6 +2888,22 @@ export class AdminService {
             'ماينفعش تمسح المستخدم ده: المندوب استلم طلب من طلباته ولسه شايله — كمّل التسليم أو سوّي الحالة الأول وبعدين امسح',
           );
         }
+        // Stage6 on_way/group race: the pre-tx preview re-check
+        // cannot see a confirm-code that commits while this tx
+        // waits on the order locks (delivered is not 'carrying',
+        // so the check above passes and the cascade erases the
+        // just-delivered job/orders — live-proven delete=200 +
+        // confirm=201). Re-verify the bound preview HERE, after
+        // the locks: the status fingerprint now reads 'delivered'
+        // and the stale preview rejects 409 PREVIEW_STALE. A fresh
+        // preview after delivery still deletes deliberately.
+        assertLegacyPreviewToken(
+          'legacy.admin.user_delete',
+          { userId: id },
+          await this.deleteUserPreviewState(fresh),
+          admin.id,
+          confirm?.previewHash,
+        );
         // Fix round 17 — the 409 guard, first inside the transaction:
         // another customer's LIVE order (any status except cancelled /
         // delivered) or UNSETTLED refund on a business this user owns

@@ -53,6 +53,18 @@ describe('stage6 audit P2 admin delete-user is not a cancel-after-receipt door',
     expect(s).toContain('SELECT id::text FROM orders');
     expect(s).toContain('المندوب استلم طلب من طلباته');
   });
+  it('preview fingerprint binds order/delivery statuses, re-verified in-tx after locks (confirm-code race)', () => {
+    const a = admin();
+    const preview = seg(a, 'private async deleteUserPreviewState(', 9000);
+    expect(preview).toContain('orderStatuses');
+    expect(preview).toContain('deliveryStatuses');
+    expect(preview).toContain('GROUP BY d.status');
+    const s = seg(a, 'async deleteUser(', 30000);
+    const carrying = s.indexOf("d.status IN ('picked_up', 'on_way')");
+    const reverify = s.indexOf('await this.deleteUserPreviewState(fresh)', carrying);
+    expect(carrying).toBeGreaterThanOrEqual(0);
+    expect(reverify).toBeGreaterThan(carrying);
+  });
   it('carrying check runs under order->delivery locks (pickup race)', () => {
     const s = seg(admin(), 'async deleteUser(', 30000);
     const orderLock = s.indexOf(
