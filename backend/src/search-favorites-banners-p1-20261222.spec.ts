@@ -213,9 +213,8 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
     });
   return {
     store,
-    findOne: jest.fn(
-      ({ where }: { where: Where }): Promise<T | null> =>
-        Promise.resolve(store.find((r) => match(r, where)) ?? null),
+    findOne: jest.fn(({ where }: { where: Where }): Promise<T | null> =>
+      Promise.resolve(store.find((r) => match(r, where)) ?? null),
     ),
     find: jest.fn(
       ({ where }: { where?: Where | Where[] } = {}): Promise<T[]> => {
@@ -237,9 +236,8 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
       else store.push(row);
       return Promise.resolve(row);
     }),
-    count: jest.fn(
-      ({ where }: { where?: Where } = {}): Promise<number> =>
-        Promise.resolve(store.filter((r) => match(r, where)).length),
+    count: jest.fn(({ where }: { where?: Where } = {}): Promise<number> =>
+      Promise.resolve(store.filter((r) => match(r, where)).length),
     ),
     delete: jest.fn((where: Where): Promise<{ affected: number }> => {
       const before = store.length;
