@@ -5382,7 +5382,16 @@ export class AdminService {
     // any password (including the owner's) and take the account.
     // fix-temppass: the call above used to trail on the comment line,
     // so it never executed — it now stands on its own line.
-    await this.assertOwner(admin, 'admin.users');
+    // temppass-idor (2026-12-22): credential issuance is platform-
+    // owner ONLY in the service itself, exactly like the ops
+    // temp/reset handlers — assertOwnerOrGranted(['admin.users'])
+    // let a granted delegate / second admin pass this layer and
+    // relied solely on LegacyHighOwnerInterceptor inventory
+    // matching to refuse them. Defence in depth: the handler now
+    // refuses on its own; the interceptor stays as the HTTP layer.
+    // (م4 unchanged: owner-only as the current code/design states;
+    // making issuance grantable remains Ahmed/Hassan's decision.)
+    await assertPlatformOwnerOnly(this.ds, admin);
     // Tier-1 step-up (Phase2 track B): fresh password proof required.
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.

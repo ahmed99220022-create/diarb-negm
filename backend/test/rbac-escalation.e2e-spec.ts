@@ -2,12 +2,15 @@
 // pattern as test/security-finish.e2e-spec.ts). Pins the hierarchy
 // ceiling on delegated powers (audit 2026-12-11):
 //  1. admin.users staff must NOT reset/suspend/edit the platform
-//     owner, his own manager, or a higher-privilege staff account —
-//     but CAN still reset a plain customer (delegation preserved).
+//     owner, his own manager, or a higher-privilege staff account.
+//     Credential issuance itself is platform-owner ONLY (temppass-
+//     idor 2026-12-22, م4 current design): a granted admin.users
+//     cannot reset even a plain customer.
 //  2. employees.manage staff must NOT reset a higher-privilege
 //     employee, and must NOT rewrite managerId (hierarchy escape:
-//     clear own manager, then reset the ex-manager) — but CAN still
-//     reset a plain non-manager employee.
+//     clear own manager, then reset the ex-manager) — and cannot
+//     issue a temp password even for a plain non-manager employee
+//     (owner-only issuance, same rule).
 //  3. OptionalJwtGuard must treat a revoked (logout/tokenVersion),
 //     suspended, or must-change-password token as a GUEST on public
 //     reads (seeker phone numbers are registered-only).
@@ -203,7 +206,7 @@ describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () =
     expect([200, 201]).toContain((await loginPhone(manager.phone, PW)).status);
   });
 
-  it('delegation preserved: admin.users staff CAN reset a plain customer', async () => {
+  it('owner-only issuance: admin.users staff cannot reset even a plain customer', async () => {
     const actor = await makeStaff({ perms: ['admin.users'] });
     const customer = await freshCustomer();
     const reset = await req(
@@ -212,8 +215,9 @@ describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () =
       actor.token,
       {},
     );
-    expect([200, 201]).toContain(reset.status);
-    expect(reset.body.tempPassword).toBeTruthy();
+    expect(reset.status).toBe(403);
+    expect(reset.body.tempPassword).toBeFalsy();
+    expect([200, 201]).toContain((await loginPhone(customer.phone, PW)).status);
   });
 
   it('employees.manage staff cannot reset a higher-privilege employee (temp + set)', async () => {
@@ -239,7 +243,7 @@ describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () =
     expect([200, 201]).toContain((await loginPhone(higher.phone, PW)).status);
   });
 
-  it('delegation preserved: employees.manage staff CAN reset a plain employee', async () => {
+  it('owner-only issuance: employees.manage staff cannot reset even a plain employee', async () => {
     const hr = await makeStaff({ perms: ['employees.manage'] });
     const plain = await makeStaff({ jobTitle: 'موظف عادي اختبار' });
     const temp = await req(
@@ -248,8 +252,9 @@ describe('rbac-escalation: delegated powers stop at the hierarchy ceiling', () =
       hr.token,
       {},
     );
-    expect([200, 201]).toContain(temp.status);
-    expect(temp.body.tempPassword).toBeTruthy();
+    expect(temp.status).toBe(403);
+    expect(temp.body.tempPassword).toBeFalsy();
+    expect([200, 201]).toContain((await loginPhone(plain.phone, PW)).status);
   });
 
   it('managerId escape closed: staff cannot clear own manager or rewrite the hierarchy', async () => {
