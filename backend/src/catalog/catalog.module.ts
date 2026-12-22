@@ -8417,17 +8417,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           expiresAt?: string;
         }
       | undefined;
-    if (
-      !v ||
-      v.kind !== 'product-import-preview' ||
-      v.vendorId !== vendorId ||
-      v.actorId !== actorId ||
-      v.consumedAt ||
-      !v.expiresAt ||
-      new Date(v.expiresAt).getTime() <= Date.now()
-    )
-      return null;
-    return v;
+    return v &&
+      v.kind === 'product-import-preview' &&
+      v.vendorId === vendorId &&
+      v.actorId === actorId &&
+      !v.consumedAt &&
+      !!v.expiresAt &&
+      new Date(v.expiresAt).getTime() > Date.now()
+      ? v
+      : null;
   }
   /** Notify8 P2-6: honest replay/latest result after undo. */
   private importReplayResult(rec: {

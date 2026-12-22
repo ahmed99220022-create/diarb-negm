@@ -784,12 +784,12 @@ export class MailerService {
     }
     // Partial release on transport failure (see header): day
     // counter only — hour + distinct claim stay consumed.
-    // Union: deliver() calls this only when every attempt failed
-    // CONFIRMED (notify8 P1-3 classifyMailFailure); any ambiguous
-    // attempt keeps the full burn, day included.
     return async () => {
       await dec(dayKey);
     };
+    // Union: deliver() calls the release above only when every
+    // attempt failed CONFIRMED (notify8 P1-3); any ambiguous
+    // attempt keeps the full burn, day included.
   }
 
   /** Reliability7 P2-4: caps are bounded — negative/huge env can
