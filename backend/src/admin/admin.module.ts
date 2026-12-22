@@ -68,7 +68,11 @@ import {
 } from '../vendor-titles';
 import { suspensionNoticeFor } from '../account-suspension';
 import { parseGrantExpiry, grantExpiryLabelAr } from '../grant-duration';
-import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
+import {
+  revokeAllUserSessions,
+  assertStepUpFor,
+  returningRows,
+} from '../auth/session-revoke';
 import {
   sessionPolicyExpired,
   refreshIdleMs,
@@ -5527,13 +5531,18 @@ export class AdminService {
     if (sessionId) {
       if (!UUID_RE.test(sessionId))
         throw new NotFoundException('الجلسة غير موجودة');
-      const rows = await this.ds.query<Array<{ id: string }>>(
-        `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
+      // returningRows: pg UPDATE...RETURNING resolves [rows, count];
+      // the raw tuple always has length 2, so transitioned (and the
+      // one-audit-row rule) never fired before this unwrap.
+      const rows = returningRows<{ id: string }>(
+        await this.ds.query(
+          `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
           WHERE id = $1 AND "userId" = $2 AND "revokedAt" IS NULL
           RETURNING id`,
-        [sessionId, id],
+          [sessionId, id],
+        ),
       );
-      transitioned = Array.isArray(rows) && rows.length === 1;
+      transitioned = rows.length === 1;
       try {
         this.realtime?.closeSession(id, sessionId, 'admin-revoke');
       } catch {

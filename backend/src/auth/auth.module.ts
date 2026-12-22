@@ -75,6 +75,7 @@ import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { isDemoPhone } from '../reset-spare';
+import { returningRows } from './session-revoke';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
@@ -1462,13 +1463,16 @@ export class AuthService {
       // before the loop finished could survive; now every live row
       // at statement time dies, and one created after it carries
       // the pre-bump tokenVersion and fails guard/refresh equality.
-      const rows = (await mgr.query(
-        `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
+      // returningRows: pg UPDATE...RETURNING resolves [rows, count].
+      const rows = returningRows<{ id: string }>(
+        await mgr.query(
+          `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
           WHERE "userId" = $1 AND "revokedAt" IS NULL
             AND ($3::uuid IS NULL OR id <> $3::uuid)
           RETURNING id`,
-        [userId, reason, exceptSessionId ?? null],
-      )) as Array<{ id: string }>;
+          [userId, reason, exceptSessionId ?? null],
+        ),
+      );
       for (const r of rows) {
         this.closeRealtimeSession(userId, r.id, reason);
         await this.stampLogoutNonces(userId, r.id);
@@ -1512,11 +1516,13 @@ export class AuthService {
           async (tx: {
             query: (sql: string, p?: unknown[]) => Promise<unknown>;
           }) => {
-            const rows = (await tx.query(
-              `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
+            const rows = returningRows<{ id: string }>(
+              await tx.query(
+                `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
               WHERE "userId" = $1 AND "revokedAt" IS NULL RETURNING id`,
-              [userId, reason],
-            )) as Array<{ id: string }>;
+                [userId, reason],
+              ),
+            );
             revokedIds = rows.map((r) => r.id);
             await tx.query(
               `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1,

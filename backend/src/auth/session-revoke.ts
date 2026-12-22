@@ -9,6 +9,26 @@ import { redactLogString } from '../observability';
 import { ForbiddenException } from '@nestjs/common';
 import { stepUpSatisfied, sessionPolicyExpired } from './session-policy';
 
+/** TypeORM's pg driver resolves `UPDATE/DELETE ... RETURNING` as
+ *  `[rows, affectedCount]`, NOT as the rows array itself (verified
+ *  live 2026-12-22 on a migrated schema: `[[], 0]`). Treating the
+ *  tuple as rows made every `r.id` undefined — revoke-all
+ *  (exceptCurrent) then stamped ALL logout nonces (killing the
+ *  current session's access token) and reported a constant count
+ *  of 2. Unwrap both shapes: real driver tuple and the plain rows
+ *  array fake DataSources in unit specs return. */
+export function returningRows<T>(result: unknown): T[] {
+  if (!Array.isArray(result)) return [];
+  if (
+    result.length === 2 &&
+    Array.isArray(result[0]) &&
+    typeof result[1] === 'number'
+  ) {
+    return result[0] as T[];
+  }
+  return result as T[];
+}
+
 /** Tier-1 step-up gate for modules that only hold a DataSource
  *  (admin/ops) — same rule as AuthService.assertStepUp, fail-closed:
  *  no sid, unknown/revoked/expired/risky session, or stale password

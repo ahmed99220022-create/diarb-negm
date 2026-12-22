@@ -111,6 +111,7 @@ import {
   tryPlatformDestructiveLock,
 } from '../single-flight';
 import { CatalogService, CatalogModule } from '../catalog/catalog.module';
+import { SERVICE_CITY_CENTER } from '../delivery-math';
 import { CommerceService, CommerceModule } from '../commerce/commerce.module';
 import { JobsService, JobsModule } from '../jobs/jobs.module';
 import { OpsService, OpsModule } from '../ops/ops.module';
@@ -2438,6 +2439,12 @@ export class ResetService {
           categoryId,
           city: 'ديرب نجم',
           area: 'وسط البلد',
+          // ADV5-GEO gate: createVendorByOwner now refuses a pin
+          // outside the service area; omitting lat/lng made every
+          // demo section fail (NaN) and seed-demo 500. Demo vendors
+          // sit at the city centre, matching area وسط البلد.
+          lat: SERVICE_CITY_CENTER.lat,
+          lng: SERVICE_CITY_CENTER.lng,
         } as never);
         return v as { id: string; nameAr: string };
       } catch (e) {
