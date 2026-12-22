@@ -816,9 +816,7 @@ export class JobsService {
         .getRepository(Category)
         .findOne({ where: { slug: 'jobs' } });
       if (cat && cat.isActive === false) {
-        throw new ForbiddenException(
-          'قسم الوظائف موقوف مؤقتًا من إدارة المنصة',
-        );
+        throw new ForbiddenException('قسم الوظائف موقوف مؤقتًا من إدارة المنصة');
       }
     } catch (e) {
       if (e instanceof ForbiddenException) throw e;
@@ -1804,11 +1802,17 @@ export class JobsService {
         'طلب التقديم اتغيّر أو اتسحب — حدّث الصفحة وحاول تاني',
       );
     const saved = { ...a, status: dto.status };
-    await this.log(user.id, 'job_application.status_changed', 'job_application', id, {
-      from: a.status,
-      to: dto.status,
-      jobId: j.id,
-    }).catch(() => undefined);
+    await this.log(
+      user.id,
+      'job_application.status_changed',
+      'job_application',
+      id,
+      {
+        from: a.status,
+        to: dto.status,
+        jobId: j.id,
+      },
+    ).catch(() => undefined);
     // F32 (notifs-matrix): the employer changing an application's
     // review status created NO notification (known open hook S4-D07)
     // — the applicant only learned by re-opening his list. Tell him

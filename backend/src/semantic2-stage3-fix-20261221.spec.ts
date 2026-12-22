@@ -548,13 +548,17 @@ describe('semantic2 P2-1 wallet double-reversal DB link', () => {
       merchantNameOf: (): Promise<string> => Promise.resolve('vendor'),
     });
     const reverse = (
-      svc as unknown as {
-        reverseWalletSpendTx: (
-          tx: unknown,
-          input: Record<string, unknown>,
-        ) => Promise<number>;
-      }
-    ).reverseWalletSpendTx.bind(svc);
+      tx: unknown,
+      input: Record<string, unknown>,
+    ): Promise<number> =>
+      (
+        svc as unknown as {
+          reverseWalletSpendTx: (
+            tx: unknown,
+            input: Record<string, unknown>,
+          ) => Promise<number>;
+        }
+      ).reverseWalletSpendTx(tx, input);
     return { tx, saved, reverse };
   }
   const input = { userId: 'u1', vendorId: 'v1', orderId: 'o1' };

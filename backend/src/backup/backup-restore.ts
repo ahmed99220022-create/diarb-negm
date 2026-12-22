@@ -861,6 +861,14 @@ function parseVarcharLen(type: string): number | null | undefined {
   return m[1] ? Number(m[1]) : null;
 }
 
+function restoreScalarString(v: unknown): string | null {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint')
+    return String(v);
+  if (v instanceof Date) return String(v);
+  return null;
+}
+
 export function restoreTypeChangeSafe(
   backupType: string,
   currentType: string,
@@ -878,18 +886,26 @@ export function restoreTypeChangeSafe(
     // value check.
     return values.every(
       (v) =>
-        v === null || v === undefined || String(v).length <= (cLen as number),
+        v === null ||
+        v === undefined ||
+        (restoreScalarString(v)?.length ?? Infinity) <= (cLen as number),
     );
   }
   if (b === 'text' && cLen !== undefined) {
     if (cLen === null) return true;
     return values.every(
-      (v) => v === null || v === undefined || String(v).length <= cLen,
+      (v) =>
+        v === null ||
+        v === undefined ||
+        (restoreScalarString(v)?.length ?? Infinity) <= cLen,
     );
   }
   if ((bLen !== undefined || b === 'text') && c === 'uuid') {
     return values.every(
-      (v) => v === null || v === undefined || UUID_VALUE_RE.test(String(v)),
+      (v) =>
+        v === null ||
+        v === undefined ||
+        UUID_VALUE_RE.test(restoreScalarString(v) ?? ''),
     );
   }
   if (b === 'uuid' && (cLen !== undefined || c === 'text')) return true;
@@ -1479,7 +1495,7 @@ export function restoreOwnerLockoutProblem(
   const status = effectiveAccountStatus(
     typeof me.status === 'string' ? me.status : undefined,
     typeof me.statusExpiresAt === 'string' || me.statusExpiresAt instanceof Date
-      ? (me.statusExpiresAt as string | Date)
+      ? me.statusExpiresAt
       : null,
     now,
   );
@@ -1529,7 +1545,14 @@ export function restoreForeignKeyOrphans(
     cols
       .map((c) => {
         const v = row[c];
-        return v === null || v === undefined ? null : String(v);
+        if (v === null || v === undefined) return null;
+        const scalar = restoreScalarString(v);
+        if (scalar !== null) return scalar;
+        try {
+          return `object:${JSON.stringify(v) ?? typeof v}`;
+        } catch {
+          return `object:${typeof v}`;
+        }
       })
       .join('\u0001');
   for (const fk of fks) {
@@ -2128,7 +2151,7 @@ export class OwnerRestoreService {
       doc,
       // Delegate-prepare: locate the owner by email, not by the
       // preparer's own id (false lockout / wrong account).
-      actor.role === 'preparer' ? null : (actor.id as string),
+      actor.role === 'preparer' ? null : actor.id,
       platformOwnerEmail(),
     );
     const schemaFingerprint = restoreSchemaFingerprint(current);
@@ -2601,7 +2624,7 @@ export class OwnerRestoreService {
     const fkCheck = restoreForeignKeyOrphans(doc, foreignKeys);
     const lockout = restoreOwnerLockoutProblem(
       doc,
-      actor.id as string,
+      actor.id,
       platformOwnerEmail(),
     );
     if (

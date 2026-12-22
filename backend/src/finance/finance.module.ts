@@ -112,8 +112,6 @@ import {
   teamRowGrantsWithToggles,
   platformOptionVeto,
   isPlatformOwnerRow,
-  assertNoPlatformVeto,
-  platformAuthorityLevel,
 } from '../rbac';
 import { parsePagination } from '../pagination';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
@@ -727,13 +725,7 @@ export class FinanceService {
       .getRepository(Subscription)
       .createQueryBuilder('s')
       .distinctOn(['s.vendorId'])
-      .select([
-        's.vendorId',
-        's.planId',
-        's.endsAt',
-        's.status',
-        's.createdAt',
-      ])
+      .select(['s.vendorId', 's.planId', 's.endsAt', 's.status', 's.createdAt'])
       .orderBy('s.vendorId', 'ASC')
       .addOrderBy('s.createdAt', 'DESC')
       .addOrderBy('s.id', 'DESC')
@@ -1237,8 +1229,7 @@ export class FinanceService {
       .where('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] });
     if (scope.vendorIds && scope.vendorIds.length)
       qb.andWhere('r."vendorId" IN (:...vids)', { vids: scope.vendorIds });
-    else if (scope.vendorIds && !scope.vendorIds.length)
-      qb.andWhere('1 = 0');
+    else if (scope.vendorIds && !scope.vendorIds.length) qb.andWhere('1 = 0');
     if (range.start)
       qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', {
         start: range.start,
@@ -1872,10 +1863,7 @@ export class FinanceService {
         .filter((c) => c.vendorId)
         .map((c) => [c.vendorId as string, c]),
     );
-    const accByVendor = new Map<
-      string,
-      { sales: number; returns: number }
-    >();
+    const accByVendor = new Map<string, { sales: number; returns: number }>();
     const acc = (vid: string) => {
       let a = accByVendor.get(vid);
       if (!a) {
@@ -1911,7 +1899,7 @@ export class FinanceService {
     }
     for (const b of bookingList) {
       const vid =
-        (b.vendorId ?? null) ?? resolvedVendorByBooking.get(b.id) ?? null;
+        b.vendorId ?? null ?? resolvedVendorByBooking.get(b.id) ?? null;
       if (!vid) continue;
       const m = bookingMoney({
         status: b.status,
