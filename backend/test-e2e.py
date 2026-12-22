@@ -1550,7 +1550,9 @@ check("D3 ordering works again after reactivate", s in (200, 201), ok2.get("stat
 s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 20})
 check("D-GPS courier posts live location", s in (200, 201) and float(loc.get("lat")) == 30.7515 and loc.get("lastLocationAt"), loc)
 s, free = call("GET", "/deliveries/available-couriers", vendor)
-check("D-GPS available-couriers list carries lat/lng", s == 200 and any(float(c.get("lat") or 0) == 30.7515 for c in free), f"free={len(free)}")
+# Spec-debt S2 (privacy allowlist): the vendor list must NOT carry the
+# courier's exact lat/lng — freshness + distanceKm are the contract.
+check("D-GPS available-couriers list carries freshness, not exact lat/lng", s == 200 and any(c.get("hasFreshLocation") is True and c.get("hasLocation") is True and c.get("lastLocationAt") and "lat" not in c and "lng" not in c for c in free), f"free={len(free)}")
 s, b = call("POST", "/couriers/me/location", courier, {"lat": 100, "lng": 31.4, "accuracy": 20})
 check("D-GPS invalid latitude rejected", s == 400, b)
 
