@@ -84,6 +84,22 @@ describe('coverage-db convergent wiring (P1-4/P1-7/P1-8)', () => {
     expect(convergent).not.toContain("''awaiting_customer_confirmation''");
   });
 
+  it('stage5 DB audit P1: CHECK convergence compares definitions, not just names', () => {
+    // A DB that applied this file before 'expired' joined
+    // CK_cov_service_requests_status kept the old constraint
+    // forever under name-existence checks; the token + re-run
+    // changed nothing and expired writes failed the CHECK
+    // (proven on isolated PG 16, 2026-12-22). The loop must
+    // compare the live literal set and drop + re-add on drift.
+    expect(convergent).toContain("'expired'");
+    expect(convergent).toContain('pg_get_constraintdef');
+    expect(convergent).toContain('want_lits IS DISTINCT FROM have_lits');
+    expect(convergent).toContain('DROP CONSTRAINT %I');
+    expect(convergent).not.toContain(
+      'AND NOT EXISTS (SELECT 1 FROM pg_constraint\n                        WHERE conname = ck.conname)',
+    );
+  });
+
   it('validate-attempts every NOT VALID constraint and drops the duplicate FK', () => {
     expect(convergent).toContain("contype IN ('f', 'c')");
     expect(convergent).toContain('VALIDATE CONSTRAINT');
