@@ -569,7 +569,7 @@ export class ServiceRequestsService {
     // are reserved before the top50 fill.
     const like = `%${type.trim().replace(/[%_\\]/g, '\\$&')}%`;
     const base = {
-      kind: 'service',
+      kind: 'service' as const,
       isAvailable: true,
       ...(vendorId ? { vendorId } : {}),
     };
@@ -1169,7 +1169,7 @@ export class ServiceRequestsService {
         area: dto.area.trim(),
         date: dto.date,
         timeHour: dto.timeHour,
-        description: dto.description.trim(),
+        description: (dto.description ?? '').trim(),
         pickup: dto.pickup?.trim() || undefined,
         destination: dto.destination?.trim() || undefined,
         vendorId: target ? target.id : undefined,
