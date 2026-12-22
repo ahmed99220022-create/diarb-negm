@@ -8924,7 +8924,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           categorySlug: cat?.slug ?? null,
           categoryName: cat?.nameAr ?? null,
         }),
-      }) as Record<string, unknown>;
+      }) as Record<string, unknown> & {
+        id: string;
+        imageIsDefault: boolean;
+      };
       const stale = staleFieldsMatchingRow(
         presented,
         staleProducts.get(p.id),

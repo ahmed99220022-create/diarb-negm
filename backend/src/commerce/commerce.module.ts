@@ -21225,7 +21225,7 @@ export class CommerceService {
       // does — cancel/move the bookings first — and clean the
       // waitlist rows that can never be offered on it.
       if (
-        (rest as Partial<CreateResourceDto>).isActive === false &&
+        dto.isActive === false &&
         locked.isActive !== false
       ) {
         const rows = await tx.find(Booking, {
