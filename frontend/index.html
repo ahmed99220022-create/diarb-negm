@@ -4622,7 +4622,7 @@ function dnAltAttrs(ar, en, stale){ ar = ar || ''; en = en || '';
      Arabic original with no label after switching language. */
   function langOf(t){ var a=(String(t||'').match(/[\u0600-\u06FF]/g)||[]).length;
     var e=(String(t||'').match(/[A-Za-z]/g)||[]).length;
-    if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
+    if(!a && !e) return 'none'; return a>e ? 'ar' : 'en'; }
   if(stale) en = '';
   var altAr, altEn;
   if(langOf(ar)==='ar' && langOf(en)==='en'){ altAr = ar; altEn = en; }

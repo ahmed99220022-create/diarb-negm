@@ -586,9 +586,16 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
     expect(msgOf(over)).not.toContain('Refund amount must');
     const zero = await req('POST', `/orders/${o.body.id}/refund`, admin, {
       amount: 0,
+      reason: 'اختبار مبلغ صفر',
     });
     expect(zero.status).toBe(400);
     expect(msgOf(zero)).toContain('مبلغ الاسترداد لازم يكون أكبر من صفر');
+    // بلا سبب: رفض عربي يسمي السبب الإجباري، بلا حركة مال.
+    const noReason = await req('POST', `/orders/${o.body.id}/refund`, admin, {
+      amount: 10,
+    });
+    expect(noReason.status).toBe(400);
+    expect(msgOf(noReason)).toContain('سبب الاسترداد');
 
     // استرداد جزئي صحيح ما زال يعمل بعد الرفضين.
     const ok = await req('POST', `/orders/${o.body.id}/refund`, admin, {

@@ -1592,6 +1592,14 @@ export function assessTranslationQuality(
   const incomplete =
     safetyUnknown ||
     (safetyContext && unknown.length > 0) ||
+    // Union (notify8 P2-2 x i18n8 P2-8): Titlecase unknowns are
+    // proper names only name-shaped (<=3 tokens); a 4+ word
+    // all-Titlecase slogan is not a complete translation. Mixed
+    // known text + a Titlecase brand stays exempt above.
+    (toks.length > 3 &&
+      toks.every(
+        (t) => /^[A-Z][a-z]+$/.test(t) && !EN_TO_AR.has(t.toLowerCase()),
+      )) ||
     (unknown.length >= 1 && toks.length <= 4) ||
     (unknown.length >= 2 && ratio > 0.3) ||
     (unknown.length >= 3 && ratio > 0.25) ||
