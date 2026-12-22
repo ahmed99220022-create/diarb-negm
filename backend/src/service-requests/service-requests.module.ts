@@ -748,15 +748,20 @@ export class ServiceRequestsService {
         const viewerIds = viewer.kind === 'vendor' ? [...viewer.vendorIds] : [];
         const raw: unknown = await this.ds.query(
           `SELECT id, "requestId", "vendorId", "productId", price, note,
-                  status, "createdAt", rn
+                  status, "createdAt", rn, "__totalAll", "__totalOwn"
              FROM (
                SELECT q.*,
                       ROW_NUMBER() OVER (
                         PARTITION BY q."requestId"
                         ORDER BY (q."vendorId" = ANY($2::uuid[])) DESC,
                                  (q.status = 'open') DESC,
-                                 q."createdAt" DESC
-                      ) AS rn
+                                 q."createdAt" DESC, q.id DESC
+                      ) AS rn,
+                      COUNT(*) OVER (PARTITION BY q."requestId")
+                        AS "__totalAll",
+                      SUM(CASE WHEN q."vendorId" = ANY($2::uuid[])
+                               THEN 1 ELSE 0 END)
+                        OVER (PARTITION BY q."requestId") AS "__totalOwn"
                  FROM service_request_quotes q
                 WHERE q."requestId" = ANY($1::uuid[])
              ) capped
@@ -769,21 +774,42 @@ export class ServiceRequestsService {
         quoteRows = null;
       }
     }
-    if (!quoteRows) {
-      const found = await this.quotes.find({
-        where: { requestId: In(rows.map((r) => r.id)) },
-        order: { createdAt: 'DESC' },
-        take: rows.length * (QUOTE_CAP + 1),
-      });
-      const perRequest = new Map<string, ServiceRequestQuote[]>();
-      for (const q of found) {
-        const list = perRequest.get(q.requestId) ?? [];
-        list.push(q);
-        perRequest.set(q.requestId, list);
+    // Option-B delta (2026-12-22): viewer-scoped true total beside
+    // the proven CAP+1 sentinel (no second sentinel): a vendor
+    // learns only HIS count, never competitor volume.
+    const quoteTotalByRequest = new Map<string, number>();
+    if (quoteRows) {
+      for (const q of quoteRows as Array<Record<string, unknown>>) {
+        const total = viewer.kind === 'vendor' ? q.__totalOwn : q.__totalAll;
+        if (typeof total === 'number' || typeof total === 'string')
+          quoteTotalByRequest.set(q.requestId as string, Number(total));
       }
+    } else {
+      // Bounded fallback, per request and viewer-scoped: one huge
+      // history must not crowd another request out of a global
+      // take. Open+any merges keep the sentinel's CAP+1 priority
+      // prefix (own, open, newest, id) for the flag below.
       quoteRows = [];
-      for (const list of perRequest.values()) {
-        list.sort((a, b) => {
+      for (const r of rows) {
+        const scoped: Record<string, unknown> =
+          viewer.kind === 'vendor'
+            ? { requestId: r.id, vendorId: In([...viewer.vendorIds]) }
+            : { requestId: r.id };
+        const [openRows, anyRows] = await Promise.all([
+          this.quotes.find({
+            where: { ...scoped, status: 'open' },
+            order: { createdAt: 'DESC', id: 'DESC' },
+            take: QUOTE_CAP + 1,
+          }),
+          this.quotes.find({
+            where: scoped,
+            order: { createdAt: 'DESC', id: 'DESC' },
+            take: QUOTE_CAP + 1,
+          }),
+        ]);
+        const byId = new Map<string, ServiceRequestQuote>();
+        for (const q of [...openRows, ...anyRows]) byId.set(q.id, q);
+        const merged = [...byId.values()].sort((a, b) => {
           const own = (q: ServiceRequestQuote) =>
             viewer.kind === 'vendor' && viewer.vendorIds.has(q.vendorId)
               ? 0
@@ -793,10 +819,24 @@ export class ServiceRequestsService {
           return (
             own(a) - own(b) ||
             open(a) - open(b) ||
-            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+            String(b.id).localeCompare(String(a.id))
           );
         });
-        quoteRows.push(...list.slice(0, QUOTE_CAP + 1));
+        const fetched = merged.slice(0, QUOTE_CAP + 1);
+        quoteRows.push(...fetched);
+        const visibleFetched =
+          viewer.kind === 'vendor'
+            ? fetched.filter((q) => viewer.vendorIds.has(q.vendorId)).length
+            : fetched.length;
+        let total = visibleFetched;
+        try {
+          if (typeof this.quotes.count === 'function')
+            total = await this.quotes.count({ where: scoped });
+        } catch {
+          /* count unreadable: fetched lower bound stands */
+        }
+        quoteTotalByRequest.set(r.id, total);
       }
       quoteRows.sort(
         (a, b) =>
@@ -839,7 +879,8 @@ export class ServiceRequestsService {
           return (
             own(a) - own(b) ||
             open(a) - open(b) ||
-            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+            String(b.id).localeCompare(String(a.id))
           );
         });
         kept.push(...ranked.slice(0, QUOTE_CAP));
@@ -974,6 +1015,7 @@ export class ServiceRequestsService {
         providerTitle: titleOf(target),
         offers,
         quotes,
+        quotesTotal: quoteTotalByRequest.get(r.id) ?? quotes.length,
         quotesTruncated: quotesTruncatedByRequest.get(r.id) ?? false,
       });
     }
@@ -988,6 +1030,131 @@ export class ServiceRequestsService {
     if (!r) return [];
     const presented = await this.present(r, viewer);
     return (presented.quotes ?? []) as Array<Record<string, unknown>>;
+  }
+
+  /** Option-B delta: page through the quotes presentMany capped
+   *  at 100, same priority set (own scope, open, newest, id).
+   *  Scope is the viewer's own: the request's customer and the
+   *  owner/unscoped staff see every quote; a vendor (or scoped
+   *  delegate/team) sees only his activities' quotes, and only
+   *  on a request targeted to him or one he quoted on — anything
+   *  else is the same 404 as a nonexistent request (no probe). */
+  async listQuotes(
+    user: AuthedUser,
+    requestId: string,
+    limit?: unknown,
+    offset?: unknown,
+  ) {
+    if (!UUID_RE.test(requestId))
+      throw new NotFoundException('طلب الخدمة غير موجود');
+    const r = await this.requests.findOne({ where: { id: requestId } });
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
+    let scopeVendorIds: string[] | null = null;
+    if (r.userId !== user.id) {
+      const db = await this.users.findOne({ where: { id: user.id } });
+      if (!db || db.role !== 'admin') {
+        const mine = await this.myServiceVendors(user.id).catch(
+          () => [] as Vendor[],
+        );
+        if (mine.length) {
+          const myIds = mine.map((v) => v.id);
+          const targeted = !!r.vendorId && myIds.includes(r.vendorId);
+          const own = targeted
+            ? 1
+            : await this.quotes.count({
+                where: { requestId, vendorId: In(myIds) },
+              });
+          if (!targeted && !own)
+            throw new NotFoundException('طلب الخدمة غير موجود');
+          scopeVendorIds = myIds;
+        } else {
+          let mayAll = false;
+          try {
+            const eff = await effectivePermissions(this.ds, user);
+            mayAll =
+              staffMayReadAll(eff, 'service_requests.view') ||
+              staffMayReadAll(eff, 'service_requests.manage');
+          } catch {
+            mayAll = false;
+          }
+          if (!mayAll) throw new NotFoundException('طلب الخدمة غير موجود');
+        }
+      }
+    }
+    const lim = Number(limit);
+    const off = Number(offset);
+    const take =
+      Number.isFinite(lim) && lim > 0 ? Math.min(Math.floor(lim), 100) : 100;
+    const skip =
+      Number.isFinite(off) && off > 0 ? Math.min(Math.floor(off), 1000000) : 0;
+    const qb = this.quotes
+      .createQueryBuilder('q')
+      .where('q."requestId" = :rid', { rid: requestId });
+    if (scopeVendorIds)
+      qb.andWhere('q."vendorId" IN (:...vids)', { vids: scopeVendorIds });
+    const [rows, total] = await qb
+      .orderBy("CASE WHEN q.status = 'open' THEN 0 ELSE 1 END", 'ASC')
+      .addOrderBy('q."createdAt"', 'DESC')
+      .addOrderBy('q.id', 'DESC')
+      .skip(skip)
+      .take(take)
+      .getManyAndCount();
+    const qVendorIds = [...new Set(rows.map((q) => q.vendorId))];
+    const qProductIds = [...new Set(rows.map((q) => q.productId))];
+    const [qVendors, qProducts] = await Promise.all([
+      qVendorIds.length
+        ? this.vendors.find({ where: qVendorIds.map((id) => ({ id })) })
+        : Promise.resolve([] as Vendor[]),
+      qProductIds.length
+        ? this.products.find({ where: qProductIds.map((id) => ({ id })) })
+        : Promise.resolve([] as Product[]),
+    ]);
+    const qVendorById = new Map(qVendors.map((v) => [v.id, v]));
+    const qProductById = new Map(qProducts.map((p) => [p.id, p]));
+    const ownerIds = [...new Set(qVendors.map((v) => v.ownerId))];
+    const catIds = [...new Set(qVendors.map((v) => v.categoryId))];
+    const [owners, cats] = await Promise.all([
+      ownerIds.length
+        ? this.users.find({ where: ownerIds.map((id) => ({ id })) })
+        : Promise.resolve([] as User[]),
+      catIds.length
+        ? this.categories.find({ where: catIds.map((id) => ({ id })) })
+        : Promise.resolve([] as Category[]),
+    ]);
+    const ownerById = new Map(owners.map((u) => [u.id, u]));
+    const slugById = new Map(cats.map((c) => [c.id, c.slug]));
+    const items = rows.map((q) => {
+      const qv = qVendorById.get(q.vendorId);
+      return {
+        id: q.id,
+        requestId: q.requestId,
+        vendorId: q.vendorId,
+        vendorName: qv?.nameAr ?? null,
+        merchantTitle: qv
+          ? vendorTitleFor(
+              slugById.get(qv.categoryId) ?? null,
+              normalizeGender(ownerById.get(qv.ownerId)?.gender),
+            )
+          : null,
+        productId: q.productId,
+        productName: qProductById.get(q.productId)?.nameAr ?? null,
+        price: Number(q.price),
+        note: q.note ?? null,
+        status: q.status,
+        createdAt: q.createdAt,
+        expiresAt: new Date(
+          new Date(q.createdAt).getTime() + 7 * 86400000,
+        ).toISOString(),
+        expired: serviceQuoteExpired(q),
+      };
+    });
+    return {
+      items,
+      total,
+      limit: take,
+      offset: skip,
+      truncated: skip + items.length < total,
+    };
   }
 
   async create(user: AuthedUser, dto: CreateServiceRequestDto) {
@@ -3163,6 +3330,17 @@ export class ServiceRequestsController {
     return this.svc.update(u, id, dto);
   }
   /** R35 (D-46) — a matching vendor submits a price quote on a request. */
+  /** Option-B delta: page the rest of a request's quotes. */
+  @RequirePermissions('service_requests.view')
+  @Get(':id/quotes')
+  listQuotes(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.svc.listQuotes(u, id, limit, offset);
+  }
   @RequirePermissions('service_requests.manage')
   @Post(':id/quotes')
   submitQuote(

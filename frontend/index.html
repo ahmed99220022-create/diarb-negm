@@ -20797,11 +20797,7 @@ h += '</div>';
 return h;
 }
 /* ---------- 6b. Transport (§14 — R35 D-22) ---------- */
-/* طلب نقل/توصيل: نفس مسار طلبات الخدمات المنزلية (service-requests)
-لكن بأنواع النقل وبائعي النقل بس، مع مكان الاستلام والتوصيل.
-الطلب من صفحة بائع نقل يُوجَّه إليه وحده (W8_TRN_VENDOR)؛ ومن
-القسم العام يُبَثّ لكل بائع نقل يقدّم النوع. العروض أسعار خدمة
-البائع المسعّرة، واختيار عرض ينشئ حجز خدمة مدفوعًا مقدّم. */
+/* transport: same service-requests path, transport types/vendors (W8_TRN_VENDOR). */
 function transportExtraHTML(){
 var times = ''; for(var hr=8; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
 var h = '<div class="sec-head"><h2>اطلب توصيلًا أو احجز مندوب نقل</h2><span class="line"></span></div>'
@@ -20894,11 +20890,7 @@ var date = dateEl && dateEl.value ? dateEl.value : dateISO(0);
 var time = parseInt(document.getElementById('hs-time').value,10);
 var desc = document.getElementById('hs-desc').value.trim();
 if(!area || !desc){ toast('أدخل الموقع ووصف المشكلة.', true); return; }
-/* R35 (D-46): offers are NO LONGER fabricated here by name-matching
- catalog products — vendors submit real price quotes on the server
- (POST /service-requests/:id/quotes) and the customer chooses one.
- The old local match also lied («لا يوجد مقدّم خدمة معتمد») when no
- product NAME matched, even when providers existed. */
+/* R35 (D-46): real vendor quotes only, never fabricated offers. */
 var offers = [];
 /* R15: يُرسَل الطلب إلى الخادم الأول (BD-NEW-1). القائمة المحلية
  مرآة بس — لا تُعرض طلبات لم تصل إلى الخادم كأنها مرسلة. */
@@ -20929,17 +20921,14 @@ saveState(); render();
 toast('حُفظ طلبك على جهازك بس — لم يصل إلى المنصة بعد لأن خدمة الطلبات غير مفعّلة من المنصة؛ سيُرسَل لوحده عند تفعيلها.', true);
  });
 }
-/* R15: map one server service-request row onto the local request shape
-the list renderer already reads. Server fields win; local offers stay
-as the fallback until the server returns offers (BD-NEW-1). */
+/* R15: map a server service-request row onto the local shape. */
 /* ADV9-JS-R4 quotes-truncated-notice: server caps quotes at 100/request and flags it — say so, never hide older quotes silently. */
-function dnQuotesTruncNotice(r){return r&&r.quotesTruncated?'<div class="notice" style="margin-top:10px">معروض أحدث 100 عرض سعر بس — فيه عروض أقدم مش ظاهرة هنا.</div>':'';}
+function dnQuotesTruncNotice(r){if(!r||!r.quotesTruncated)return '';var shown=(r.quotes||[]).length,total=r.quotesTotal||shown,id=r.serverId||r.id;return '<div class="notice" style="margin-top:10px">'+dnPick('وصلنا لأول '+shown+' من أصل '+total+' عرض سعر (المفتوحة والأحدث أولًا) — فيه عروض أقدم مش ظاهرة.','Loaded the first '+shown+' of '+total+' quotes (open and newest first) — older quotes are not shown yet.')+(id?' <button class="btn btn-gold btn-sm" onclick="dnLoadMoreSvcQuotes(\''+escJs(id)+'\')">'+dnPick('عرض باقي العروض','Show the remaining quotes')+'</button>':'')+'</div>';}
+function dnLoadMoreSvcQuotes(id){var r=null;(S.svcRequests||[]).forEach(function(x){if(x.serverId===id)r=x;});if(!r&&typeof W8_VENDOR_SVC_REQS!=='undefined'&&W8_VENDOR_SVC_REQS)W8_VENDOR_SVC_REQS.forEach(function(x){if(x.id===id)r=x;});if(!r&&typeof __w45!=='undefined'&&__w45.svcReq)__w45.svcReq.forEach(function(x){if(x.id===id)r=x;});if(!r||r._qLoading)return;r._qLoading=1;var off=(r.quotesOffset!=null?r.quotesOffset:(r.quotes||[]).length);apiGet('/service-requests/'+id+'/quotes?limit=100&offset='+off).then(function(p){var items=(p&&p.items)||[],seen={};(r.quotes||[]).forEach(function(q){seen[q.id]=1;});items.forEach(function(q){if(!seen[q.id])r.quotes.push(q);});r.quotesOffset=off+items.length;if(p&&typeof p.total==='number')r.quotesTotal=p.total;r.quotesTruncated=!!(p&&p.truncated);r._qLoading=0;try{saveState();}catch(e){}render();}).catch(function(e){r._qLoading=0;toast((e&&e.message)||dnPick('ماقدرناش نجيب باقي العروض — جرّب تاني.','Could not load the remaining quotes — try again.'),true);});}
 function w3SvcRequestFromServer(s, localOffers){
 if(!s) return null;
-return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), quotes:(s.quotes||[]), quotesTruncated:!!s.quotesTruncated, status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};}
-/* R15: render home-service requests from the server (GET /service-requests/mine).
-Server rows replace same-number local rows; local rows still marked
-pendingSync are kept and re-sent. Called from w3RefreshAll and after submit. */
+return {id:'srv-'+s.id, serverId:s.id, no:(s.no||s.requestNumber||''), type:(s.type||''), area:(s.area||''), date:(s.date||''), time:(s.timeHour!=null ? Number(s.timeHour) : 0), desc:(s.description||''), pickup:(s.pickup||''), destination:(s.destination||''), vendorId:(s.vendorId||null), offers:(s.offers&&s.offers.length ? s.offers : (localOffers||[])), quotes:(s.quotes||[]), quotesTotal:(typeof s.quotesTotal==='number'?s.quotesTotal:(s.quotes||[]).length), quotesTruncated:!!s.quotesTruncated, quotesOffset:(s.quotes||[]).length, status:(s.status||'open'), chosen:null, bookingNo:'', mine:true, pendingSync:false};}
+/* R15: sync home-service requests from GET /service-requests/mine. */
 function w3SyncSvcRequests(){
 if(!w3IsAuthed()) return Promise.resolve();
 return apiGet('/service-requests/mine').then(function(list){
@@ -20970,9 +20959,7 @@ w3SyncSvcRequests().then(function(){ try{ render(); }catch(e){ if(typeof dnCatch
 saveState(); try{ render(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
  }});
 }
-/* R35 (D-46): choosing a VENDOR QUOTE — the booking is priced at the
-QUOTED price and the server confirms the request with the booking
-(POST /bookings/service {quoteId}); no client-side PATCH is needed. */
+/* R35 (D-46): choosing a vendor quote prices the booking at the quote. */
 function chooseQuote(reqId, quoteId){
 var r = null; S.svcRequests.forEach(function(x){ if(x.id===reqId) r=x; });
 if(!r || r.status==='confirmed') return;
@@ -22503,17 +22490,7 @@ notify('customer', 'تغيّرت حالة تقديمك '+a.no+' على وظيف�
 saveState(); render();
 toast('حُدّثت حالة التقديم '+a.no+' وأُشعر المتقدم.');
 }
-/* R35 (S4-D12 / D-46) — the SHARED «طلبات واردة» vendor inbox tab:
-one tab for transport AND home-service vendors (GET
-/service-requests/vendor — the same endpoint F-Transport's shared
-inbox uses; this branch keeps the SAME names — W8_VENDOR_SVC_REQS,
-w3FetchVendorSvcReqs, vendorSvcReqTab, w8VendorSvcReqSetStatus — so
-the merge keeps one tab, not two). The tab lived inline at the top
-of vendorSvcTab before this change, but that tab is only offered to
-edu/events/cars/doctors vendors — home-service vendors never saw
-it. Every incoming request here shows accept / assign + the D-46
-per-request price quote form (one of the vendor's own kind='service'
-products + his price for THIS job). */
+/* R35 (S4-D12 / D-46) — shared «طلبات واردة» vendor inbox (GET /service-requests/vendor): accept/assign + per-request quote form. */
 var W8_VENDOR_SVC_REQS = null; var W8_VENDOR_SVC_REQS_ERR = false; var W8_VENDOR_SVC_REQS_AT = 0;
 function w3FetchVendorSvcReqs(force){
 if(!w3IsAuthed()) return Promise.resolve();
@@ -55868,11 +55845,7 @@ var srLabels = {open: 'مفتوح', accepted: 'مقبول', assigned: 'مُسن�
 h += '<div class="sec-head"><h2>طلبات الخدمة (' + __w45.svcReq.length + ')</h2><span class="line"></span></div>'
 + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-sr-q">بحث داخل طلبات الخدمة</label><input id="w45-oo-sr-q" placeholder="ابحث باسم العميل أو نوع الخدمة أو المنطقة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-sr\')" /></div></section>'
 + '<div id="w45-oo-sr">' + (__w45.loaded.all && !__w45.svcReq.length ? '<div class="empty">لا توجد طلبات خدمة.</div>' : '') + __w45.svcReq.map(function(r){
-  /* Audit-followup-1 (4.11): رقم الطلب (SR-…) + عروض الأسعار على الصف
-     نفسه — بدونهما كان صفّا سباكة مفتوحان متطابقين ولا يُفرَّق بينهما،
-     والبحث عن الرقم لا يصيب شيئًا. العروض من الخادم أصلًا (present()
-     يردّ no + offers + quotes)؛ الصف كان يتجاهلها. عروض المقدِّمين
-     الأول، وبعدين عروض الكتالوج؛ ولا عروض إطلاقًا تُقال صراحة. */
+  /* Audit-followup-1 (4.11): request number + quotes on the owner row. */
   var _srNo = r.no || r.requestNumber || r.id || '';
   var _srQuotes = (r.quotes || []).filter(function(q){ return q.status === 'open'; });
   var _srOffers = r.offers || [];
