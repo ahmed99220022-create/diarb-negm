@@ -95,15 +95,18 @@ function makeService(state: {
   const users = {
     findOne: (arg: { where: { id: string } }) =>
       Promise.resolve({
-      id: arg.where.id,
-      phone: '01012345678',
-      status: 'active',
-      statusExpiresAt: null,
-      preferredLang: state.lang ?? 'ar',
+        id: arg.where.id,
+        phone: '01012345678',
+        status: 'active',
+        statusExpiresAt: null,
+        preferredLang: state.lang ?? 'ar',
         fullName: 'Synthetic',
       }),
   };
-  const audit = { create: (x: unknown) => x, save: (x: unknown) => Promise.resolve(x) };
+  const audit = {
+    create: (x: unknown) => x,
+    save: (x: unknown) => Promise.resolve(x),
+  };
   const sender = (a: SenderCall) => {
     calls.push(a);
     return Promise.resolve(state.senderResult ?? { ok: true, status: 200 });
