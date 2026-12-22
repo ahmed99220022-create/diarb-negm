@@ -1,0 +1,151 @@
+name: tmp admin-reports HTTP proof (disposable)
+
+# Disposable proof only: six admin-reports routes over HTTP on a
+# migrated schema, synthetic data. Deleted with its branch after.
+# Retention env is deliberately NOT set (owner decision pending).
+on:
+  push:
+    branches: [tmp-admin-reports-http-20261222]
+
+permissions:
+  contents: read
+
+env:
+  # Fake CI-only synthetic values, never real credentials.
+  OWNER_PASSWORD: ci-fake-owner-password-arh
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password-arh
+  PROBE_PASSWORD: ci-fake-probe-password-arh
+  JWT_SECRET: ci-fake-jwt-secret-arh-0123456789abcdef
+  DB_PASSWORD: ci-fake-db-password-arh
+  PGPASSWORD: ci-fake-db-password-arh
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password-arh
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  API_BASE: http://127.0.0.1:3000
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_RUN_DIR: /tmp/dn-ci-run-arh
+
+jobs:
+  secret-scan:
+    name: Secret scan (added files) first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Scan added workflow + spec for real-secret shapes
+        run: |
+          set -eu
+          files=".github/workflows/ci-tmp-admin-reports-http.yml backend/test/admin-reports-http-proof-20261222.e2e-spec.ts"
+          # No retention activation in this proof.
+          if grep -nE "NOTIFICATION_RETENTION_[A-Z]+ *[:=]" $files; then
+            echo "retention env must not be set"; exit 1
+          fi
+          # Real-secret shapes: cloud keys, private keys, JWTs, gh tokens.
+          if grep -nE "AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\." $files; then
+            echo "secret-shaped string found"; exit 1
+          fi
+          # Every password-ish literal must be an explicit ci-fake value.
+          if grep -nE "(PASSWORD|SECRET):" .github/workflows/ci-tmp-admin-reports-http.yml | grep -v "ci-fake"; then
+            echo "non-fake credential literal"; exit 1
+          fi
+          echo "SECRET SCAN PASS (added files only, fake CI values only)"
+
+  proof:
+    name: Admin-reports HTTP proof (migrated schema)
+    needs: secret-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-db-password-arh
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install backend deps
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+      - name: ESLint first (proof spec + admin reports + retention pin)
+        working-directory: backend
+        run: >-
+          ./node_modules/.bin/eslint
+          test/admin-reports-http-proof-20261222.e2e-spec.ts
+          src/admin/admin.module.ts
+          src/admin-reports-cleanup-orphans-20261222.spec.ts
+      - name: Build backend
+        working-directory: backend
+        run: npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Migrated schema from empty DB (run-all, gated drop skipped)
+        run: |
+          set -eu
+          psql -h 127.0.0.1 -U diarbnegm -d postgres -v ON_ERROR_STOP=1 \
+            -c 'DROP DATABASE IF EXISTS diarbnegm_ci_adminreports WITH (FORCE)' \
+            -c 'CREATE DATABASE diarbnegm_ci_adminreports'
+          DATABASE_URL="postgres://diarbnegm:$PGPASSWORD@127.0.0.1:5432/diarbnegm_ci_adminreports" \
+            bash backend/migrations/run-all.sh
+          psql -h 127.0.0.1 -U diarbnegm -d diarbnegm_ci_adminreports -v ON_ERROR_STOP=1 \
+            -c "CREATE OR REPLACE FUNCTION uuid_generate_v4() RETURNS uuid AS \$\$ SELECT gen_random_uuid() \$\$ LANGUAGE sql;" \
+            -t -A -c "SELECT 'schema_migrations=' || count(*) FROM schema_migrations;" \
+            -t -A -c "SELECT 'tables=' || count(*) FROM pg_tables WHERE schemaname='public';" \
+            -t -A -c "SELECT 'rls_tables=' || count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relrowsecurity;" \
+            -t -A -c "SELECT 'products.vendorId=' || data_type FROM information_schema.columns WHERE table_name='products' AND column_name='vendorId';" \
+            -t -A -c "SELECT 'vendors.id=' || data_type FROM information_schema.columns WHERE table_name='vendors' AND column_name='id';"
+      - name: Boot full backend (DB_SYNCHRONIZE=false, seed synthetic)
+        env:
+          DB_SYNCHRONIZE: 'false'
+          SCHEDULER_ENABLED: 'false'
+        run: |
+          bash .github/ci/stack.sh start-storage
+          bash .github/ci/stack.sh start-backend diarbnegm_ci_adminreports
+          curl -sf http://127.0.0.1:3000/health
+          echo
+      - name: HTTP proof spec (six routes x roles)
+        working-directory: backend
+        run: >-
+          TZ=Africa/Cairo ./node_modules/.bin/jest
+          --config ./test/jest-e2e.json --maxWorkers=1
+          --runTestsByPath test/admin-reports-http-proof-20261222.e2e-spec.ts
+          2>&1 | tee /tmp/arh-jest.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Backend log tail on failure
+        if: failure()
+        run: tail -n 120 /tmp/dn-ci-run-arh/backend.log || true
+      - name: Stop backend + storage
+        if: always()
+        run: |
+          bash .github/ci/stack.sh stop-backend || true
+          bash .github/ci/stack.sh stop-storage || true
