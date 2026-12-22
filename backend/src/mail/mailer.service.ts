@@ -667,32 +667,75 @@ export class MailerService {
         ),
       );
     };
-    let distinctCreated = false;
+    // Stage5 reliability audit: every counter/claim taken is
+    // tracked and released on ANY failure path — the old shape
+    // only released on the cap-refusal branches, so a DB error
+    // mid-reserve (after the hour bump, say) leaked the counters
+    // and burned quota for a send that never happened; the
+    // notice-outbox retries then leaked again per attempt.
+    // The distinct-address claim is refcounted (value.n): two
+    // concurrent sends to one address share one distinct slot,
+    // and the slot is freed only when the last holder releases —
+    // the old delete-on-release let a concurrent success go
+    // uncounted when its twin failed first.
+    let hourTaken = false;
+    let dayTaken = false;
+    let distinctTaken = false;
+    let addrClaimed = false;
+    let claimedRef = 0;
+    let released = false;
+    const releaseReservation = async (): Promise<void> => {
+      if (released) return;
+      released = true;
+      if (addrClaimed) {
+        const rows = (await q(
+          `UPDATE app_config
+              SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,1)-1,0)),
+                  "updatedAt" = now()
+            WHERE key = $1
+            RETURNING (value->>'n')::int AS n`,
+          [addrKey],
+        ).catch(() => [])) as Array<{ n?: number }>;
+        if (Number(rows?.[0]?.n ?? 0) <= 0) {
+          await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
+            () => undefined,
+          );
+          // Whoever drops the refcount to zero frees the slot,
+          // even if a twin holder took the distinct bump.
+          if (distinctTaken || claimedRef > 1) await dec(distinctKey);
+        }
+      }
+      if (dayTaken) await dec(dayKey);
+      if (hourTaken) await dec(hourKey);
+    };
     try {
-      if ((await bump(hourKey)) > hourCap) {
-        await dec(hourKey);
-        throw capError();
-      }
-      if ((await bump(dayKey)) > dayCap) {
-        await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
-      }
+      // Flags set only after the bump is known to have landed:
+      // decrementing on an ambiguous bump failure would refund
+      // another sender's quota (fail-open).
+      const hourN = await bump(hourKey);
+      hourTaken = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayTaken = true;
+      if (dayN > dayCap) throw capError();
       const claimed = (await q(
         `INSERT INTO app_config (key, value, description)
          VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
-         ON CONFLICT (key) DO NOTHING RETURNING key`,
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,1)+1),
+               "updatedAt" = now()
+         RETURNING (value->>'n')::int AS n`,
         [addrKey],
-      )) as unknown[];
-      distinctCreated = claimed.length > 0;
-      if (distinctCreated && (await bump(distinctKey)) > dayCap) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]);
-        await dec(distinctKey);
-        await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
+      )) as Array<{ n?: number }>;
+      addrClaimed = true;
+      claimedRef = Number(claimed?.[0]?.n ?? 1);
+      if (claimedRef === 1) {
+        const distinctN = await bump(distinctKey);
+        distinctTaken = true;
+        if (distinctN > dayCap) throw capError();
       }
     } catch (e) {
+      await releaseReservation();
       if (e instanceof ServiceUnavailableException) throw e;
       // Cap store unreachable: fail closed for real transports —
       // an unbounded mail flood burns the owner's Gmail quota.
@@ -701,16 +744,7 @@ export class MailerService {
       );
       throw capError();
     }
-    return async () => {
-      await dec(hourKey);
-      await dec(dayKey);
-      if (distinctCreated) {
-        await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
-          () => undefined,
-        );
-        await dec(distinctKey);
-      }
-    };
+    return releaseReservation;
   }
 
   /** Reliability7 P2-4: caps are bounded — negative/huge env can

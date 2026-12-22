@@ -138,17 +138,39 @@ export class FixedWindowLimiter {
       bucket = { count: 0, prevCount: 0, resetAt: now + windowMs, windowMs };
       this.buckets.set(key, bucket);
     }
-    bucket.count += 1;
     const remainingFraction = Math.max(
       0,
       Math.min(1, (bucket.resetAt - now) / windowMs),
     );
-    const effective = bucket.prevCount * remainingFraction + bucket.count;
-    const allowed = effective <= limit;
-    return {
-      allowed,
-      retryAfterMs: allowed ? 0 : Math.max(1, bucket.resetAt - now),
-    };
+    const effective =
+      bucket.prevCount * remainingFraction + bucket.count + 1;
+    if (effective <= limit) {
+      bucket.count += 1;
+      return { allowed: true, retryAfterMs: 0 };
+    }
+    // Stage5 reliability audit: a DENIED hit must not increment
+    // the bucket. The old shape counted denials, so a flood
+    // inflated prevCount at rollover and extended its own lockout
+    // far past the advertised Retry-After (which was also just
+    // "until reset", not when the sliding tail actually admits).
+    // Compute the real admission instant: either the decaying
+    // tail drops enough inside this window, or (count already at
+    // the limit) inside the next window as this count becomes
+    // the tail.
+    let retryAfterMs: number;
+    if (bucket.count < limit && bucket.prevCount > 0) {
+      const fracNeeded = (limit - bucket.count - 1) / bucket.prevCount;
+      retryAfterMs = bucket.resetAt - fracNeeded * windowMs - now;
+    } else if (bucket.count > 0) {
+      retryAfterMs =
+        bucket.resetAt +
+        windowMs -
+        ((limit - 1) / bucket.count) * windowMs -
+        now;
+    } else {
+      retryAfterMs = bucket.resetAt - now;
+    }
+    return { allowed: false, retryAfterMs: Math.max(1, Math.ceil(retryAfterMs)) };
   }
 
   hit(

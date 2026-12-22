@@ -1475,7 +1475,7 @@ export class PushService {
    *  request path, tracked for shutdown drain. */
   private directInFlight = new Set<Promise<unknown>>();
   private directRunning = 0;
-  private directWaiters: Array<() => void> = [];
+  private directWaiters: Array<(granted: boolean) => void> = [];
   private directClosed = false;
 
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
@@ -1839,7 +1839,16 @@ export class PushService {
           coalesceKey:
             payload.renotify === false && payload.tag ? payload.tag : undefined,
         })
-        .then(() => recordOpsOutcome('whatsapp', true))
+        .then((res) => {
+          // Stage5 reliability audit: sendNotification RESOLVES
+          // {ok:false, skipped|error} for disabled/muted/failed —
+          // it never throws for those. Recording success on any
+          // resolve made a disabled/failed WhatsApp channel look
+          // healthy in ops metrics. Skipped (OFF/muted) is neither
+          // success nor failure; a real send error is a failure.
+          if (res?.ok) recordOpsOutcome('whatsapp', true);
+          else if (res?.error) recordOpsOutcome('whatsapp', false);
+        })
         .catch((e: unknown) => {
           recordOpsOutcome('whatsapp', false);
           this.logger.warn(
@@ -1959,11 +1968,23 @@ export class PushService {
   }> {
     const cap = sanitizeBoundedInt(process.env.PUSH_DIRECT_CONCURRENCY, 16, 64);
     if (this.directClosed) throw new Error('push service shutting down');
-    if (this.directRunning >= cap) {
-      await new Promise<void>((resolve) => this.directWaiters.push(resolve));
-      if (this.directClosed) throw new Error('push service shutting down');
+    // Stage5 reliability audit: slot TRANSFER, not decrement-then-
+    // wake. The old shape let a fresh caller arriving between the
+    // decrement and the waiter's continuation take the freed slot,
+    // then the waiter incremented too — running exceeded the cap
+    // (repeatable under load). A granted waiter inherits the slot
+    // (count unchanged); fresh callers queue behind waiters.
+    if (this.directWaiters.length > 0 || this.directRunning >= cap) {
+      const granted = await new Promise<boolean>((resolve) =>
+        this.directWaiters.push(resolve),
+      );
+      if (!granted || this.directClosed) {
+        if (granted) this.releaseDirectSlot();
+        throw new Error('push service shutting down');
+      }
+    } else {
+      this.directRunning += 1;
     }
-    this.directRunning += 1;
     const work = this.sendToUserDirectInner(userId, payload, opts);
     this.directInFlight.add(work);
     try {
@@ -1976,17 +1997,21 @@ export class PushService {
       throw e;
     } finally {
       this.directInFlight.delete(work);
-      this.directRunning -= 1;
-      const next = this.directWaiters.shift();
-      if (next) next();
+      this.releaseDirectSlot();
     }
+  }
+
+  private releaseDirectSlot(): void {
+    const next = this.directWaiters.shift();
+    if (next) next(true);
+    else this.directRunning -= 1;
   }
 
   /** Reliability7 P1-6: queue.close() finally has a caller, and
    *  direct sends drain bounded by the shutdown budget. */
   async onModuleDestroy(): Promise<void> {
     this.directClosed = true;
-    for (const w of this.directWaiters.splice(0)) w();
+    for (const w of this.directWaiters.splice(0)) w(false);
     const budget = resolveDrainTimeoutMs();
     const drain = (async () => {
       if (this.queue) await this.queue.close();
