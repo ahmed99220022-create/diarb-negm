@@ -221,6 +221,10 @@ const ENV_KEYS = [
   'CLOUDFLARE_WORKERS_AI_TOKEN',
   'AI_PRODUCT_IMAGE_DAILY_LIMIT',
   'AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION',
+  'AI_IMAGE_ATTESTATION_APPROVED_BY',
+  'AI_IMAGE_ATTESTATION_APPROVED_AT',
+  'AI_IMAGE_ATTESTATION_SCOPE',
+  'AI_IMAGE_ATTESTATION_EXPIRES_AT',
 ];
 let savedEnv: Record<string, string | undefined>;
 let savedFetch: typeof fetch;
@@ -241,8 +245,11 @@ afterEach(() => {
 });
 function enable(fetchImpl: unknown) {
   process.env.AI_PRODUCT_IMAGE_ENABLED = 'true';
-  // Notify7 P1-1: owner-approved self-attestation exception.
+  // Notify7/8 P1-1: recorded owner-approved self-attestation.
   process.env.AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION = 'true';
+  process.env.AI_IMAGE_ATTESTATION_APPROVED_BY = 'platform-owner';
+  process.env.AI_IMAGE_ATTESTATION_APPROVED_AT = '2026-12-20T00:00:00Z';
+  process.env.AI_IMAGE_ATTESTATION_SCOPE = 'all';
   process.env.AI_PRODUCT_IMAGE_PROVIDER = 'cloudflare';
   process.env.CLOUDFLARE_ACCOUNT_ID = 'acct';
   process.env.CLOUDFLARE_WORKERS_AI_TOKEN = 'tok';
