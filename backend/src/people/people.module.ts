@@ -42,6 +42,7 @@ import {
 } from '@nestjs/common';
 import { seedHealEnabled } from '../env-bool';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import {
   prepareNotification,
   paymentMethodAr,
@@ -16910,7 +16911,7 @@ export class PeopleService {
             RETURNING n.id`,
           [key, ownerEmail],
         );
-        const n = Array.isArray(rows) ? rows.length : 0;
+        const n = returningRows(rows).length;
         counts[countKey] += n;
         if (n < BATCH) break;
         if (batch === MAX_BATCHES - 1) truncated = true;
@@ -16942,7 +16943,7 @@ export class PeopleService {
            ) RETURNING n.id`,
           [isRead, days, ownerEmail],
         );
-        const n = Array.isArray(rows) ? rows.length : 0;
+        const n = returningRows(rows).length;
         deletedRetention += n;
         if (n < BATCH) break;
         if (batch === MAX_BATCHES - 1) truncated = true;

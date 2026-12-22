@@ -7,6 +7,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import * as nodemailer from 'nodemailer';
 import * as dns from 'dns';
 import * as net from 'net';
@@ -652,7 +653,7 @@ export class MailerService {
          RETURNING (value->>'n')::int AS n`,
         [key],
       )) as Array<{ n?: number }>;
-      return Number(rows?.[0]?.n ?? 1);
+      return Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 1);
     };
     const dec = async (key: string): Promise<void> => {
       await q(
@@ -684,7 +685,7 @@ export class MailerService {
          ON CONFLICT (key) DO NOTHING RETURNING key`,
         [addrKey],
       )) as unknown[];
-      distinctCreated = claimed.length > 0;
+      distinctCreated = returningRows(claimed).length > 0;
       if (distinctCreated && (await bump(distinctKey)) > dayCap) {
         await q('DELETE FROM app_config WHERE key = $1', [addrKey]);
         await dec(distinctKey);

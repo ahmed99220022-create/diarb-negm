@@ -34,6 +34,7 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { returningRows } from '../returning-rows';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, In, Not, DataSource } from 'typeorm';
@@ -379,10 +380,12 @@ export class ReviewsService {
     // review row hold the per-vendor advisory lock (submit/delete),
     // so the aggregate always settles on the final table state.
     if (typeof this.ds.query === 'function') {
-      const rows = await this.ds.query<
-        Array<{ ratingCount: number; ratingAvg: string }>
-      >(
-        `UPDATE vendors v
+      const rows = returningRows<{
+        ratingCount: number;
+        ratingAvg: string;
+      }>(
+        await this.ds.query(
+          `UPDATE vendors v
             SET "ratingCount" = sub.c, "ratingAvg" = sub.a
            FROM (SELECT COUNT(*)::int AS c,
                         ROUND(COALESCE(AVG(stars), 0), 2) AS a
@@ -390,9 +393,10 @@ export class ReviewsService {
           WHERE v.id = $1::uuid
           RETURNING v."ratingCount" AS "ratingCount",
                     v."ratingAvg" AS "ratingAvg"`,
-        [vendorId],
+          [vendorId],
+        ),
       );
-      if (rows?.length) {
+      if (rows.length) {
         return {
           ratingAvg: Number(rows[0].ratingAvg) || 0,
           ratingCount: Number(rows[0].ratingCount) || 0,
@@ -423,10 +427,12 @@ export class ReviewsService {
     },
     vendorId: string,
   ) {
-    const rows = await tx.query<
-      Array<{ ratingCount: number; ratingAvg: string }>
-    >(
-      `UPDATE vendors v
+    const rows = returningRows<{
+      ratingCount: number;
+      ratingAvg: string;
+    }>(
+      await tx.query(
+        `UPDATE vendors v
           SET "ratingCount" = sub.c, "ratingAvg" = sub.a
          FROM (SELECT COUNT(*)::int AS c,
                       ROUND(COALESCE(AVG(stars), 0), 2) AS a
@@ -434,11 +440,12 @@ export class ReviewsService {
         WHERE v.id = $1::uuid
         RETURNING v."ratingCount" AS "ratingCount",
                   v."ratingAvg" AS "ratingAvg"`,
-      [vendorId],
+        [vendorId],
+      ),
     );
     return {
-      ratingAvg: Number(rows?.[0]?.ratingAvg) || 0,
-      ratingCount: Number(rows?.[0]?.ratingCount) || 0,
+      ratingAvg: Number(rows[0]?.ratingAvg) || 0,
+      ratingCount: Number(rows[0]?.ratingCount) || 0,
     };
   }
 

@@ -44,6 +44,7 @@ import {
   InjectDataSource,
 } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
+import { returningRows } from '../returning-rows';
 import { IsString, MaxLength } from 'class-validator';
 import { randomBytes, createHmac, createHash, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
@@ -527,7 +528,7 @@ export class WhatsappService {
          RETURNING (value->>'n')::int AS n`,
         [key],
       )) as Array<{ n?: number }>;
-      return Number(rows?.[0]?.n ?? 1);
+      return Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 1);
     }
     const n = (this.memCounters.get(key) ?? 0) + 1;
     this.memCounters.set(key, n);
@@ -570,7 +571,7 @@ export class WhatsappService {
           )
           .catch(() => undefined);
       }
-      return rows.length > 0;
+      return returningRows(rows).length > 0;
     }
     const now = Date.now();
     const prev = this.memSeen.get(key) ?? 0;

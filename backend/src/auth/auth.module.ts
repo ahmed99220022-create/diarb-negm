@@ -677,7 +677,7 @@ export class AuthService {
           `DELETE FROM otp_codes WHERE id IN (SELECT id FROM otp_codes WHERE "expiresAt" < $1 LIMIT 1000) RETURNING id`,
           [cutoff],
         )) as unknown[];
-        const n = Array.isArray(rows) ? rows.length : 0;
+        const n = returningRows(rows).length;
         deleted += n;
         if (n < 1000) break;
       }
@@ -725,7 +725,7 @@ export class AuthService {
         const batch = async (sql: string, params: unknown[] = [cutoff]) => {
           for (let i = 0; i < 20; i++) {
             const rows = (await q(sql, params)) as unknown[];
-            const n = Array.isArray(rows) ? rows.length : 0;
+            const n = returningRows(rows).length;
             deleted += n;
             if (n < 1000) break;
           }
