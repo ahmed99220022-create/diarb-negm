@@ -171,6 +171,7 @@ import {
   platformOptionVeto,
   teamMembershipActive,
   assertPlatformOwnerOnly,
+  isPlatformOwnerRow,
 } from '../rbac';
 import {
   LEGACY_DESTRUCTIVE_PHRASES,
@@ -2300,7 +2301,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     if (!adminId) return; // system reactivation of an approved row
     const actor = await this.users.findOne({ where: { id: adminId } });
-    if (!actor || actor.role !== 'admin') {
+    // Stage5 security audit: owner IDENTITY, not any DB admin —
+    // a second admin is not the platform owner (rbac.ts single
+    // definition); official-body approval stays Ahmed-only.
+    if (!isPlatformOwnerRow(actor)) {
       throw new ForbiddenException(
         'اعتماد جهة رسمية الاسم لمالك المنصة بس — لازم يراجعها بنفسه.',
       );
@@ -3950,7 +3954,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           'الاسم ده اسم جهة رسمية — ماينفعش نشاط ياخده برّه قسم الخدمات الحكومية/الأخبار.',
         );
       }
-      if (_actorRow?.role !== 'admin') _reservedReapproval = true;
+      if (!isPlatformOwnerRow(_actorRow)) _reservedReapproval = true;
     }
     // P1-2: هوية جهة رسمية معتمدة اتغيّرت من غير المنصة => إعادة اعتماد.
     let _needsReapproval = false;

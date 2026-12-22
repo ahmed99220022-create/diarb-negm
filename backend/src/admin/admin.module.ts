@@ -7072,14 +7072,26 @@ export class AdminService {
     // team rows) keep the platform counters their grant implies.
     let scope: string[] | null = eff.scopeVendorId ? [eff.scopeVendorId] : null;
     if (!scope && u.role !== 'admin') {
+      // Stage5 security audit: confinement lookup must fail CLOSED.
+      // The old .catch(()=>[]) upgraded a team-confined delegate to
+      // platform-wide counters on any DB error, and an expired team
+      // row upgraded him too. Team rows with none active = empty
+      // scope (zero counters), never platform scope.
       const team = await this.ds
         .getRepository(VendorTeamMember)
-        .find({ where: { userId: caller.id } })
-        .catch(() => []);
+        .find({ where: { userId: caller.id } });
       const active = team
         .filter((m) => teamMembershipActive(m))
         .map((m) => m.vendorId);
-      if (active.length) scope = [...new Set(active)];
+      if (team.length) scope = [...new Set(active)];
+    }
+    if (scope && !scope.length) {
+      return {
+        users: null,
+        orders: vis.orders ? 0 : null,
+        ordersCancelled: vis.orders ? 0 : null,
+        bookings: vis.bookings ? 0 : null,
+      };
     }
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
       vis.users && !scope ? this.users.count() : Promise.resolve(null),
@@ -7130,17 +7142,23 @@ export class AdminService {
     // platform summary his admin.reports grant implies, and the
     // platform admin always reads all.
     const me = await this.users.findOne({ where: { id: caller.id } });
-    if (me && me.role !== 'admin') {
+    // Stage5 security audit: fail CLOSED — a deleted/missing caller
+    // row, a team-lookup DB error, or expired team rows must never
+    // widen to the platform-wide summary (the old shape did all
+    // three: me=null fell through, .catch(()=>[]) erased the
+    // confinement, inactive rows read as unscoped).
+    if (!me)
+      throw new ForbiddenException('حسابك مش موجود — سجّل دخول من جديد');
+    if (me.role !== 'admin') {
       const team = await this.ds
         .getRepository(VendorTeamMember)
-        .find({ where: { userId: caller.id } })
-        .catch(() => []);
+        .find({ where: { userId: caller.id } });
       const active = [
         ...new Set(
           team.filter((m) => teamMembershipActive(m)).map((m) => m.vendorId),
         ),
       ];
-      if (active.length) return this.people.duesSummary(active);
+      if (team.length) return this.people.duesSummary(active);
     }
     return this.people.duesSummary(null);
   }
