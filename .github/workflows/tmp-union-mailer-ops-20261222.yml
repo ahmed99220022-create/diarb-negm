@@ -95,7 +95,7 @@ jobs:
           text = path.read_text()
           assert text.count("sendSeq") == 1, text.count("sendSeq")
           lines = text.splitlines(keepends=True)
-          idx = [i for i, l in enumerate(lines) if re.search(r"export class MailerService", l)]
+          idx = [i for i, l in enumerate(lines) if re.search(r"export class MailerService\b", l)]
           assert len(idx) == 1, idx
           i = idx[0]
           while "{" not in lines[i]:
