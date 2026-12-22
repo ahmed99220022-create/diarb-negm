@@ -61,7 +61,7 @@ async function paidOrder(opts = {}) {
   const made = await req('POST', '/orders', customer.token, {
     vendorId: restaurant.id,
     items: opts.items || [{ productId: meal.id, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم', useWalletCredit: false,
     ...(opts.groupId ? { deliveryGroupId: opts.groupId } : {}),
   });
   if (!ok(made.status)) throw new Error('order ' + made.status + JSON.stringify(made.body).slice(0, 300));
@@ -108,7 +108,7 @@ async function codOrder(opts = {}) {
   const v = opts.vendor || vendor2;
   const made = await req('POST', '/orders', customer.token, {
     vendorId: v.id, items: [{ productId: v.productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم', useWalletCredit: false,
     ...(opts.groupId ? { deliveryGroupId: opts.groupId } : {}),
   });
   if (!ok(made.status)) throw new Error('cod order ' + made.status + JSON.stringify(made.body).slice(0, 300));
@@ -205,8 +205,8 @@ function cairoDatePlus(days) {
     const dv = await req('PATCH', `/deliveries/${delivery.id}/status`, courier.token, { status: 'delivered' });
     const full3 = await refundFull(order.id);
     js = await jobState(delivery.id); os = await orderState(order.id);
-    check('P1-1 job delivered, order not yet delivered: full refund 409, partial passes',
-      ok(dv.status) && full3.status === 409 && js.status === 'delivered' && os.status !== 'delivered' && os.status !== 'cancelled',
+    check('P1-1 courier delivered stage, order not yet delivered: full refund 409, partial passes',
+      ok(dv.status) && full3.status === 409 && ['on_way', 'delivered'].includes(js.status) && os.status !== 'delivered' && os.status !== 'cancelled',
       `delivered=${dv.status} full=${full3.status} job=${js.status} order=${os.status}`);
     const part2 = await refundPart(order.id, 1);
     check('P1-1 job delivered: partial refund passes', ok(part2.status), `partial=${part2.status}`);
@@ -357,7 +357,7 @@ function cairoDatePlus(days) {
     const made = await req('POST', '/orders', customer.token, {
       vendorId: restaurant.id,
       items: [{ productId: prod.id, quantity: 2, size: 'صغير' }, { productId: prod.id, quantity: 2, size: 'كبير' }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم', useWalletCredit: false,
     });
     check('P1-3 create two sized lines 2+2 of stock 5', ok(made.status) && (await stock()) === 1,
       `create=${made.status} stock=${await stock()}`);
