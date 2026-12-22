@@ -147,6 +147,7 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
         await req('POST', '/couriers/me/location', courier.token, {
           lat: 30.75,
           lng: 31.45,
+          accuracy: 10,
         })
       ).status,
     ).toBe(403);
@@ -241,6 +242,7 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     const gps = await req('POST', '/couriers/me/location', courier.token, {
       lat: 30.751,
       lng: 31.451,
+      accuracy: 10,
     });
     expect([200, 201]).toContain(gps.status);
     expect((await myRow()).courierLat).not.toBeNull();
@@ -397,6 +399,7 @@ describe('جولة 1 فريق 5: مندوب حر — موقع حي بعد الت
     const gps = await req('POST', '/couriers/me/location', courier.token, {
       lat: 30.75,
       lng: 31.45,
+      accuracy: 10,
     });
     expect([200, 201]).toContain(gps.status);
     // ولا مهام جديدة: المجمّع مقفول على الموقوف.

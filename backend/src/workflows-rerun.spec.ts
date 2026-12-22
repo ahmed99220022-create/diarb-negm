@@ -359,7 +359,7 @@ describe('workflows rerun — source pins (tx claims)', () => {
     expect(svcReq).toContain("lock: { mode: 'pessimistic_write' }");
     const commerce = SRC('commerce/commerce.module.ts');
     expect(commerce).toContain(
-      'const zeroTotalService = (quotedPrice ?? Number(product.price)) === 0;',
+      'const zeroTotalService =\n      (quotedPrice ?? Number(product.price)) +',
     );
   });
 });

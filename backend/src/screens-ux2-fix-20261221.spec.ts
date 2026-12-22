@@ -36,8 +36,8 @@ describe('P0 second layer: listResources orderBy property name', () => {
   });
 
   it('keeps the abdaa000 ::text casts (no duplicate port needed)', () => {
-    expect(commerce).toContain(`'v.id::text = r."vendorId"'`);
-    expect(commerce).toContain(`'c.id::text = v."categoryId"'`);
+    expect(commerce).toContain(`'v.id::text = r."vendorId"::text'`);
+    expect(commerce).toContain(`'c.id::text = v."categoryId"::text'`);
   });
 });
 

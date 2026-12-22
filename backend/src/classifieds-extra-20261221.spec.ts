@@ -58,14 +58,14 @@ function opsSvc(ads: Row[], vendors: Row[], creators: Row[]) {
     find: () =>
       Promise.resolve([
         { id: CARS, slug: 'cars', isActive: true },
-        { id: ESTATE, slug: 'real-estate', isActive: true },
+        { id: ESTATE, slug: 'events', isActive: true },
         { id: CLASSIFIEDS, slug: 'classifieds', isActive: true },
       ]),
     findOne: ({ where }: { where: { id?: string; slug?: string } }) =>
       Promise.resolve(
         [
           { id: CARS, slug: 'cars', isActive: true },
-          { id: ESTATE, slug: 'real-estate', isActive: true },
+          { id: ESTATE, slug: 'events', isActive: true },
           { id: CLASSIFIEDS, slug: 'classifieds', isActive: true },
         ].find((c) => c.id === where.id || c.slug === where.slug) ?? null,
       ),
@@ -528,6 +528,7 @@ const jobVendor = (status: string): Row => ({
   nameAr: 'شركة',
   ownerId: 'vendor-owner',
   status,
+  categoryId: 'cat-1',
   activationState: 'active',
   trialEndsAt: null,
   pendingTerms: null,
@@ -689,6 +690,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
           save: (x: Row) => Promise.resolve(Object.assign(x, { id: 'vr-1' })),
         }),
     };
+    svc.people = { assertVendorActivated: () => Promise.resolve(undefined) };
     svc.customerPersonOf = () =>
       Promise.resolve({ name: 'عميل', gender: null });
     svc.notify = () => Promise.resolve(undefined);
@@ -703,7 +705,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
       resourceId: '44444444-4444-4444-8444-444444444444',
       date: addCalendarDays(today, 2),
       startTime: '17:00',
-      purpose: 'meeting',
+      purpose: 'viewing',
     } as never);
     expect((out as Row).id).toBe('vr-1');
     expect(queries.some((q) => q.includes('pg_advisory_xact_lock'))).toBe(true);
@@ -716,7 +718,7 @@ describe('P1-5/P2-7: viewing advisory lock + horizon', () => {
         resourceId: '44444444-4444-4444-8444-444444444444',
         date: addCalendarDays(today, 120),
         startTime: '17:00',
-        purpose: 'meeting',
+        purpose: 'viewing',
       } as never),
     );
     expect(statusOf(err)).toBe(400);

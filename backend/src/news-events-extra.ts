@@ -50,14 +50,18 @@ export function normalizeArabicName(name: string): string {
  *  elsewhere it is refused outright at approval/rename time. */
 export const RESERVED_OFFICIAL_FRAGMENTS = [
   'رياسه مركز ومدينه',
+  'رياسه مركز مدينه',
   'مجلس مدينه',
+  'مجلس محلي',
   'الوحده المحليه',
   'مديريه',
-  'محافظه الشرقيه',
+  'محافظه',
+  'محافظ',
+  'حكومه',
+  'داخليه',
   'وزاره',
   'النيابه',
-  'قسم شرطه',
-  'مركز شرطه',
+  'شرطه',
   'مستشفي ديرب نجم المركزي',
   'هييه البريد',
   'مكتب بريد',
@@ -65,11 +69,53 @@ export const RESERVED_OFFICIAL_FRAGMENTS = [
   'السجل المدني',
   'اداره المرور',
   'مصلحه الضرائب',
+  // ADV8 P1-N1b: Latin spellings in nameAr itself («Ministry of
+  // Health Diarb Negm») claimed the same official trust.
+  'ministry',
+  'directorate',
+  'city council',
+  'local council',
+  'municipality',
+  'governorate',
+  'government',
+  'police',
+  'public prosecution',
+  'civil registry',
+  'traffic department',
+  'post office',
 ] as const;
 
+/** ADV8 P1-N1b: fold the definite article (and its وال/بال/لل
+ *  compounds) off every token before fragment matching, so
+ *  «مجلس المدينة» / «المحافظة» / «الحكومة» / «الشرطة» cannot slip
+ *  past fragments written without «ال». Applied to BOTH the name
+ *  and the fragments, so «الوحدة المحلية» still matches. A token
+ *  too short to strip safely is kept as-is. */
+export function foldDefiniteArticles(normalized: string): string {
+  return normalized
+    .split(' ')
+    .map((tok) => {
+      for (const prefix of ['وال', 'بال', 'فال', 'كال', 'لل', 'ال']) {
+        if (tok.startsWith(prefix) && tok.length - prefix.length >= 3) {
+          return tok.slice(prefix.length);
+        }
+      }
+      return tok;
+    })
+    .join(' ');
+}
+
 export function hasReservedOfficialName(name: string): boolean {
-  const n = normalizeArabicName(name);
-  return RESERVED_OFFICIAL_FRAGMENTS.some((f) => n.includes(f));
+  const tokens = foldDefiniteArticles(normalizeArabicName(name))
+    .split(' ')
+    .filter(Boolean);
+  return RESERVED_OFFICIAL_FRAGMENTS.some((f) => {
+    const frag = foldDefiniteArticles(normalizeArabicName(f))
+      .split(' ')
+      .filter(Boolean);
+    if (!frag.length || frag.length > tokens.length) return false;
+    return tokens.some((_, i) => frag.every((t, j) => tokens[i + j] === t));
+  });
 }
 
 /** Sections whose approved activities carry official trust. */

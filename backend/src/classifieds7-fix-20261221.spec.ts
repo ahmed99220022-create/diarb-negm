@@ -231,6 +231,7 @@ describe('adv7 P1-1/P1-3: ledger moves with status, same-status heals', () => {
     expect(res.healed).toBe(true);
     expect(payments).toHaveLength(1);
     expect(payments[0].amount).toBe(200);
+    expect(payments[0].source).toBe('live');
     expect(ads[0].paymentStatus).toBe('verified');
     // Idempotent: a second heal changes nothing.
     const again = await applyAdReview(null, env, {
@@ -274,7 +275,9 @@ describe('adv7 P2 pins', () => {
 
   it('P2-3: activeAds batches until the serving page fills', () => {
     const ops = src('ops/ops.module.ts');
-    expect(ops).toContain('MAX_BATCHES = 40');
+    // adv8 P2-9 superseded the flat 40-batch cap (need + 20k
+    // candidates, explicit scanTruncated).
+    expect(ops).toContain('const MAX_CANDIDATES = need + 20000;');
     expect(ops).toContain('collectAll: true');
     expect(ops).not.toContain('pg.skip + pg.take + 2000');
   });
@@ -322,7 +325,28 @@ describe('adv7 P2 pins', () => {
     expect(reply.indexOf('اكتب ردك الأول')).toBeLessThan(
       reply.indexOf('this.limiter.reserve'),
     );
-    expect(ops).toContain('translate(a."receiptNumber"');
+    // adv8 P1-1 superseded the SQL translate() candidate query
+    // (exotic-digit evasion) with the stored receiptNumberNorm.
+    expect(ops).toContain('a."receiptNumberNorm" = :norm');
+  });
+
+  it('proof races: heal insert is ON CONFLICT; report dedupe rechecked in-tx', () => {
+    // Live proof 2026-12-21: heal x8 gave one 500 (catching the UQ
+    // violation aborted the PG tx) and dup reports x6 minted 6
+    // open rows (check-then-insert). Both are pinned here; the
+    // live race proof is in the classifieds7 proof report.
+    const core = src('ad-review-tx.ts');
+    expect(core).toContain('.orIgnore()');
+    // tsc regression (2026-12-22): the heal row must stay typed
+    // against AdPayment so `source` keeps its 'live'|'backfill'
+    // union on both insert paths — jest transpiles without
+    // type-checking, so only tsc + this pin catch a widening.
+    expect(core).toContain(
+      "'adId' | 'vendorId' | 'amount' | 'paidAt' | 'source'",
+    );
+    const reports = src('reports/reports.module.ts');
+    expect(reports).toContain('report-open:${user.id}:${dto.kind}:${targetId}');
+    expect(reports).toContain('racedDup');
   });
 
   it('entities referenced by the shared core exist', () => {

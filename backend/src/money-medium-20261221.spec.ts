@@ -656,7 +656,18 @@ describe('low — wallet spendable excludes held/disputed', () => {
       },
     ];
     Object.assign(svc, {
-      ledger: { find: () => Promise.resolve(entries) },
+      ledger: {
+        find: () => Promise.resolve(entries),
+        findAndCount: () => Promise.resolve([entries, entries.length]),
+      },
+      ds: {
+        query: (sql: string) =>
+          Promise.resolve(
+            sql.includes('JOIN refund_requests')
+              ? [{ vendorId: VID, bal: '100.00' }]
+              : [{ vendorId: VID, bal: '140.00', vendorName: 'نشاط' }],
+          ),
+      },
       vendors: { find: () => Promise.resolve([{ id: VID, nameAr: 'نشاط' }]) },
       refunds: {
         find: (opts: { where: unknown }) =>
@@ -903,6 +914,8 @@ describe('low — rejected customer image cannot prove dues for another', () => 
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     try {
       const port = (server.address() as { port: number }).port;
+      process.env.SUPABASE_URL = `http://127.0.0.1:${port}`;
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-key';
       const svc = Object.create(PeopleService.prototype) as Record<
         string,
         unknown
@@ -921,7 +934,7 @@ describe('low — rejected customer image cannot prove dues for another', () => 
             checkDuesReceiptPhotoHash: (...a: unknown[]) => Promise<unknown>;
           }
         ).checkDuesReceiptPhotoHash(
-          `http://127.0.0.1:${port}/x.jpg`,
+          `http://127.0.0.1:${port}/storage/v1/object/photos-private/receipt/${UID}/11111111-1111-4111-8111-111111111111.jpg`,
           VID,
           UID,
           true,

@@ -143,6 +143,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
   let owner: ApiRow;
   let vendor: ApiRow;
   let product: ApiRow;
+  let serviceProduct: ApiRow;
   let customer: ApiRow;
   let emp: ApiRow;
   let empR: ApiRow; // empR: receipts only, no payments.view
@@ -440,6 +441,23 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     });
     expect([200, 201]).toContain(p.status);
     product = p.body;
+    // P0-1: service bookings need a kind='service' row — the
+    // physical product above is refused by design.
+    const sp = await req(
+      'POST',
+      `/vendors/${vendor.id}/products`,
+      owner.token,
+      {
+        description: 'وصف خدمة اختبار',
+        nameAr: 'خدمة تحقق مالي',
+        categoryId: cats['pharmacies'],
+        price: 100,
+        stock: 50,
+        kind: 'service',
+      },
+    );
+    expect([200, 201]).toContain(sp.status);
+    serviceProduct = sp.body;
     customer = await freshCustomer('زبون تحقق مالي فكرة واحد');
     emp = await freshCustomer('موظف تحقق مالي فكرة واحد');
     empR = await freshCustomer('موظف إيصالات تحقق مالي');
@@ -544,12 +562,15 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
   async function bookingWithReceipt(days: number, timeSlot: string) {
     const bk = await req('POST', '/bookings/service', customer.token, {
       vendorId: vendor.id,
-      productId: product.id,
+      productId: serviceProduct.id,
       date: datePlus(days),
       timeSlot,
       paymentMethod: 'instapay',
     });
-    expect([200, 201]).toContain(bk.status);
+    if (![200, 201].includes(bk.status))
+      throw new Error(
+        `service booking ${bk.status}: ${JSON.stringify(bk.body).slice(0, 500)}`,
+      );
     expect(Number(bk.body.totalPrice)).toBe(100);
     const rc = await req(
       'POST',

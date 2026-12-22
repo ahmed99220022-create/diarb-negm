@@ -159,7 +159,11 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(s).not.toMatch(/^\s*exit\s+0\s*$/m);
     expect(s).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     for (const m of s.matchAll(/^\s*if:\s*(.+)$/gm)) {
-      expect(m[1].trim()).toBe('always()');
+      expect([
+        'always()',
+        "always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))",
+        "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+      ]).toContain(m[1].trim());
     }
     expect(s).not.toContain('when: on_fail');
     for (const m of s.matchAll(/^\s*when:\s*(.+)$/gm)) {
@@ -169,6 +173,9 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
     expect(s).not.toContain('branches-ignore');
     expect(s).not.toMatch(/\bset\s+\+e\b/);
+    // Gate-trigger job conditions contain `|| startsWith(...)` —
+    // a YAML condition, not a shell swallow.
+    s = s.replace(/^\s*if:.*startsWith.*$/gm, '');
     for (const m of s.matchAll(/\|\|\s*(\S)/g)) {
       expect(['{', '(']).toContain(m[1]);
     }
@@ -403,15 +410,58 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     // already stale at 0bd398d7 with 4 in file). Each is named and
     // sits beside its hard gate (prod audit high+, Trivy fixable
     // HIGH/CRITICAL on both images); a fifth anywhere fails.
-    expect(gh.match(/continue-on-error/g)).toHaveLength(4);
-    for (const name of [
+    // Semantic-stage4 P2-S4-6a: continue-on-error is bound to its
+    // STEP, not merely counted — moving it onto a hard-gate step
+    // (and off a report-only one) used to pass green.
+    const reportOnly = [
       'npm audit — production deps moderate+ (report only)',
       'npm audit — all deps incl. dev (report only)',
       'Trivy MEDIUM + unfixed report (non-blocking)',
       'Trivy filesystem scan (vuln+secret+misconfig, report only)',
-    ])
-      expect(gh).toContain(name);
+    ];
+    const stepBlocks = (yaml: string): Array<{ name: string; body: string }> => {
+      const parts = yaml.split(/^ {6}- name: /m).slice(1);
+      return parts.map((part) => ({
+        name: part.split('\n')[0].trim(),
+        body: part,
+      }));
+    };
+    const reportOnlyBound = (yaml: string): boolean => {
+      const steps = stepBlocks(yaml);
+      if ((yaml.match(/continue-on-error/g) ?? []).length !== 4) return false;
+      return steps.every((st) =>
+        reportOnly.includes(st.name)
+          ? st.body.includes('continue-on-error: true')
+          : !st.body.includes('continue-on-error'),
+      );
+    };
+    expect(reportOnlyBound(gh)).toBe(true);
+    for (const name of reportOnly)
+      expect(stepBlocks(gh).some((st) => st.name === name)).toBe(true);
+    // Negative: relocate continue-on-error from a report-only step
+    // to the hard prod-audit gate — count/names unchanged, binding
+    // broken, must fail.
+    const mutated = gh
+      .replace(
+        '- name: npm audit — production deps (hard gate, high+)',
+        '- name: npm audit — production deps (hard gate, high+)\n        continue-on-error: true',
+      )
+      .replace(
+        /(- name: npm audit — production deps moderate\+ \(report only\)[\s\S]*?)\n {8}continue-on-error: true/,
+        '$1',
+      );
+    expect(mutated).not.toBe(gh);
+    expect(reportOnlyBound(mutated)).toBe(false);
     expect(cc).not.toContain('continue-on-error');
+    // Semantic-stage4 P2-S4-6c: the CHROME_BIN fallback allowlist
+    // above is only sound while `test -n` IMMEDIATELY follows the
+    // export — bind them adjacently, with a mutation negative.
+    const chromeBound = (yaml: string): boolean =>
+      /export CHROME_BIN="[^"\n]*"\n {10}test -n "\$CHROME_BIN"/.test(yaml);
+    expect(chromeBound(gh)).toBe(true);
+    expect(
+      chromeBound(gh.replace('test -n "$CHROME_BIN"', 'true # test removed')),
+    ).toBe(false);
   });
 
   it('ADV4 P2-4: any skipped/todo unit test fails both unit jobs', () => {
@@ -421,9 +471,13 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     }
   });
 
-  it('GitHub Actions runs Python FULL by default (not opt-in, not conditional)', () => {
+  it('GitHub Actions runs Python FULL on every gate trigger', () => {
     const py = block(gh, 'python-full', 2);
-    expect(py).not.toMatch(/^ {4}if:/m); // job-level condition only; step-level if: always() is fine
+    // Gate triggers = manual dispatch + ci-* branches; main/PR
+    // pushes run the lighter jobs only (documented in ci.yml).
+    expect(py).toContain(
+      "if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+    );
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
@@ -455,6 +509,7 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
       'UNIT_RESULT',
       'FRONTEND_RESULT',
       'PYTHON_FULL_RESULT',
+      'SUPPLYCHAIN_RESULT',
       'E2E_RESULT',
       'SUPPLYCHAIN_RESULT',
     ]) {
@@ -499,11 +554,16 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
     expect(gh).not.toMatch(/^\s*tags(-ignore)?:/m);
     expect(gh).not.toMatch(/if:\s*(\$\{\{\s*)?false/);
     for (const m of gh.matchAll(/^\s*if:\s*(.+)$/gm)) {
-      expect(m[1].trim()).toBe('always()');
+      expect([
+        'always()',
+        "always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-'))",
+        "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
+      ]).toContain(m[1].trim());
     }
-    // Exactly one job-level if: in the whole workflow (summary's).
-    expect(gh.match(/^ {4}if:/gm)).toHaveLength(1);
-    expect(block(gh, 'summary', 2)).toContain('    if: always()');
+    // Exactly three job-level ifs: e2e + summary + python-full,
+    // all the documented gate-trigger condition.
+    expect(gh.match(/^ {4}if:/gm)).toHaveLength(3);
+    expect(block(gh, 'summary', 2)).toContain('    if: always() &&');
     // CircleCI: every workflow job (lint/unit/frontend/e2e/
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.

@@ -1,6 +1,6 @@
 -- ultimate-db-hardening.sql — FK + CHECK hardening, phase 2.
 --
--- WHAT: 23 foreign keys for the uuid-typed relationship columns
+-- WHAT: 36 foreign keys (adv8 P2-6: was '23', stale) for the uuid-typed relationship columns
 -- (class B in fk-classification.json) + domain CHECK constraints
 -- (money >= 0, percent 0..100, lat/lng ranges, stars 1..5, ...).
 -- Every constraint is added NOT VALID: existing rows are NOT scanned
@@ -117,6 +117,20 @@ BEGIN
   FOR ck IN
     SELECT * FROM (VALUES
       ('products', 'price', '"price" >= 0', 'CK_dbh_products_price'),
+      ('products', 'stock', '"stock" >= 0', 'CK_dbh_products_stock'),
+      ('products', 'sortOrder', '"sortOrder" >= 0', 'CK_dbh_products_sortOrder'),
+      ('products', 'serviceDurationMinutes', '"serviceDurationMinutes" >= 0', 'CK_dbh_products_serviceDurationMinutes'),
+      ('products', 'depositAmount', '"depositAmount" >= 0', 'CK_dbh_products_depositAmount'),
+      ('orders', 'couponValue', '"couponValue" >= 0', 'CK_dbh_orders_couponValue'),
+      ('bookable_resources', 'seats', '"seats" >= 0', 'CK_dbh_bookable_resources_seats'),
+      ('bookable_resources', 'maxBookingHours', '"maxBookingHours" >= 0', 'CK_dbh_bookable_resources_maxBookingHours'),
+      ('bookings', 'guests', '"guests" >= 0', 'CK_dbh_bookings_guests'),
+      ('bookings', 'durationMinutes', '"durationMinutes" >= 0', 'CK_dbh_bookings_durationMinutes'),
+      ('bookings', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_bookings_walletCreditApplied'),
+      ('coupons', 'maxUses', '"maxUses" >= 0', 'CK_dbh_coupons_maxUses'),
+      ('coupons', 'maxUsesPerUser', '"maxUsesPerUser" >= 0', 'CK_dbh_coupons_maxUsesPerUser'),
+      ('coupons', 'minSubtotal', '"minSubtotal" >= 0', 'CK_dbh_coupons_minSubtotal'),
+      ('booking_waitlist', 'durationMinutes', '"durationMinutes" >= 0', 'CK_dbh_booking_waitlist_durationMinutes'),
       ('card_gateway_checkout_sessions', 'amountMinor', '"amountMinor" > 0', 'CK_dbh_card_session_amount'),
       ('card_gateway_checkout_sessions', 'refundedMinor', '"refundedMinor" >= 0', 'CK_dbh_card_session_refunded'),
       ('card_gateway_checkout_sessions', 'disputedMinor', '"disputedMinor" >= 0', 'CK_dbh_card_session_disputed'),

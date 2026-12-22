@@ -7,6 +7,7 @@ import { activationPowersOn, mergeFeeChangeTerms } from './vendor-activation';
 import {
   MAX_QUANTITY,
   quantityWithinLimit,
+  quantityValidForUnit,
   orderTotalWithinLimit,
 } from './product-quantity';
 import { orderMoneyCollected } from './refund-rules';
@@ -104,7 +105,11 @@ describe('R3-D201 حد الكمية الموحّد', () => {
     expect(quantityWithinLimit(1000000)).toBe(true);
     expect(quantityWithinLimit(10000)).toBe(true);
     expect(quantityWithinLimit(0)).toBe(false);
-    expect(quantityWithinLimit(0.5)).toBe(false);
+    // Food-extra F-14: fractional kilo/liter in 0.001 steps is
+    // within the outer bound; piece units still require whole.
+    expect(quantityWithinLimit(0.5)).toBe(true);
+    expect(quantityValidForUnit(0.5, 'kilo')).toBe(true);
+    expect(quantityValidForUnit(0.5, 'piece')).toBe(false);
   });
   it('إجمالي فوق سقف numeric(10,2) مرفوض قبل الكتابة', () => {
     expect(orderTotalWithinLimit(99999999.99)).toBe(true);

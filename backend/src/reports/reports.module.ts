@@ -52,7 +52,11 @@ import {
   AdPayment,
   Category,
 } from '../entities';
-import { applyAdReview, applyAdReviewInTx } from '../ad-review-tx';
+import {
+  applyAdReview,
+  applyAdReviewInTx,
+  isMergedAdsVendor,
+} from '../ad-review-tx';
 import type { EntityManager } from 'typeorm';
 import { PushModule, PushService } from '../push/push.module';
 import {
@@ -253,7 +257,19 @@ export class ReportsService {
         : null;
       // The merged classifieds activity is platform-owned; its
       // owner reporting a resident ad is moderation, not self-report.
-      if (adVendor && adVendor.nameAr !== 'الإعلانات المبوبة')
+      // adv8 P2-6: merged = name AND classifieds category (the rule
+      // everywhere else) — a same-named vendor in another section is
+      // a real advertiser and may not report his own ad.
+      if (
+        adVendor &&
+        !(
+          typeof this.ds?.getRepository === 'function' &&
+          (await isMergedAdsVendor(
+            { getRepository: (e) => this.ds.getRepository(e) } as never,
+            adVendor,
+          ))
+        )
+      )
         targetOwnerIds.push(adVendor.ownerId);
     } else {
       // R55: a non-UUID targetId must 404, never reach Postgres as a uuid cast and 500.
@@ -295,7 +311,7 @@ export class ReportsService {
     // adv5 P2-2: RP-(101+count) duplicated under concurrency and
     // after deletions. Mint under an advisory lock from the max
     // existing number; UQ_reports_no is the DB backstop.
-    const mint = async (): Promise<Report> => {
+    const mint = async (): Promise<{ report: Report; deduped: boolean }> => {
       const run = async (
         repo: Repository<Report>,
         query?: (sql: string, params?: unknown[]) => Promise<unknown>,
@@ -328,17 +344,37 @@ export class ReportsService {
       };
       if (typeof this.ds?.transaction === 'function') {
         return this.ds.transaction(async (tx) => {
+          // adv8 P2-6: the open-duplicate check is re-run INSIDE
+          // the transaction under a per-(reporter,kind,target)
+          // advisory lock — two concurrent submits used to both
+          // pass the pre-check and create two open reports + two
+          // admin notifications. UQ_reports_open_dup is the DB
+          // backstop. Lock order: dup lock, then number lock.
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `user-report-open:${user.id}:${dto.kind}:${targetId}`,
+          ]);
+          const dup = await tx.getRepository(Report).findOne({
+            where: {
+              reporterId: user.id,
+              kind: dto.kind,
+              targetId,
+              status: 'new',
+            },
+          });
+          if (dup) return { report: dup, deduped: true };
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             'user-report-number',
           ]);
-          return run(tx.getRepository(Report), (sql, params) =>
+          const report = await run(tx.getRepository(Report), (sql, params) =>
             tx.query(sql, params),
           );
+          return { report, deduped: false };
         });
       }
-      return run(this.reports);
+      return { report: await run(this.reports), deduped: false };
     };
-    const r = await mint();
+    const { report: r, deduped: mintDeduped } = await mint();
+    if (mintDeduped) return { ...presentReport(r), deduped: true };
     await this.notifyAdmins(
       'report',
       'بلاغ جديد بانتظار مراجعتك',
@@ -400,10 +436,17 @@ export class ReportsService {
     // every action, and the reporter may not decide his own report.
     await assertNotSelfDealing(this.ds, user, r.reporterId);
     {
+      // adv8 P1-3: the ad's CREATOR may not decide a report on his
+      // own ad (dismiss included) — a resident ad sits under the
+      // platform-owned merged activity, so the vendor-owner check
+      // below never saw him. Same rule reviewAd applies.
+      const targetAd =
+        r.kind === 'ad'
+          ? await this.ads.findOne({ where: { id: r.targetId } })
+          : null;
+      if (targetAd) await assertNotSelfDealing(this.ds, user, targetAd.createdById);
       const targetVendorId =
-        r.kind === 'content'
-          ? r.targetId
-          : (await this.ads.findOne({ where: { id: r.targetId } }))?.vendorId;
+        r.kind === 'content' ? r.targetId : targetAd?.vendorId;
       const targetVendor = targetVendorId
         ? await this.vendors.findOne({ where: { id: targetVendorId } })
         : null;

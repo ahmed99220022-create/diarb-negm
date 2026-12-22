@@ -29,6 +29,8 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  Max,
+  Min,
   IsString,
   MaxLength,
 } from 'class-validator';
@@ -196,6 +198,10 @@ export class ImportOptionsBodyDto {
   @IsOptional() @Allow() onlyRows?: unknown;
   @IsOptional() @Allow() duplicateStrategy?: unknown;
   @IsOptional() @Allow() fingerprint?: unknown;
+  // p2-excel 2026-12-22: confirm sends idempotencyKey; undeclared,
+  // whitelist stripped it and EVERY confirm 400'd (EX-P1-2 guard
+  // could never be satisfied over HTTP, UI included).
+  @IsOptional() @Allow() idempotencyKey?: unknown;
   @IsOptional() @Allow() allowDuplicates?: unknown;
 }
 
@@ -364,11 +370,22 @@ export class CategoryTiersBodyDto {
     size?: string;
     amount: number;
   }>;
+  // Accepted for API compatibility (mutations5); stage6 union keeps
+  // the stricter rule: an empty tier list is rejected regardless.
+  @IsOptional() @IsBoolean() confirmEmpty?: boolean;
 }
 
 export class VendorFeesBodyDto {
   @IsOptional() @coerceNumber() @IsNumber() amountMonthly?: number;
-  @IsOptional() @coerceNumber() @IsNumber() commissionPercent?: number;
+  // Semantic-stage4 P2-S4-9b: same ceiling as delivery companies
+  // (0-100, max 2 decimals) — 12.345 must not pass for a vendor
+  // activity while a company rejects it.
+  @IsOptional()
+  @coerceNumber()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(64) revenueModel?: string;
   @IsOptional() @IsString() @MaxLength(64) effectiveDate?: string;
 }

@@ -34,14 +34,16 @@ describe('P1-1 uuid = varchar joins are cast', () => {
     }
   });
   it('the four reported routes carry the cast', () => {
-    expect(src('jobs/jobs.module.ts')).toContain('v.id::text = j."vendorId"');
+    expect(src('jobs/jobs.module.ts')).toContain(
+      'v.id::text = j."vendorId"::text',
+    );
     expect(src('commerce/commerce.module.ts')).toContain(
-      "leftJoin(Vendor, 'v', 'v.id::text = r.\"vendorId\"')",
+      "leftJoin(Vendor, 'v', 'v.id::text = r.\"vendorId\"::text')",
     );
     expect(src('ops/ops.module.ts')).toContain(
-      "leftJoin('users', 'u', 'u.id::text = e.\"userId\"')",
+      "leftJoin('users', 'u', 'u.id::text = e.\"userId\"::text')",
     );
-    expect(src('ops/ops.module.ts')).toContain('a.id::text = p."adId"');
+    expect(src('ops/ops.module.ts')).toContain('a.id::text = p."adId"::text');
   });
 });
 

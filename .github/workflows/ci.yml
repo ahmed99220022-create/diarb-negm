@@ -115,7 +115,7 @@ jobs:
         run: npm run build
       - name: Unit tests
         run: >-
-          NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
+          NODE_OPTIONS='--max-old-space-size=4096'
           ./node_modules/.bin/jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
       - name: Summary
         if: always()

@@ -122,9 +122,15 @@ export function statusAr(status: string | null | undefined): string {
 }
 
 export const ROLE_AR: Record<string, string> = {
+  // i18n8 P2-7: aligned with the frontend ROLE_AR — 'owner' is the
+  // platform owner everywhere; a business owner is 'vendor'.
   admin: 'مالك المنصة',
-  owner: 'صاحب النشاط',
+  owner: 'مالك المنصة',
   vendor: 'صاحب نشاط',
+  delivery_company: 'شركة توصيل',
+  company: 'شركة توصيل',
+  guest: 'زائر',
+  user: 'مستخدم',
   customer: 'عميل',
   courier: 'مسؤول توصيل',
   employee: 'موظف',

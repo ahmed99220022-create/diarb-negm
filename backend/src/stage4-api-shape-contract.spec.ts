@@ -1,0 +1,73 @@
+// Stage4 union API-shape contract (2026-12-22).
+//
+// The external full gate on 262b790d failed with
+// `resources.body.find is not a function` (x14), `vendors.body.find`
+// (x5) and Python `KeyError: 0` at resources[0]. Root cause was NOT
+// a pagination envelope: the documented contract (pagination.ts,
+// API.md, frontend Array.isArray reads) is a bare array, and the
+// endpoints were returning 500 error objects instead:
+//   1. GET /resources — listResources ordered by the quoted column
+//      'r."createdAt"' while joining + take/skip; TypeORM's DISTINCT
+//      pagination subquery rewrote it to distinctAlias.r_"createdAt"
+//      (does not exist) -> 500 for every non-admin read.
+//   2. GET /vendors?q= — owner search compared u.id::text to
+//      v."ownerId", but vendors.ownerId is a uuid column
+//      (text = uuid -> 500). Same class in admin reports:
+//      v."ownerId" = u.id::text and pv.id::text = p."vendorId"
+//      (products.vendorId is uuid too).
+// These pins keep the fixed forms; the live shape itself is proven
+// by the e2e suites + test-e2e.py array assertions.
+import * as fs from 'fs';
+import * as path from 'path';
+
+const read = (rel: string) =>
+  fs.readFileSync(path.join(__dirname, rel), 'utf-8');
+
+describe('stage4 API shape contract', () => {
+  const commerce = read('commerce/commerce.module.ts');
+  const catalog = read('catalog/catalog.module.ts');
+  const admin = read('admin/admin.module.ts');
+  const html = read('../../frontend/index.html');
+
+  it('listResources orders by property path, never the quoted column', () => {
+    const i = commerce.indexOf('async listResources(');
+    expect(i).toBeGreaterThan(-1);
+    const body = commerce.slice(i, i + 7000);
+    expect(body).toContain(".orderBy('r.createdAt', 'ASC')");
+    expect(body).not.toContain('.orderBy(\'r."createdAt"\'');
+  });
+
+  it('listResources public gate mirrors resourcePubliclyVisible (gov/news hidden)', () => {
+    const i = commerce.indexOf('async listResources(');
+    const body = commerce.slice(i, i + 7000);
+    // Stage6 union: HEAD parameterises the directory slugs
+    // (c.slug NOT IN (:...dirSlugs) with government/news bound) —
+    // same exclusion, stricter than the literal form.
+    expect(body).toMatch(/c\.slug NOT IN \(:\.\.\.dirSlugs\)/);
+    expect(body).toContain("dirSlugs: ['government', 'news']");
+    expect(body).toContain('v.status = :approved');
+    expect(body).toContain('activityFrozen');
+  });
+
+  it('vendors owner search casts the uuid ownerId to text', () => {
+    expect(catalog).toContain('u.id::text = v."ownerId"::text');
+    expect(catalog).not.toMatch(/u\.id::text = v\."ownerId"(?!::text)/);
+  });
+
+  it('admin reports cast uuid ownerId/vendorId to text', () => {
+    expect(admin).toContain('v."ownerId"::text = u.id::text');
+    expect(admin).not.toMatch(/pv\.id::text = p\."vendorId"(?!::text)/);
+    expect(admin).toContain('pv.id::text = p."vendorId"::text');
+  });
+
+  it('escJs/escU are defined exactly once and escJs is used, not dropped', () => {
+    expect(html.match(/function escJs\(/g)).toHaveLength(1);
+    expect(html.match(/function escU\(/g)).toHaveLength(1);
+    expect((html.match(/escJs\(/g) ?? []).length).toBeGreaterThan(100);
+    // Union invariants from the screens/depths merge stay intact:
+    // no fake-zero money, no empty catch.
+    expect(html).not.toMatch(/egp\([^)]*\|\|\s*0/);
+    expect(html).not.toContain('catch(e){}');
+    expect(html).toContain('function dnCatchLog(');
+  });
+});

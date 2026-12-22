@@ -74,7 +74,7 @@ export function corsOptions(env: NodeJS.ProcessEnv = process.env) {
     credentials: true,
     // Ultimate-infra: let the frontend read the trace id on errors
     // so a user report can quote it (value is an opaque UUID).
-    exposedHeaders: ['X-Request-Id'],
+    exposedHeaders: ['X-Request-Id', 'X-Ads-Scan-Truncated'], // adv8 P2-9: frontend (cross-origin) must read the ads truncation signal
     maxAge: 86400,
   };
 }

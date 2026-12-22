@@ -47,6 +47,7 @@ function makeSvc(opts: {
   role?: string;
   vendor?: VendorRow | null;
   reviewAgg?: { count: string; avg: string };
+  dsQuery?: jest.Mock;
 }) {
   const vendorUpdate = jest.fn().mockResolvedValue(undefined);
   const auditSave = jest
@@ -98,7 +99,10 @@ function makeSvc(opts: {
     repos.audit as unknown as Repository<AuditLog>,
     {} as unknown as Repository<Notification>, // F32: notifications repo (submitReview notify)
     repos.deliveries as unknown as Repository<Delivery>, // order-anything: deliveries repo
-    { getRepository: () => repos.users } as unknown as DataSource, // ds (تفويض كامل)
+    {
+      getRepository: () => repos.users,
+      ...(opts.dsQuery ? { query: opts.dsQuery } : {}),
+    } as unknown as DataSource, // ds (تفويض كامل)
   );
   return { svc, repos, qb, vendorUpdate, auditSave };
 }
@@ -134,6 +138,19 @@ describe('recomputeVendorRating (W5 §10 item 3)', () => {
       { id: VENDOR.id },
       { ratingCount: 1, ratingAvg: 5 },
     );
+  });
+
+  it('UPDATE..RETURNING tuple [rows, affected] is unwrapped (not 0/0)', async () => {
+    // Regression (e2e-rest ratingAvg candidate): TypeORM ds.query
+    // returns [rows, affectedCount] for UPDATE..RETURNING; reading
+    // rows[0] off the tuple made every submit/recompute response
+    // ratingAvg/ratingCount 0 while the vendor row was correct.
+    const dsQuery = jest
+      .fn()
+      .mockResolvedValue([[{ ratingCount: 1, ratingAvg: '5.00' }], 1]);
+    const { svc } = makeSvc({ dsQuery });
+    const r = await svc.recomputeVendorRating(VENDOR.id);
+    expect(r).toEqual({ ratingAvg: 5, ratingCount: 1 });
   });
 
   it('average is rounded to two decimals', async () => {

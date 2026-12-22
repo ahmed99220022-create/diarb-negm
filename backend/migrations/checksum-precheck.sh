@@ -46,8 +46,10 @@ q() { psql "$DB_URL" -v ON_ERROR_STOP=1 -q -t -A -c "$1"; }
 q "SELECT 1;" >/dev/null || { echo "PRECHECK FAILED: cannot connect/query" >&2; exit 2; }
 
 # Chain list parsed from run-all.sh (single source of truth).
+# adv8 P2-7: dedupe dual-listed files (platform-backup,
+# rls-deny-all-tables) -- each file is checked/reported once.
 mapfile -t CHAIN < <(sed -n '/^FILES=(/,/^)/p; /^CONVERGENT=(/,/^)/p' "$DIR/run-all.sh" \
-  | grep -oE '[A-Za-z0-9_.-]+\.sql')
+  | grep -oE '[A-Za-z0-9_.-]+\.sql' | awk '!seen[$0]++')
 GATED="remove-estate-listing-fee.sql"
 if [ "${#CHAIN[@]}" -eq 0 ]; then
   echo "PRECHECK FAILED: could not parse chain from run-all.sh" >&2

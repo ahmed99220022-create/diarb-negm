@@ -415,6 +415,11 @@ export const MAINT_PRODUCTS_R8: R8Product[] = [
 /** TEACHERS (frontend) — courses as products. Name = subject + teacher;
  *  description carries teacher / subject / stage / kind + the original
  *  desc. tc4 belongs to b-edu2 (حضانة براعم المستقبل) as the array says. */
+// Cluster-B layer2 (2026-12-22): courses ARE bookable services.
+// Without kind:'service' they seeded as physical products and the
+// P0-1 booking guard refused every lesson booking (resource price
+// 0 + course product rejected) — the seeded lesson flow was dead.
+// The boot heal in catalog.module backfills kind on live rows.
 export const COURSE_PRODUCTS_R8: R8Product[] = [
   {
     bizId: 'b-edu1',
@@ -424,6 +429,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'مدرس رياضيات بخبرة 15 سنة — الحصة ساعتان بمجموعات صغيرة. — المادة: رياضيات — المرحلة: المرحلة الثانوية — النوع: مدرس.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -433,6 +439,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'تأسيس ومحادثة بأسلوب تفاعلي — الحصة 90 دقيقة. — المادة: لغة إنجليزية — المرحلة: المرحلة الإعدادية — النوع: مدرسة.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -442,6 +449,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'مجموعة فيزياء للصف الثالث الثانوي مع اختبارات دورية. — المادة: فيزياء — المرحلة: المرحلة الثانوية — النوع: مركز دروس.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu2',
@@ -451,6 +459,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'يوم تعريفي كامل للطفل وولي الأمر داخل الحضانة (منهج منتسوري). — المادة: تأسيس أطفال — المرحلة: رياض أطفال — النوع: حضانة.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -460,6 +469,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'دورة 8 حصص محادثة للمستوى المتوسط — شهادة حضور. — المادة: لغات — المرحلة: كبار — النوع: دورة تدريبية.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -469,6 +479,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'دورة عملية 6 حصص: فك وتركيب ولحام وتشخيص أعطال. — المادة: تدريب مهني — المرحلة: كبار — النوع: دورة تدريبية.',
     stock: 99,
+    kind: 'service',
   },
 ];
 

@@ -1004,6 +1004,13 @@ describe('adv4 P2-8 + security P2-1 courier cash settlement', () => {
     const audits: Row[] = [];
     Object.assign(svc, {
       orders,
+      // Delivery-extra P2-8 guard reads this.users/this.couriers
+      // (DI-provided in production); the manual fixture must too.
+      users: fakeRepo([
+        { id: 'vend-1', role: 'vendor' },
+        { id: 'courier-1', role: 'courier' },
+      ]),
+      couriers: fakeRepo([{ id: 'courier-1', userId: 'courier-1' }]),
       vendors: fakeRepo([{ id: VID, ownerId: 'vend-1' }]),
       deliveries: fakeRepo([
         { id: 'd1', orderId: OID, courierId: 'courier-1' },

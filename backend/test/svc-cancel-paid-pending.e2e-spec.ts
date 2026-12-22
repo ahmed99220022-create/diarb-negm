@@ -155,12 +155,20 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
       v.nameAr.includes('الشيف'),
     ) as ApiRow;
     expect(vendor).toBeTruthy();
-    const prods = await get(`/vendors/${vendor.id}/products`);
-    expect(prods.status).toBe(200);
-    product = (prods.body as unknown as ApiRow[]).find((p) =>
-      p.nameAr.includes('فراخ'),
-    ) as ApiRow;
-    expect(product).toBeTruthy();
+    // P0-1 guard: /bookings/service only books kind='service' rows —
+    // the seeded فراخ product is kind='product' (400). Create a
+    // service row on the same vendor (vodafone_cash already offered).
+    const created = await req('POST', `/vendors/${vendor.id}/products`, vTok, {
+      nameAr: `خدمة إلغاء حجز ${Date.now()}`,
+      price: 100,
+      kind: 'service',
+      categoryId: vendor.categoryId,
+      stock: 100,
+    });
+    if (![200, 201].includes(created.status))
+      throw new Error(`service product create ${created.status}: ${JSON.stringify(created.body).slice(0, 400)}`);
+    product = created.body as ApiRow;
+    expect(product.id).toBeTruthy();
   }, 120000);
 
   test('receipt pending (unconfirmed): vendor cancel executes, refund 0, no wallet money', async () => {

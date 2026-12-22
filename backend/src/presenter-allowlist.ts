@@ -78,8 +78,10 @@ const ORDER_COMMON = [
   'balancePaidAt',
   'createdAt',
   'updatedAt',
-  'items',
-  'history',
+  // Security8 P2-1: `items`/`history` are NOT raw here — presentOrder
+  // re-adds them through presentOrderItems/presentOrderHistory below,
+  // so nested rows (history.changedBy = actor account id) cannot ride
+  // along raw to every legitimate order reader.
 ] as const;
 // Payment-destination snapshots are re-added by presentOrder in a
 // name-stripped form (payDetailsSnapshot / vendorPaymentDetail are
@@ -143,6 +145,63 @@ export const ORDER_FIELDS: Record<PresenterViewer, string[]> = {
   ]),
   guest: [],
 };
+
+// Security8 P2-1 — nested order rows get their own allowlists.
+// History: status/note/time for every legitimate reader; the actor
+// account id (`changedBy`) and row/order ids are owner-only, exactly
+// like top-level `cancelledBy` (everyone else gets cancelledByName).
+// Items: display/pricing snapshot fields only; `orderId` (redundant)
+// and any future column stay out until listed here.
+export const ORDER_HISTORY_FIELDS = ['status', 'note', 'createdAt'] as const;
+export const ORDER_HISTORY_OWNER_FIELDS = uniq(ORDER_HISTORY_FIELDS, [
+  'id',
+  'orderId',
+  'changedBy',
+]);
+export const ORDER_ITEM_FIELDS = [
+  'id',
+  'productId',
+  'nameSnapshot',
+  'nameSnapshotEn',
+  'priceSnapshot',
+  'quantity',
+  'total',
+  'size',
+  'quantityType',
+  'extrasTotal',
+] as const;
+const ORDER_ITEM_EXTRA_FIELDS = ['code', 'nameAr', 'nameEn', 'price'] as const;
+
+export function presentOrderHistory(
+  history: readonly object[] | null | undefined,
+  viewer: PresenterViewer,
+): Record<string, unknown>[] | undefined {
+  if (viewer === 'guest') return [];
+  if (!Array.isArray(history)) return undefined;
+  const fields =
+    viewer === 'owner' ? ORDER_HISTORY_OWNER_FIELDS : ORDER_HISTORY_FIELDS;
+  return history.map((h) => pickFields(h, fields));
+}
+
+export function presentOrderItems(
+  items: readonly object[] | null | undefined,
+  viewer: PresenterViewer,
+): Record<string, unknown>[] | undefined {
+  if (viewer === 'guest') return [];
+  if (!Array.isArray(items)) return undefined;
+  return items.map((it) => {
+    const out = pickFields(it, ORDER_ITEM_FIELDS);
+    const extras = (it as { extras?: unknown }).extras;
+    out.extras = Array.isArray(extras)
+      ? extras.map((e) =>
+          e && typeof e === 'object'
+            ? pickFields(e as object, ORDER_ITEM_EXTRA_FIELDS)
+            : {},
+        )
+      : null;
+    return out;
+  });
+}
 
 // -------------------------------------------------------------- Booking
 const BOOKING_COMMON = [

@@ -16,8 +16,14 @@ import * as vm from 'vm';
 function evalCode<T>(code: string): T {
   return vm.runInNewContext(code, {}) as T;
 }
+const __escJsSrc =
+  "function escJs(s){ return String(s==null?'':s).replace(/\\\\/g,'\\\\\\\\').replace(/'/g,\"\\\\'\").replace(/\\r/g,'\\\\r').replace(/\\n/g,'\\\\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;'); }";
+const __dnPickContentSrc =
+  "function dnPickContent(ar, en){ return ar || en || ''; }";
 function evalFactory<T>(params: string[], body: string): T {
-  return evalCode<T>(`(function(${params.join(',')}){ ${body} })`);
+  return evalCode<T>(
+    `(function(${params.join(',')}){ ${__escJsSrc}\n${__dnPickContentSrc}\n${body} })`,
+  );
 }
 
 const html = fs.readFileSync(

@@ -24,6 +24,15 @@ passwords, or tokens in a report.
 - npm install scripts are off in CI and Docker builds; only the
   allowlisted native packages (`bcrypt`, `@parcel/watcher`) are
   rebuilt explicitly.
+- The runtime image ships no npm/corepack: after `npm ci` the
+  Dockerfile strips them (CMD/HEALTHCHECK run `node` directly), so
+  CVEs in npm's bundled dependencies (e.g. the 22 HIGH in bundled
+  `tar` 7.5.22 found by Trivy on 2026-12-22) cannot ride into
+  production, and it apk-upgrades `busybox`/`busybox-binsh`/
+  `ssl_client` to a `>=1.38.0-r12` floor (CVE-2026-124747). No
+  `.trivyignore` entries: a HIGH finding is fixed in the image or
+  it fails the gate; any future ignore needs a documented owner
+  exception decision first.
 - No real secrets in git: platform secrets live in the hosting
   providers' secret stores (`render.yaml` uses `sync: false`).
 
@@ -58,10 +67,10 @@ by the owner in GitHub settings:
 ## Report-only checks ledger (adv8 P1-4)
 
 These checks report but do not fail CI. Each has an owner and a
-review-by date; at that date it is either flipped to a hard gate
+REVIEW-BY date; at that date it is either flipped to a hard gate
 or renewed here with a reason — never silently permanent.
 
-| Check | Why report-only | Owner | Review by |
+| Check | Why report-only | Owner | REVIEW-BY |
 |---|---|---|---|
 | npm audit prod moderate+ | current moderate set untriaged | platform owner | 2027-01-22 |
 | npm audit all deps (dev incl.) high+ | known dev-only advisories | platform owner | 2027-01-22 |
@@ -86,6 +95,14 @@ or renewed here with a reason — never silently permanent.
   credits): PRs including Dependabot get GitHub CI only before
   merge, and CircleCI Python FULL is a separate workflow, so a
   green CircleCI summary alone is never a full-gate claim.
+- apt pins: `supplychain-check.sh` enforces a version pin (or a
+  major-versioned package name such as `postgresql-16`) for every
+  apt install in workflows, CircleCI, Dockerfiles and tracked
+  shell scripts. The one documented exception is CircleCI
+  ensure-tools' `python3`/`curl`/`tzdata` on the digest-pinned
+  executor image — exact apt pins rot as the archive rotates, so
+  those three stay unpinned by decision; any new unpinned package
+  anywhere fails the check.
 - GitHub Pages does not serve `frontend/_headers`; the CSP there
   only applies on the Cloudflare mirror. Google Fonts CSS is
   dynamic (no SRI possible) unless self-hosted.

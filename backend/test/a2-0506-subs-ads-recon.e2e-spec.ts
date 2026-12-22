@@ -237,7 +237,7 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     expect(act.body.powersOn).toBe(true);
   });
 
-  it('A2-05 cancelled subscription is terminal; suspended reactivates only into labelled grace with arrears intact', async () => {
+  it('A2-05 cancelled subscription is terminal; suspended reactivates only into labelled grace, no accrual before first activation (P1-5)', async () => {
     const v = await makeVendor(300);
     await req(
       'POST',
@@ -257,7 +257,18 @@ describe('A2-05/A2-06 subs+ads matrix and reconciliation', () => {
     expect((rea.body.subscription as ApiBody).graceUntil).toBeTruthy();
     const view = await req('GET', `/subscriptions/vendor/${v.id}`, admin);
     expect(Number(view.body.totalPaidLifetime)).toBe(0);
-    expect(Number(view.body.owedAmount)).toBeGreaterThan(0);
+    // P1-5 (موثّق في dueForMonth): التاجر وافق ولسه مدفعش —
+    // التفعيل الأول ما اكتملش ومفيش خدمة اتمنحت، فمفيش استحقاق
+    // يتراكم أصلًا؛ grace المعلّمة لا تصنع دينًا ولا تفتح صلاحيات.
+    expect(Number(view.body.owedAmount)).toBe(0);
+    const actGrace = await req(
+      'GET',
+      `/subscriptions/vendor/${v.id}/activation`,
+      admin,
+    );
+    expect(actGrace.body.activationState).toBe('pending_payment');
+    expect(actGrace.body.powersOn).toBe(false);
+    expect(actGrace.body.needsPayment).toBe(true);
 
     const v2 = await makeVendor(300);
     await req(

@@ -286,14 +286,29 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect([200, 201]).toContain(bconf.status);
 
     // --- Service booking (resourceId NULL) under the restaurant
-    // vendor — its product is booked as a service.
+    // vendor. P0-1: only kind='service' rows are bookable, so create
+    // one on the restaurant vendor instead of booking its food product.
+    const svcProd = await req(
+      'POST',
+      `/vendors/${restaurant.vendor.id}/products`,
+      vTok,
+      {
+        nameAr: `خدمة تقارير ${Date.now()}`,
+        price: 100,
+        kind: 'service',
+        categoryId: restaurant.vendor.categoryId,
+        stock: 100,
+      },
+    );
+    if (![200, 201].includes(svcProd.status))
+      throw new Error(`service product create ${svcProd.status}: ${JSON.stringify(svcProd.body).slice(0, 400)}`);
     const { status: svcStatus, body: svcBooking } = await req(
       'POST',
       '/bookings/service',
       customer.token,
       {
         vendorId: restaurant.vendor.id,
-        productId: restaurant.product.id,
+        productId: svcProd.body.id,
         date: '2027-01-16',
         timeSlot: 'morning',
         paymentMethod: 'vodafone_cash',

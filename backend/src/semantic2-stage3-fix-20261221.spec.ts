@@ -96,7 +96,9 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
     'audit_chain_head',
     'audit_log_backup_20261220_premigration',
     'bookings_r35_backup_20261202',
-    'departments',
+    // Adv8-backup P2-4: 'departments' removed — it IS an entity
+    // table (multi-line @Entity) and NORMAL below; listing it
+    // here too hid the overlap inside the known Set.
     'estate_fee_archive_manifest',
     'orders_r35_backup_20261202',
     'payment_receipts_r35_backup_20261202',
@@ -211,6 +213,13 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
     ].map((m) => m[1] ?? m[2]);
     expect(new Set(entityTables).size).toBe(entityTables.length);
     expect(entityTables).toContain('departments');
+    // Adv8-backup P2-4: entity ∩ non-entity must be empty — an
+    // overlap (departments, before) silently hid inside the
+    // known Set and weakened every count derived from it.
+    expect(NON_ENTITY_TABLES.filter((t) => entityTables.includes(t))).toEqual(
+      [],
+    );
+    expect(new Set(NON_ENTITY_TABLES).size).toBe(NON_ENTITY_TABLES.length);
     const known = new Set([...entityTables, ...NON_ENTITY_TABLES]);
 
     const created = new Set<string>();
@@ -309,16 +318,23 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
       expect(RESTORE_PRESERVE_TABLES).toContain(t);
     }
 
-    // Adv7-backup P2-4: no FK from a preserved (non-cleared) or
-    // optional table into a replaced table — TRUNCATE without
-    // CASCADE would die mid-restore while this gate stayed
-    // green. Static scan of migration DDL (dynamic DO-block
-    // FKs in ultimate-db-hardening are not statically
-    // parseable; that limit is explicit, and the execute-time
-    // FK orphan check covers data, not TRUNCATE blocking).
+    // Adv7-backup P2-4 + adv8 P2-4: no FK from a preserved
+    // (non-cleared) or optional table into a replaced table —
+    // TRUNCATE without CASCADE would die mid-restore while
+    // this gate stayed green. Static scan of migration DDL
+    // AND of the dynamic DO-block FK tuples
+    // (('tbl','col','target','ON DELETE','FK_name') VALUES in
+    // ultimate-db-hardening.sql), which adv8 found were the
+    // gate's remaining blind spot. The execute-time FK orphan
+    // check covers data, not TRUNCATE blocking.
     const fkPairs = new Set<string>();
     for (const f of walk(path.join(BACKEND, 'migrations'), ['.sql'])) {
       const sql = read(f);
+      for (const m of sql.matchAll(
+        /\(\s*'([a-z0-9_]+)'\s*,\s*'[A-Za-z0-9_]+'\s*,\s*'([a-z0-9_]+)'\s*,\s*'(?:CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION)'\s*,\s*'FK_[A-Za-z0-9_]+'\s*\)/g,
+      )) {
+        fkPairs.add(`${m[1].toLowerCase()}->${m[2].toLowerCase()}`);
+      }
       for (const m of sql.matchAll(
         /ALTER TABLE (?:IF EXISTS )?(?:public\.)?"?([a-z0-9_]+)"?[^;]*?REFERENCES (?:public\.)?"?([a-z0-9_]+)"?/gi,
       )) {

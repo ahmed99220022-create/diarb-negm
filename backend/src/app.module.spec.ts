@@ -5,17 +5,24 @@
 // was actually running. Railway injects RAILWAY_GIT_COMMIT_SHA on
 // GitHub-triggered deploys and always RAILWAY_DEPLOYMENT_ID.
 import { HealthController, healthBuildInfo } from './app.module';
+import {
+  resetOpsMetricsForTest,
+  setSchedulerLivenessState,
+} from './reliability';
 
 describe('healthBuildInfo (R56-F2b)', () => {
   const OLD_ENV = { ...process.env };
 
   beforeEach(() => {
+    resetOpsMetricsForTest();
+    setSchedulerLivenessState('running');
     delete process.env.RAILWAY_GIT_COMMIT_SHA;
     delete process.env.RAILWAY_GIT_BRANCH;
     delete process.env.RAILWAY_DEPLOYMENT_ID;
     delete process.env.RAILWAY_ENVIRONMENT_NAME;
     delete process.env.BUILD_COMMIT_SHA;
     delete process.env.GIT_COMMIT_SHA;
+    delete process.env.SCHEDULER_ENABLED;
   });
 
   afterEach(() => {
@@ -28,6 +35,7 @@ describe('healthBuildInfo (R56-F2b)', () => {
       status: 'ok',
       commit: 'unknown',
       scheduler: 'enabled',
+      schedulerLastSuccessAgeSeconds: null,
     });
   });
 
@@ -45,6 +53,7 @@ describe('healthBuildInfo (R56-F2b)', () => {
       status: 'ok',
       commit: 'abcdef123456',
       scheduler: 'enabled',
+      schedulerLastSuccessAgeSeconds: null,
     });
   });
 });

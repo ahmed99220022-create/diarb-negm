@@ -459,7 +459,7 @@ describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => 
     expect(
       (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
         .length,
-    ).toBe(40);
+    ).toBe(41);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });

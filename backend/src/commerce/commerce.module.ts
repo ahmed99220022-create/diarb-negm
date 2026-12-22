@@ -59,8 +59,9 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import type { FencingContext } from '../reliability';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -251,6 +252,8 @@ import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, slimHeavyFields } from '../pagination';
 import {
   pickFields,
+  presentOrderHistory,
+  presentOrderItems,
   ORDER_FIELDS,
   BOOKING_FIELDS,
   REFUND_FIELDS,
@@ -415,7 +418,14 @@ import {
   intervalsOverlapMin,
   packageCapLimit,
 } from '../salon-booking';
-import { bilingualPair } from '../content-i18n';
+import {
+  bilingualPair,
+  fetchStaleTranslationFields,
+  fillContentI18nOnRead,
+  fillRowsWithStaleMask,
+  maskStaleTranslationFields,
+  staleFieldsMatchingRow,
+} from '../content-i18n';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
@@ -620,6 +630,19 @@ export function bookingPastError(
   }
   return null;
 }
+/** ADV8 P2-E1b: package session idempotency key. Keys up to 120
+ *  chars keep the historical `${key}:s${i}` shape (replay compat);
+ *  longer keys (DTO allows 128) are HASHED whole — slicing at 120
+ *  made two different long keys sharing a prefix collide. */
+export function packageSessionIdempotencyKey(
+  key: string,
+  sessionIndex: number,
+): string {
+  if (key.length <= 120) return `${key}:s${sessionIndex}`;
+  const digest = createHash('sha256').update(key).digest('hex');
+  return `pkg:${digest}:s${sessionIndex}`;
+}
+
 /** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي) — R4-D464
  *  (train 19): same 2000–2100 window as input-limits.isRealDateStr,
  *  so commerce dates reject year 9999 like every other module. */
@@ -1043,39 +1066,75 @@ export function planDirectRefundOverPending(
     newApprovedAmount: remaining,
   };
 }
-/** Money-adv7 P2-6: which wallet spends still need a reversal.
- *  Linked reversals (reversesEntryId, DB-unique) retire exactly
- *  their spend; legacy unlinked reversals retire the earliest
- *  same-request spends. The old all-or-nothing check stranded a
- *  SECOND spend (reprice) once any reversal existed. */
-export function planWalletSpendReversals<
-  S extends { id: string; refundRequestId?: string | null },
+/** Money-adv7 P2-6 + adv8 P2-2: which wallet spends still need a
+ *  reversal, and for HOW MUCH. Linked reversals (reversesEntryId,
+ *  DB-unique) retire exactly their spend. Legacy unlinked reversals
+ *  retire by AMOUNT (FIFO within the same refund request): the old
+ *  count-based plan let a partial legacy reversal retire a whole
+ *  spend and strand the remainder, and the stage4 all-or-nothing
+ *  runtime guard stranded every later spend. Amount allocation is
+ *  bounded by construction — total new reversals never exceed
+ *  spends minus legacy-reversed — so it cannot double-credit,
+ *  while a partially-covered spend reverses only its remainder
+ *  (linked, so the unique index still bars a second reversal).
+ *  A linked reversal that was itself partial cannot be topped up
+ *  (unique index); that remainder stays a manual exception. */
+export function planWalletSpendReversalAmounts<
+  S extends {
+    id: string;
+    refundRequestId?: string | null;
+    amount?: number | string | null;
+  },
 >(
   spends: S[],
   reversals: Array<{
     refundRequestId?: string | null;
     reversesEntryId?: string | null;
+    amount?: number | string | null;
   }>,
-): S[] {
+): Array<{ spend: S; amount: number }> {
   const linked = new Set(
     reversals.map((r) => r.reversesEntryId).filter(Boolean) as string[],
   );
-  const legacyByRequest = new Map<string, number>();
+  const legacyPoolByRequest = new Map<string, number>();
   for (const r of reversals) {
     if (r.reversesEntryId) continue;
     const k = r.refundRequestId ?? '';
-    legacyByRequest.set(k, (legacyByRequest.get(k) ?? 0) + 1);
+    legacyPoolByRequest.set(
+      k,
+      round2(
+        (legacyPoolByRequest.get(k) ?? 0) + Math.abs(Number(r.amount ?? 0)),
+      ),
+    );
   }
-  return spends.filter((sp) => {
-    if (linked.has(sp.id)) return false;
+  const out: Array<{ spend: S; amount: number }> = [];
+  for (const sp of spends) {
+    if (linked.has(sp.id)) continue;
+    const spendAmount = round2(Math.abs(Number(sp.amount ?? 0)));
     const k = sp.refundRequestId ?? '';
-    const legacy = legacyByRequest.get(k) ?? 0;
-    if (legacy > 0) {
-      legacyByRequest.set(k, legacy - 1);
-      return false;
-    }
-    return true;
-  });
+    const pool = legacyPoolByRequest.get(k) ?? 0;
+    const covered = Math.min(pool, spendAmount);
+    if (covered > 0) legacyPoolByRequest.set(k, round2(pool - covered));
+    const remainder = round2(spendAmount - covered);
+    if (remainder > 0.005) out.push({ spend: sp, amount: remainder });
+  }
+  return out;
+}
+export function planWalletSpendReversals<
+  S extends {
+    id: string;
+    refundRequestId?: string | null;
+    amount?: number | string | null;
+  },
+>(
+  spends: S[],
+  reversals: Array<{
+    refundRequestId?: string | null;
+    reversesEntryId?: string | null;
+    amount?: number | string | null;
+  }>,
+): S[] {
+  return planWalletSpendReversalAmounts(spends, reversals).map((x) => x.spend);
 }
 export function supplementaryRefundAmount(
   entitlement: number,
@@ -1432,6 +1491,15 @@ export function presentResource(r: BookableResource): PresentedResource {
     r as unknown as Record<string, unknown>,
     RESOURCE_PUBLIC_FIELDS,
   ) as unknown as PresentedResource;
+  // i18n8 stale-rest: stale marker rides along (masked twin is
+  // already null in nameEn; privileged reader keeps text + marker).
+  const rec = r as unknown as Record<string, unknown>;
+  if (Array.isArray(rec.translationStaleFields)) {
+    const b = base as unknown as Record<string, unknown>;
+    b.translationStaleFields = rec.translationStaleFields;
+    for (const f of rec.translationStaleFields as string[])
+      b[`${f}TranslationStale`] = true;
+  }
   base.absenceWindows = normalizeAbsenceWindows(r.absenceWindows).map((w) => ({
     id: w.id,
     startsAt: w.startsAt,
@@ -2173,7 +2241,9 @@ export class CreateBookingDto {
   @IsOptional() @IsString() @MaxLength(128) productId?: string;
   /** Food-extra F-04: party size (table bookings) — stored server-side
    *  and capped by the resource's seats when configured. */
-  @IsOptional() @IsInt() @Min(1) @Max(30) guests?: number;
+  /* ADV8 P2-F2b: DTO cap matches the seats cap (100) — a 40-seat
+     table must accept 35 guests; the service still caps by seats. */
+  @IsOptional() @IsInt() @Min(1) @Max(100) guests?: number;
   /** صالون (2026-12-21): مدة الموعد بالدقائق 15–480 بخطوات 15
    *  (قص 30/باقة 180)؛ غيابها = فترة المورد. ملاحظات/اسم ضيف. */
   @IsOptional() @IsInt() @Min(15) @Max(480) durationMinutes?: number;
@@ -2267,6 +2337,9 @@ export class JoinBookingWaitlistDto {
   @IsString() @MaxLength(64) date!: string;
   @IsString() @MaxLength(16) startTime!: string;
   @IsOptional() @IsInt() @Min(15) @Max(480) durationMinutes?: number;
+  /** ADV8 P2-X1: party size for a table wait (required + seat-capped
+   *  server-side for tables, stored on the waitlist row). */
+  @IsOptional() @IsInt() @Min(1) @Max(100) guests?: number;
 }
 export class CreateResourceDto {
   @IsString() @MaxLength(128) categoryId!: string;
@@ -2373,6 +2446,13 @@ export class CreateResourceDto {
    *  ValidationPipe on create does not strip it before
    *  validateDoctorSettings unwraps it into the flat fields. */
   @IsOptional() doctorSettings?: Record<string, unknown>;
+  /** DTO-whitelist sweep 2026-12-22: the table form sends
+   *  `isActive` on create and createResource's pickAllowed list
+   *  already honours it, but undeclared here the whitelisting
+   *  ValidationPipe stripped it before the service saw it — a
+   *  resource could never be created inactive (only the entity
+   *  default `true` masked it for the current UI). */
+  @IsOptional() @IsBoolean() isActive?: boolean;
   /** Employee account this resource belongs to (doctor himself). */
   @IsOptional() @IsString() @MaxLength(128) assignedUserId?: string | null;
 }
@@ -2870,6 +2950,14 @@ export class CommerceService {
    *  bookings.confirm_payment) — مش تلقائية مع أي صلاحية تانية،
    *  وadmin-only تفضل محجوبة عن مسار الفريق. بيرجع نوع الفاعل
    *  عشان الإشعار المزدوج وسجل التدقيق يفرّقوا فعل الموظف. */
+  /** Money-adv8 P2-7: mutation responses present for the ACTOR —
+   *  a vendor confirming a receipt got the customer allowlist and
+   *  could not see his own commission snapshot in the response. */
+  private actorViewer(
+    actorKind: 'owner' | 'admin' | 'team' | null,
+  ): PresenterViewer {
+    return actorKind === 'admin' ? 'owner' : 'vendor';
+  }
   private async receiptActorKind(
     v: Vendor | null,
     user: AuthedUser,
@@ -3424,8 +3512,21 @@ export class CommerceService {
     // address fresh here so every listing carries the FULL address
     // (building/floor/apartment/phone) even for jobs created before
     // the fix, when only the truncated string was stored.
-    const addr = o?.addressId
+    const addrRow = o?.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
+      : null;
+    // i18n8 stale-rest: the customer's stale manual address label
+    // twin is masked for courier/vendor/pool readers (original +
+    // label); the customer's own delivery view keeps text + marker.
+    const addr = addrRow
+      ? ((
+          await fillRowsWithStaleMask(
+            this.ds,
+            'addresses',
+            [addrRow],
+            maskTerminalPersonal === 'customer' || revealDeliveryCode,
+          )
+        )[0] as unknown as Address)
       : null;
     const fullAddress =
       this.formatDeliveryAddress(addr) ?? d.deliveryAddress ?? null;
@@ -4108,6 +4209,24 @@ export class CommerceService {
     // مهام البذرة السبع بأجرة 0: طلبات استلام مؤكدة عبر المسار
     // الحقيقي). لا مهمة هنا، وبلا إشعار — العميل يستلم بنفسه.
     if (o.deliveryType === 'pickup') return null;
+    // ADV8 P1-4: never trust the caller's snapshot for the order's
+    // LIFE. A cancel landing between the caller's read and here
+    // (deleteDelivery's recreate window is the live example) used
+    // to mint a pending job for a cancelled order. Re-read fresh;
+    // the join/create writes below additionally hold the order row
+    // lock (same order->delivery lock order as cancel) so the
+    // life check and the job write are atomic against cancel.
+    {
+      const fresh = await this.orders.findOne({ where: { id: o.id } });
+      if (
+        !fresh ||
+        fresh.status === 'cancelled' ||
+        fresh.status === 'delivered' ||
+        fresh.deliveryType === 'pickup'
+      )
+        return null;
+      Object.assign(o, fresh);
+    }
     await this.repriceGroupLegs(o);
     const addr = o.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
@@ -4180,62 +4299,75 @@ export class CommerceService {
               Date.now() +
                 Math.max(0, Number(vendor.prepMinutes ?? 30) || 0) * 60000,
             );
-            // TypeORM: UPDATE..RETURNING يرجع [rows, affected] لا rows.
-            const [joined]: [
-              Array<{
-                groupOrderIds: string[];
-                status: string;
-                courierId: string | null;
-                readyAt: Date | string | null;
-              }>,
-              number,
-            ] = await this.deliveries.query(
-              `UPDATE deliveries
-                    SET "groupOrderIds" = CASE
-                          WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
-                          ELSE "groupOrderIds" || $2::jsonb END,
-                        "readyAt" = CASE
-                          WHEN status = 'accepted'
-                           AND ("readyAt" IS NULL OR "readyAt" < $3::timestamptz)
-                          THEN $3::timestamptz ELSE "readyAt" END,
-                        "updatedAt" = now()
-                  WHERE id = $1 AND status IN ('pending', 'accepted')
-                  RETURNING "groupOrderIds", status, "courierId", "readyAt"`,
-              [d.id, JSON.stringify([o.id]), joinerReadyAt.toISOString()],
-            );
-            if (!joined.length) {
+            // ADV8 P1-4: join under the JOINER's row lock with a
+            // life re-check inside — a cancel that commits first
+            // (it takes the same order lock) is seen here and the
+            // cancelled order never boards; a join that commits
+            // first makes the cancel see the membership and detach.
+            const joinOutcome = await this.ds.transaction(async (tx) => {
+              const lockedOrder = await tx.findOne(Order, {
+                where: { id: o.id },
+                lock: { mode: 'pessimistic_write' },
+              });
+              if (
+                !lockedOrder ||
+                lockedOrder.status === 'cancelled' ||
+                lockedOrder.status === 'delivered'
+              )
+                return 'dead' as const;
+              // TypeORM: UPDATE..RETURNING يرجع [rows, affected] لا rows.
+              const [joinedRows]: [
+                Array<{
+                  groupOrderIds: string[];
+                  status: string;
+                  courierId: string | null;
+                  readyAt: Date | string | null;
+                }>,
+                number,
+              ] = await tx.query(
+                `UPDATE deliveries
+                      SET "groupOrderIds" = CASE
+                            WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
+                            ELSE "groupOrderIds" || $2::jsonb END,
+                          "readyAt" = CASE
+                            WHEN status = 'accepted'
+                             AND ("readyAt" IS NULL OR "readyAt" < $3::timestamptz)
+                            THEN $3::timestamptz ELSE "readyAt" END,
+                          "updatedAt" = now()
+                    WHERE id = $1 AND status IN ('pending', 'accepted')
+                    RETURNING "groupOrderIds", status, "courierId", "readyAt"`,
+                [d.id, JSON.stringify([o.id]), joinerReadyAt.toISOString()],
+              );
+              if (!joinedRows.length) return 'missed' as const;
+              const joinerFee = Number(
+                lockedOrder.cashOnDeliveryFee ?? lockedOrder.deliveryFee ?? 0,
+              );
+              let feeNow = Number(d.fee ?? 0);
+              if (joinerFee > 0 && feeNow <= 0) {
+                const feeResult: [unknown, number] = await tx.query(
+                  'UPDATE deliveries SET fee = $2, "updatedAt" = now() WHERE id = $1 AND fee <= 0',
+                  [d.id, joinerFee],
+                );
+                if (feeResult[1]) feeNow = joinerFee;
+              }
+              await tx.update(
+                Order,
+                { id: o.id },
+                { cashOnDeliveryFee: 0, deliveryFee: 0 },
+              );
+              return { joined: joinedRows, feeNow };
+            });
+            if (joinOutcome === 'dead') return null;
+            if (joinOutcome === 'missed') {
               missedNearJoin = true;
               continue;
             }
+            const joined = joinOutcome.joined;
             d.groupOrderIds = joined[0].groupOrderIds;
             d.status = joined[0].status as Delivery['status'];
-            // ADV5 P1-1: the job may have been created by a 0-fee
-            // joiner who confirmed before the fee-carrying anchor.
-            // The anchor joining now must hand its fee to the JOB
-            // before its own stored fee is zeroed below, or the
-            // whole trip runs for 0. CAS on fee<=0 so a fee another
-            // member already restored is never overwritten.
-            const joinerFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
-            if (joinerFee > 0 && Number(d.fee ?? 0) <= 0) {
-              const feeResult: [unknown, number] = await this.deliveries.query(
-                'UPDATE deliveries SET fee = $2, "updatedAt" = now() WHERE id = $1 AND fee <= 0',
-                [d.id, joinerFee],
-              );
-              const feeAffected = feeResult[1];
-              if (feeAffected) d.fee = joinerFee;
-            }
-            // Fix round 15 follow-up (B-R12): the joiner stores no fee
-            // at all in a NEAR group — the anchor carries the group's
-            // single fee (cashOnDeliveryFee was already zeroed here;
-            // deliveryFee now too, so the two fields never disagree).
-            // Partial update only: save(o) would write this stale
-            // copy's status over a transition that landed meanwhile.
+            d.fee = joinOutcome.feeNow;
             o.cashOnDeliveryFee = 0;
             o.deliveryFee = 0;
-            await this.orders.update(
-              { id: o.id },
-              { cashOnDeliveryFee: 0, deliveryFee: 0 },
-            );
             // P2-2: المندوب اللي قبل المهمة يعرف فورًا إن طلبًا
             // إضافيًا انضم لمشواره (عدد المحلات/الطلبات اتغيّر بعد
             // قبوله) — كان الانضمام صامتًا تمامًا.
@@ -4262,7 +4394,7 @@ export class CommerceService {
                 }
               } catch (e) {
                 /* الإشعار جهد إضافي — الانضمام نفسه تم، بس الفشل يتلوّج */
-                console.error('[group-join-notify] failed', e);
+                console.error('[group-join-notify] failed', redactLogString(e instanceof Error ? e.message : String(e)));
               }
             }
             return d;
@@ -4319,20 +4451,47 @@ export class CommerceService {
     // (the winner's notifications already fired).
     let _r16delivery: Delivery;
     try {
-      _r16delivery = await this.deliveries.save(
-        this.deliveries.create({
-          orderId: o.id,
-          status: 'pending',
-          fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-          groupOrderIds: [o.id],
-          pickupAddress: vendor.nameAr,
-          deliveryAddress,
-          deliveryPhone,
-          readyAt: new Date(Date.now() + prepMinutes * 60000),
-          prepMinutes,
-          pickupWindowMinutes,
-        }),
-      );
+      // ADV8 P1-4: insert under the order row lock with a life
+      // re-check — cancel (same lock order) either commits first
+      // and no job is minted, or sees the job and detaches it.
+      const createdOrDead = await this.ds.transaction(async (tx) => {
+        const lockedOrder = await tx.findOne(Order, {
+          where: { id: o.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (
+          !lockedOrder ||
+          lockedOrder.status === 'cancelled' ||
+          lockedOrder.status === 'delivered' ||
+          lockedOrder.deliveryType === 'pickup'
+        )
+          return null;
+        const existingJob = await tx.findOne(Delivery, {
+          where: { orderId: o.id },
+        });
+        if (existingJob) return { job: existingJob, created: false };
+        const job = await tx.save(
+          tx.create(Delivery, {
+            orderId: o.id,
+            status: 'pending',
+            fee: Number(
+              lockedOrder.cashOnDeliveryFee ?? lockedOrder.deliveryFee ?? 0,
+            ),
+            groupOrderIds: [o.id],
+            pickupAddress: vendor.nameAr,
+            deliveryAddress,
+            deliveryPhone,
+            readyAt: new Date(Date.now() + prepMinutes * 60000),
+            prepMinutes,
+            pickupWindowMinutes,
+          }),
+        );
+        return { job, created: true };
+      });
+      if (!createdOrDead) return null;
+      // A concurrent confirm already created (and notified) it.
+      if (!createdOrDead.created) return createdOrDead.job;
+      _r16delivery = createdOrDead.job;
     } catch (e) {
       const code =
         (e as { code?: string; driverError?: { code?: string } }).driverError
@@ -5072,10 +5231,16 @@ export class CommerceService {
    *  /quote (orders.create); the quote never charges anything. */
   async calculateDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
     const q = await this.quoteDeliveryFees(user, dto);
-    const fees = await this.fees.find({
+    const feeRows = await this.fees.find({
       where: { isActive: true },
       order: { fee: 'ASC' },
     });
+    // i18n8 stale-rest: stale manual placeNameEn masked at checkout.
+    const fees = await fillRowsWithStaleMask(
+      this.ds,
+      'delivery_fees',
+      feeRows,
+    );
     const matrix = await this.listFeeMatrix();
     return {
       ...q,
@@ -5092,6 +5257,12 @@ export class CommerceService {
       fees: fees.map((f) => ({
         placeName: f.placeName,
         placeNameEn: f.placeNameEn ?? null,
+        ...(Array.isArray(f.translationStaleFields)
+          ? {
+              translationStaleFields: f.translationStaleFields,
+              placeNameEnTranslationStale: true,
+            }
+          : {}),
         placeType: f.placeType,
         fee: Number(f.fee),
         zoneId: f.zoneId ?? null,
@@ -5358,6 +5529,10 @@ export class CommerceService {
       // rxImageDataUrl are in no list (hasRxImage flag only; the
       // image itself is fetched via private-image).
       ...pickFields(o, ORDER_FIELDS[viewer]),
+      // Security8 P2-1: nested rows sanitised per viewer — history
+      // never carries changedBy (actor account id) except to owner.
+      items: presentOrderItems(o.items, viewer),
+      history: presentOrderHistory(o.history, viewer),
       id: o.id,
       orderNumber: o.orderNumber,
       hasRxImage: !!o.rxImageDataUrl,
@@ -5372,6 +5547,15 @@ export class CommerceService {
             label: address.label,
             labelEn: address.labelEn ?? null,
             labelAr: address.labelAr ?? null,
+            ...((address as unknown as Record<string, unknown>)
+              .translationStaleFields
+              ? {
+                  translationStaleFields: (
+                    address as unknown as Record<string, unknown>
+                  ).translationStaleFields,
+                  labelEnTranslationStale: true,
+                }
+              : {}),
             governorate: address.governorate ?? null,
             city: address.city ?? null,
             area: address.area ?? null,
@@ -5429,6 +5613,15 @@ export class CommerceService {
             label: address.label ?? null,
             labelEn: address.labelEn ?? null,
             labelAr: address.labelAr ?? null,
+            ...((address as unknown as Record<string, unknown>)
+              .translationStaleFields
+              ? {
+                  translationStaleFields: (
+                    address as unknown as Record<string, unknown>
+                  ).translationStaleFields,
+                  labelEnTranslationStale: true,
+                }
+              : {}),
             street: address.street ?? null,
             building: address.building ?? null,
             floor: address.floor ?? null,
@@ -5473,9 +5666,7 @@ export class CommerceService {
           0,
           (o.paymentModeSnapshot
             ? Number(o.amountDueNow ?? 0)
-            : DIRECT_PAYMENT_METHODS.includes(
-                  o.paymentMethod as PaymentMethod,
-                )
+            : DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod)
               ? Number(o.total)
               : 0) - walletCredit,
         ),
@@ -5587,9 +5778,7 @@ export class CommerceService {
    *  every order also carries its full chosen address. */
   private async presentOrders(
     list: Order[],
-    viewer:
-      | PresenterViewer
-      | ((o: Order) => PresenterViewer) = 'customer',
+    viewer: PresenterViewer | ((o: Order) => PresenterViewer) = 'customer',
   ) {
     if (!list.length) return [];
     const uids = [...new Set(list.map((o) => o.userId))];
@@ -5602,6 +5791,34 @@ export class CommerceService {
       ? await this.addresses.find({ where: aIds.map((id) => ({ id })) })
       : [];
     const aById = new Map(addrs.map((a) => [a.id, a]));
+    // i18n8 stale-rest: stale address labelEn masked for
+    // vendor/courier/guest viewers; customer/owner keep + marker.
+    const staleAddrs = await fetchStaleTranslationFields(
+      this.ds,
+      'addresses',
+      addrs.map((a) => a.id),
+    );
+    const addrFor = (o: Order, v: PresenterViewer) => {
+      const a = o.addressId ? aById.get(o.addressId) : null;
+      if (!a) return null;
+      const stale = staleFieldsMatchingRow(
+        a as unknown as Record<string, unknown>,
+        staleAddrs.get(a.id),
+      );
+      if (!stale.length) return a;
+      if (v === 'customer' || v === 'owner') {
+        const filled = fillContentI18nOnRead(
+          a as unknown as Record<string, unknown>,
+        ) as Record<string, unknown>;
+        for (const f of stale) filled[`${f}TranslationStale`] = true;
+        filled.translationStaleFields = stale;
+        return filled as unknown as Address;
+      }
+      return maskStaleTranslationFields(
+        fillContentI18nOnRead(a as unknown as Record<string, unknown>),
+        stale,
+      ) as unknown as Address;
+    };
     const _mt = await this.vendorTitlesById(
       list.map((o) => o.vendorId).filter((x): x is string => !!x),
     );
@@ -5639,7 +5856,7 @@ export class CommerceService {
         this.presentOrder(
           o,
           _cu,
-          o.addressId ? (aById.get(o.addressId) ?? null) : null,
+          addrFor(o, typeof viewer === 'function' ? viewer(o) : viewer),
           {
             customerTitle: _cu
               ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName)
@@ -5663,8 +5880,18 @@ export class CommerceService {
     viewer: PresenterViewer = 'customer',
   ) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
-    const address = o.addressId
+    const addressRow = o.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
+      : null;
+    const address = addressRow
+      ? ((
+          await fillRowsWithStaleMask(
+            this.ds,
+            'addresses',
+            [addressRow],
+            viewer === 'customer' || viewer === 'owner',
+          )
+        )[0] as unknown as Address)
       : null;
     const _mt = await this.vendorTitlesById(o.vendorId ? [o.vendorId] : []);
     const vendor = await this.vendors.findOne({
@@ -6491,7 +6718,7 @@ export class CommerceService {
             `SELECT COUNT(*)::text AS n FROM orders o
               WHERE o."userId" = $1 AND o."vendorId" = $2
                 AND o.status = 'awaiting_payment_confirmation'
-                AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i."orderId" = o.id::text)`,
+                AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i."orderId"::text = o.id::text)`,
             [user.id, vendor.id],
           );
           if (Number(rows[0]?.n ?? 0) >= MAX_PENDING_RX_PER_VENDOR) {
@@ -7499,8 +7726,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({
       where: { id: o.vendorId ?? IsNull() },
     });
-    if (v && v.ownerId === user.id)
-      return this.presentOrderLoaded(o, 'vendor');
+    if (v && v.ownerId === user.id) return this.presentOrderLoaded(o, 'vendor');
     if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
       return this.presentOrderLoaded(o, 'vendor');
     }
@@ -7917,7 +8143,15 @@ export class CommerceService {
       user.id,
     );
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrder(fresh ?? o);
+    return this.presentOrder(
+      fresh ?? o,
+      null,
+      null,
+      null,
+      null,
+      null,
+      user.role === 'admin' ? 'owner' : 'vendor',
+    );
   }
 
   /** R35 (D-RX-1) — the customer chooses the direct-payment method for
@@ -9505,15 +9739,35 @@ export class CommerceService {
       const lockOrderedEditItems = [...dto.items].sort((a, b) =>
         a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
       );
+      // ADV8 P1-3/P2-3: lock EVERY product the edit touches (new
+      // lines AND removed old lines) once, in global productId
+      // order, before any stock check. Two lines of the same
+      // product (two sizes) then share ONE locked row and ONE
+      // aggregated net delta; a removed line's release nets against
+      // the new line's reserve in the same check (size swap at zero
+      // stock no longer false-rejects).
+      const editProductIds = [
+        ...new Set([
+          ...dto.items.map((it) => it.productId),
+          ...oldInTx.map((i) => i.productId),
+        ]),
+      ].sort();
+      const lockedProducts = new Map<string, Product>();
+      for (const pid of editProductIds) {
+        if (!UUID_RE.test(pid)) continue;
+        const row = await tx.findOne(Product, {
+          where: { id: pid },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (row) lockedProducts.set(pid, row);
+      }
       for (const it of lockOrderedEditItems) {
         // R55: a non-UUID productId must 404, never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(it.productId))
           throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
-        const p = await tx.findOne(Product, {
-          where: { id: it.productId, vendorId: v.id },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
+        const p = lockedProducts.get(it.productId);
+        if (!p || p.vendorId !== v.id)
+          throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         const oldLine0 = oldByKey.get(
           keyOf(it.productId, (it.size ?? '').trim(), it.extras),
         );
@@ -9527,9 +9781,19 @@ export class CommerceService {
           throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
         }
         const sizeCheck = (it.size ?? '').trim();
-        const sizes = Array.isArray((p as Product & { sizes?: string[] }).sizes)
-          ? (p as Product & { sizes?: string[] }).sizes!
-          : [];
+        // ADV8 P2-3: same union create uses (sections7 P2-F1) — a
+        // legacy diverged row (priced size missing from `sizes`)
+        // stays editable/keepable, not only orderable.
+        const sizes = [
+          ...new Set([
+            ...(Array.isArray((p as Product & { sizes?: string[] }).sizes)
+              ? (p as Product & { sizes?: string[] }).sizes!
+              : []),
+            ...(Array.isArray(p.sizePrices)
+              ? p.sizePrices.map((x) => x.size)
+              : []),
+          ]),
+        ];
         // adv5-sections P2-5: same binding size rule on edit.
         if (sizes.length && !sizeCheck) {
           throw new BadRequestException(
@@ -9590,10 +9854,9 @@ export class CommerceService {
         const release = oldLine && oldLine.quantityType !== 'open' ? oldQty : 0;
         const reserve = isOpenQuantity(p) ? 0 : it.quantity;
         const delta = reserve - release;
-        if (delta > 0 && p.stock < delta)
-          throw new BadRequestException(
-            `المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`,
-          );
+        // ADV8 P1-3: NO per-line stock check here — two sizes of
+        // one product each passed alone while their sum oversold.
+        // The aggregated net check runs after the loop below.
         subtotal = round2(
           subtotal + (unitPrice + pricedExtras.extrasTotal) * it.quantity,
         );
@@ -9617,14 +9880,6 @@ export class CommerceService {
           unitPrice,
         });
       }
-      // طبّق حركة المخزون: زيادة/نقصان للبنود الباقية، واسترجاع كامل
-      // للبنود المحذوفة (غير موجودة في القائمة الجديدة).
-      for (const l of lines) {
-        if (l.delta !== 0) {
-          l.p.stock = Math.round((Number(l.p.stock) - l.delta) * 1000) / 1000;
-          await tx.save(l.p);
-        }
-      }
       const newKeys = new Set(
         lines.map((l) =>
           keyOf(
@@ -9634,35 +9889,47 @@ export class CommerceService {
           ),
         ),
       );
-      // Audit-arch: restock removed lines under the product row lock
-      // (was an unlocked read-modify-write: a concurrent checkout's
-      // decrement could be overwritten by the stale absolute value),
-      // in the same global productId order.
-      const removedLines = oldInTx
-        .filter(
-          (oldIt) =>
-            !newKeys.has(
-              keyOf(
-                oldIt.productId,
-                oldIt.size,
-                (oldIt.extras ?? []).map((x) => x.code),
-              ),
-            ) && oldIt.quantityType !== 'open',
-        )
-        .sort((a, b) =>
-          a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0,
+      const removedLines = oldInTx.filter(
+        (oldIt) =>
+          !newKeys.has(
+            keyOf(
+              oldIt.productId,
+              oldIt.size,
+              (oldIt.extras ?? []).map((x) => x.code),
+            ),
+          ) && oldIt.quantityType !== 'open',
+      );
+      // ADV8 P1-3/P2-3: ONE net delta per product = sum of line
+      // deltas (all sizes/extras) minus removed lines' releases.
+      // Check the aggregate against the locked stock, then apply
+      // once per product — never per line.
+      const netDeltaByProduct = new Map<string, number>();
+      for (const l of lines)
+        netDeltaByProduct.set(
+          l.p.id,
+          (netDeltaByProduct.get(l.p.id) ?? 0) + l.delta,
         );
-      for (const oldIt of removedLines) {
-        const p = await tx.findOne(Product, {
-          where: { id: oldIt.productId },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (p) {
-          p.stock =
-            Math.round((Number(p.stock) + Number(oldIt.quantity)) * 1000) /
-            1000;
-          await tx.save(p);
-        }
+      for (const oldIt of removedLines)
+        netDeltaByProduct.set(
+          oldIt.productId,
+          (netDeltaByProduct.get(oldIt.productId) ?? 0) -
+            Number(oldIt.quantity),
+        );
+      for (const pid of [...netDeltaByProduct.keys()].sort()) {
+        const net = netDeltaByProduct.get(pid)!;
+        const p = lockedProducts.get(pid);
+        if (!p) continue; // product row gone: nothing to restock
+        if (net > 0 && Number(p.stock) < net)
+          throw new BadRequestException(
+            `المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`,
+          );
+      }
+      for (const pid of [...netDeltaByProduct.keys()].sort()) {
+        const net = netDeltaByProduct.get(pid)!;
+        const p = lockedProducts.get(pid);
+        if (!p || net === 0) continue;
+        p.stock = Math.round((Number(p.stock) - net) * 1000) / 1000;
+        await tx.save(p);
       }
       // استبدال البنود: حذف القديم كله وإدخال الجديد بأسعار الخادم.
       await tx.remove(oldInTx);
@@ -10679,15 +10946,34 @@ export class CommerceService {
       comp: RefundComputation;
       forceStatus: 'approved';
     } | null = null;
+    // ADV8 P1-1: full refund is a fourth cancellation door — it
+    // takes the SAME bookings7 protocol as cancel/PATCH/delete:
+    // member orders sorted, then the delivery job, stage re-checked
+    // and detach inside this transaction. Hint read first (the
+    // membership assert inside catches growth).
+    const refundHintMembers: string[] = preOrder
+      ? await this.findDeliveryForOrder(preOrder)
+          .then((dj) =>
+            dj ? (dj.groupOrderIds?.length ? dj.groupOrderIds : [dj.orderId]) : [orderId],
+          )
+          .catch(() => [orderId])
+      : [orderId];
+    const refundDetached: Array<{
+      courierId: string | null;
+      deliveryId: string;
+    }> = [];
     try {
       await this.ds.transaction(async (em) => {
         await lockRefundParent(em, 'order', orderId);
-        const locked = await em.findOne(Order, {
-          where: { id: orderId },
-          lock: { mode: 'pessimistic_write' },
-        });
+        const lockedOrders = await this.lockOrdersSortedTx(em, [
+          ...refundHintMembers,
+          orderId,
+        ]);
+        const locked = lockedOrders.get(orderId);
         if (!locked) throw new NotFoundException('الطلب غير موجود');
         o = locked;
+        const lockedJobs = await this.lockDeliveriesForOrderTx(em, orderId);
+        this.assertDeliveryMembershipLocked(lockedJobs, lockedOrders);
         // R3-D203: COD المسلَّم محصَّل نقدًا عند الاستلام رغم بقاء
         // paymentStatus='pending_cod' بالتصميم والعمولة مستحقة —
         // قابل للاسترداد جزئيًا وكليًا كالأونلاين (محفظة + عمولة
@@ -10753,6 +11039,26 @@ export class CommerceService {
         }
         cumulative = round2(priorApprovedAll + refundAmount);
         partial = round2(priorApproved + refundAmount) < capBasis;
+        // ADV8 P1-1: a FULL refund that would cancel a non-delivered
+        // order is refused once the courier holds the goods
+        // (picked_up/on_way, or the job already delivered) — Ahmed's
+        // rule: no cancellation after courier receipt, from ANY
+        // door. Partial refunds keep the order alive and pass.
+        // Deliver first / return the goods through operations, then
+        // refund. (An already-cancelled order is not re-cancelled:
+        // its job was detached by the cancelling door.)
+        if (
+          !partial &&
+          o.status !== 'delivered' &&
+          o.status !== 'cancelled' &&
+          lockedJobs.some((j) =>
+            ['picked_up', 'on_way', 'delivered'].includes(j.status),
+          )
+        ) {
+          throw new ConflictException(
+            'المندوب استلم الطلب خلاص — الاسترداد الكلي اللي بيلغي الطلب ممنوع بعد استلام المندوب، سلّم الطلب أو رجّع البضاعة الأول وبعدين اعمل الاسترداد (الجزئي متاح)',
+          );
+        }
         o.refundAmount = cumulative;
         o.refundReason = reason ?? o.refundReason ?? undefined;
         o.refundedAt = new Date();
@@ -10768,6 +11074,27 @@ export class CommerceService {
           }
         }
         await em.save(Order, o);
+        // ADV8 P1-1: detach the cancelled order from its job in
+        // THIS transaction (pending/accepted only — picked_up was
+        // refused above), so the group code-confirm and the courier
+        // are never poisoned by a cancelled member.
+        if (!partial && o.status === 'cancelled') {
+          for (const j of lockedJobs) {
+            if (['pending', 'accepted'].includes(j.status)) {
+              const det = await this.detachFromGroupDeliveryTx(
+                em,
+                j,
+                o.id,
+                lockedOrders,
+              );
+              if (det.jobCancelled)
+                refundDetached.push({
+                  courierId: det.courierId,
+                  deliveryId: j.id,
+                });
+            }
+          }
+        }
         if (idempotencyKey) {
           await em.save(
             PaymentConfirmation,
@@ -10816,21 +11143,18 @@ export class CommerceService {
           hoursUntilAppointment: null,
         };
         // Money-adv7 P1-6: never overwrite a pending entitlement.
-        const freshRequest = await this.applyDirectRefundPreservingPending(
-          em,
-          {
-            priorRows,
-            userId: o.userId,
-            refundAmount,
-            user,
-            vendorId: o.vendorId!,
-            kind: 'order',
-            orderId: o.id,
-            comp,
-            reason,
-            markRefunded: !partial,
-          },
-        );
+        const freshRequest = await this.applyDirectRefundPreservingPending(em, {
+          priorRows,
+          userId: o.userId,
+          refundAmount,
+          user,
+          vendorId: o.vendorId!,
+          kind: 'order',
+          orderId: o.id,
+          comp,
+          reason,
+          markRefunded: !partial,
+        });
         if (freshRequest) {
           createdRequest = freshRequest;
           createdInput = {
@@ -10870,6 +11194,8 @@ export class CommerceService {
     // Partial refunds keep the order (and its stock) alive;
     // delivered orders keep their stock consumed.
     if (!partial && o.status === 'cancelled') await this.restoreOrderStock(o);
+    for (const det of refundDetached)
+      await this.notifyDetachedCourier(det.courierId, det.deliveryId, o.id);
     const _r15mn = await this.merchantNameOf(o.vendorId);
     await this.notify(
       o.userId,
@@ -10971,10 +11297,7 @@ export class CommerceService {
   // least one of the two is required or 400. A photo URL must be
   // URL-shaped and length-capped (a Supabase public URL is short;
   // 2048 leaves ample room and keeps the column out of abuse).
-  private validateReceiptInput(
-    b: ReceiptSubmitBodyDto,
-    userId?: string,
-  ) {
+  private validateReceiptInput(b: ReceiptSubmitBodyDto, userId?: string) {
     if (
       !b ||
       typeof b.method !== 'string' ||
@@ -11610,7 +11933,7 @@ export class CommerceService {
       await this.notifyAdmins(
         'payment',
         'تاجر بيرفض تأكيدات صحيحة',
-        `النشاط «${vendorName}» اترفضت منه ${finalStrikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
+        `النشاط «${vendorName}» اترفضت منه ${String(finalStrikes)} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
         { vendorId, strikes: finalStrikes, actionKind: 'vendor_flagged' },
       );
     }
@@ -11897,8 +12220,9 @@ export class CommerceService {
           recordId: o.id,
         })
       : null;
+    let savedOrderReceipt: PaymentReceipt | null = null;
     try {
-      await this.saveReceiptRow(
+      savedOrderReceipt = await this.saveReceiptRow(
         this.receipts.create({
           // الطلب المفتوح «اطلب أي حاجة» كاش بس ومرفوض فوق (حارس
           // DIRECT_PAYMENT_METHODS)؛ وهنا الطلب له تاجر لزامًا.
@@ -11925,6 +12249,13 @@ export class CommerceService {
       await orderRefClaim?.release();
       throw e;
     }
+    // Money-adv8 P1-1 (order twin): snapshot money state AS READ.
+    const oMoneySnapshot = {
+      status: o.status,
+      receiptStatus: o.receiptStatus ?? null,
+      paymentStatus: o.paymentStatus,
+      balanceDue: o.balanceDue,
+    };
     // R60: mirror the photo URL onto the order snapshot alongside the
     // number. A resubmit after a rejection OVERWRITES both fields —
     // a photo the vendor rejected is never left attached (`?? null`
@@ -11937,7 +12268,38 @@ export class CommerceService {
     o.receiptSubmittedAt = new Date();
     // Balance receipt keeps partially_paid (deposit already confirmed).
     o.paymentStatus = balanceStage ? 'partially_paid' : 'receipt_submitted';
-    await this.orders.save(o);
+    // Money-adv8 P1-1: CAS, never a full save — a remainder collected
+    // on another replica between pre-read and here (balanceDue /
+    // paymentStatus move) must not get a pending receipt on top of
+    // confirmed money. Losing removes the receipt row + claim.
+    const oClaim = await this.orders.update(
+      {
+        id: o.id,
+        status: oMoneySnapshot.status,
+        receiptStatus: oMoneySnapshot.receiptStatus ?? (IsNull() as never),
+        paymentStatus: oMoneySnapshot.paymentStatus,
+        balanceDue: oMoneySnapshot.balanceDue,
+      },
+      {
+        receiptNumber: o.receiptNumber,
+        receiptPhotoUrl: o.receiptPhotoUrl,
+        receiptMethod: o.receiptMethod,
+        receiptAmount: o.receiptAmount,
+        receiptStatus: o.receiptStatus,
+        receiptSubmittedAt: o.receiptSubmittedAt,
+        paymentStatus: o.paymentStatus,
+      },
+    );
+    if (!oClaim.affected) {
+      if (savedOrderReceipt?.id)
+        await this.receipts
+          .delete({ id: savedOrderReceipt.id })
+          .catch(() => undefined);
+      await orderRefClaim?.release().catch(() => undefined);
+      throw new ConflictException(
+        'حالة الطلب اتغيرت أثناء إرسال الإيصال — حدّث الصفحة وراجع حالة الطلب الأول',
+      );
+    }
     await this.audit.save(
       this.audit.create({
         actorId: user.id,
@@ -12533,6 +12895,14 @@ export class CommerceService {
       await bookingRefClaim?.release();
       throw e;
     }
+    // Money-adv8 P1-1: snapshot the money state AS READ before any
+    // mutation — the CAS below pins all of it, not status alone.
+    const bkMoneySnapshot = {
+      status: bk.status,
+      receiptStatus: bk.receiptStatus ?? null,
+      paidAmount: bk.paidAmount,
+      paymentStatus: bk.paymentStatus,
+    };
     // R60: mirror the photo URL onto the booking snapshot; a resubmit
     // after a rejection overwrites it (`?? null` clears a rejected photo).
     bk.receiptNumber = input.receiptNumber ?? null;
@@ -12546,13 +12916,21 @@ export class CommerceService {
     // لا نمسح الجزئي بـ receipt_submitted.
     bk.paymentStatus =
       Number(bk.paidAmount ?? 0) > 0 ? 'partially_paid' : 'receipt_submitted';
-    // Money-adv7 P1-7 (submit side): CAS on the status snapshot —
-    // a full save here resurrected a booking completed/cancelled
-    // after the pre-read back to its old status with a pending
-    // receipt on top. Losing the CAS removes the receipt row.
-    const bkStatusSnapshot = bk.status;
+    // Money-adv7 P1-7 + adv8 P1-1 (submit side): CAS on the FULL
+    // money snapshot as read (status + receiptStatus + paidAmount +
+    // paymentStatus). Status alone let a cross-replica race collect
+    // the remainder by another path (paidAmount/paymentStatus move,
+    // status does not) and then land a fresh pending receipt on top
+    // of confirmed money — vendor-confirming it double-credited.
+    // Losing the CAS removes the receipt row + releases the claim.
     const bkClaim = await this.bookings.update(
-      { id: bk.id, status: bkStatusSnapshot },
+      {
+        id: bk.id,
+        status: bkMoneySnapshot.status,
+        receiptStatus: bkMoneySnapshot.receiptStatus ?? (IsNull() as never),
+        paidAmount: bkMoneySnapshot.paidAmount,
+        paymentStatus: bkMoneySnapshot.paymentStatus,
+      },
       {
         receiptNumber: bk.receiptNumber,
         receiptPhotoUrl: bk.receiptPhotoUrl,
@@ -12565,7 +12943,9 @@ export class CommerceService {
     );
     if (!bkClaim.affected) {
       if (savedBkReceipt?.id)
-        await this.receipts.delete({ id: savedBkReceipt.id }).catch(() => undefined);
+        await this.receipts
+          .delete({ id: savedBkReceipt.id })
+          .catch(() => undefined);
       await bookingRefClaim?.release().catch(() => undefined);
       throw new ConflictException(
         'حالة الحجز اتغيرت أثناء إرسال الإيصال — حدّث الصفحة وراجع حالة الحجز الأول',
@@ -12791,7 +13171,7 @@ export class CommerceService {
       // is idempotent (unique orderId; group-join returns the
       // existing job), so a sequential replay safely ensures it.
       if (o.status === 'confirmed') await this.createDeliveryForOrder(o, v);
-      return this.presentOrderLoaded(o);
+      return this.presentOrderLoaded(o, this.actorViewer(actorKind));
     }
     // Fix round 38 (Side finding C) — a cancelled (or otherwise
     // non-awaiting) order must never be resurrected by confirming its
@@ -12812,7 +13192,10 @@ export class CommerceService {
         { orderId: o.id, amount: Number(o.receiptAmount ?? o.total) },
       );
       const freshCancelled = await this.orders.findOne({ where: { id: o.id } });
-      return this.presentOrderLoaded(freshCancelled ?? o);
+      return this.presentOrderLoaded(
+        freshCancelled ?? o,
+        this.actorViewer(actorKind),
+      );
     }
     // Orders-extra P1-3: never confirm a receipt on an unpriced Rx.
     if (!orderHasPayableTotal(o) && Number(o.subtotal ?? 0) <= 0) {
@@ -12933,7 +13316,7 @@ export class CommerceService {
       { orderId: o.id, amount: Number(o.receiptAmount ?? o.total) },
     );
     const fresh = await this.orders.findOne({ where: { id: o.id } });
-    return this.presentOrderLoaded(fresh ?? o);
+    return this.presentOrderLoaded(fresh ?? o, this.actorViewer(actorKind));
   }
 
   /** Vendor rejects a submitted receipt (wrong number / wrong amount /
@@ -13095,7 +13478,7 @@ export class CommerceService {
       `رفض إيصال دفع الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''}`,
       { orderId: o.id, reason: reason ?? null },
     );
-    return this.presentOrderLoaded(o);
+    return this.presentOrderLoaded(o, this.actorViewer(actorKind));
   }
 
   /** قرار منتج 6 (S4 G5) — إشارة التاجر اللي بيرفض مدفوعات صحيحة
@@ -13299,6 +13682,11 @@ export class CommerceService {
         live.push(
           ...rows
             .filter((x) => x.id !== b.id)
+            // ADV8 P2-1: plain-service capacity is product-scoped.
+            .filter(
+              (x) =>
+                !!lessonRes || salonRes.length > 0 || x.productId === b.productId,
+            )
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
       }
@@ -13466,7 +13854,7 @@ export class CommerceService {
         b.status = 'confirmed';
         await this.bookings.save(b);
       }
-      return this.presentBookingLoaded(b);
+      return this.presentBookingLoaded(b, this.actorViewer(actorKind));
     }
     // Fix round 38 (Side finding C) — status gate, mirroring
     // confirmBookingPayment, PLUS the R35 hall staged-balance case:
@@ -13497,7 +13885,10 @@ export class CommerceService {
       const freshCancelled = await this.bookings.findOne({
         where: { id: b.id },
       });
-      return this.presentBookingLoaded(freshCancelled ?? b);
+      return this.presentBookingLoaded(
+        freshCancelled ?? b,
+        this.actorViewer(actorKind),
+      );
     }
     const bkConfirmable =
       b.status === 'awaiting_payment_confirmation' ||
@@ -13618,7 +14009,7 @@ export class CommerceService {
       `أكّد إيصال دفع الحجز ${b.bookingNumber} بقيمة ${Number(b.receiptAmount ?? b.totalPrice)} جنيه`,
       { bookingId: b.id, amount: Number(b.receiptAmount ?? b.totalPrice) },
     );
-    return this.presentBookingLoaded(b);
+    return this.presentBookingLoaded(b, this.actorViewer(actorKind));
   }
 
   /** Vendor rejects a submitted booking receipt — the booking goes
@@ -13791,7 +14182,7 @@ export class CommerceService {
       `رفض إيصال دفع الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''}`,
       { bookingId: b.id, reason: reason ?? null },
     );
-    return this.presentBookingLoaded(b);
+    return this.presentBookingLoaded(b, this.actorViewer(actorKind));
   }
 
   /** Pending receipts for the vendor's own businesses (oldest first —
@@ -14300,7 +14691,10 @@ export class CommerceService {
     );
   }
 
-  async sweepStaleOrders(now: Date = new Date()): Promise<{
+  async sweepStaleOrders(
+    now: Date = new Date(),
+    ctx?: FencingContext,
+  ): Promise<{
     checked: number;
     stale: number;
     reminded: number;
@@ -14328,6 +14722,9 @@ export class CommerceService {
     out.checked = candidates.length;
     const staffIds = await this.staleOrderStaffUserIds();
     for (const o of candidates) {
+      // Reliability8 P1-1: fencing checked BEFORE each order's
+      // stamp+notify commit, not after the whole sweep.
+      ctx?.assertCurrent();
       const pricedAt = await this.orderPricedAt(o.id);
       const staleRow = { ...o, payableSince: pricedAt ?? o.createdAt };
       if (!isStaleOrderRow(staleRow, now)) {
@@ -14363,6 +14760,7 @@ export class CommerceService {
         // the stale shape (status + paymentStatus + no pending
         // receipt + the reminder count we read); losing it means
         // the order was resolved meanwhile: skip the audit/count.
+        ctx?.assertCurrent();
         const stamp = await this.orders
           .createQueryBuilder()
           .update(Order)
@@ -14379,6 +14777,7 @@ export class CommerceService {
           out.skipped++;
           continue;
         }
+        ctx?.assertCurrent();
         const notified = new Set<string>([o.userId]);
 
         // العميل صاحب الطلب.
@@ -14442,6 +14841,7 @@ export class CommerceService {
         );
         out.reminded++;
       } catch (e: unknown) {
+        if (ctx && !ctx.isCurrent()) throw e;
         console.error(
           `[stale-order-sweep] order ${o.id} failed:`,
           redactLogString(e instanceof Error ? e.message : String(e)),
@@ -15956,8 +16356,7 @@ export class CommerceService {
   private async presentRefunds(
     list: RefundRequest[],
     viewer:
-      | PresenterViewer
-      | ((r: RefundRequest) => PresenterViewer) = 'customer',
+      PresenterViewer | ((r: RefundRequest) => PresenterViewer) = 'customer',
   ) {
     // إثبات التحويل/الكاش base64 خارج قوائم الاسترداد (علم وجود
     // بس) — القراءة المفردة presentRefund تبقى كاملة للمخوّل.
@@ -16256,7 +16655,14 @@ export class CommerceService {
         if (
           input.topUpBlockingPending &&
           blocking.status === 'pending' &&
-          amount > 0.005
+          amount > 0.005 &&
+          // Money-adv8 P2-3: a staff/vendor-caused excess is
+          // auto-approved money — topping it onto a CUSTOMER's
+          // pending request delayed it behind review and the
+          // notification then claimed 'approved' for a pending row.
+          // It falls through to its own approved request instead
+          // (caller already netted the pending against the cap).
+          input.forceStatus !== 'approved'
         ) {
           const before = round2(Number(blocking.amount ?? 0));
           blocking.amount = round2(before + amount);
@@ -16553,12 +16959,14 @@ export class CommerceService {
     created: boolean;
     toppedUp?: boolean;
   }> {
-    const { request, created, toppedUp } =
-      await this.createRefundRequestTx(em, {
+    const { request, created, toppedUp } = await this.createRefundRequestTx(
+      em,
+      {
         ...input,
         forceStatus:
           input.autoApprove && input.comp.amount > 0 ? 'approved' : undefined,
-      });
+      },
+    );
     if (
       created &&
       input.autoApprove &&
@@ -16931,27 +17339,22 @@ export class CommerceService {
     const already = await tx.find(WalletLedgerEntry, {
       where: { ...parentWhere, kind: 'spend_reversal' },
     });
-    // Stage4 union, stricter legacy rule (semantic2 P2-1 over
-    // money7 P2-6): a legacy reversal carries no link, so which
-    // spends it covered is UNKNOWN — reversing any remaining spend
-    // could double-credit. All-or-nothing: return 0. (Money7's
-    // earliest-same-request assumption is NOT applied at runtime;
-    // flagged for Hassan — a stranded second spend is recoverable
-    // manually, a double credit is not.) With only linked
-    // reversals, money7's per-spend planner reverses exactly the
-    // unreversed spends; the unique partial index on
+    // Money-adv8 P2-2: amount-aware legacy allocation replaces the
+    // stage4 all-or-nothing guard (any unlinked reversal stranded
+    // every later spend) and money7's count-based plan (a partial
+    // legacy reversal retired a whole spend). New reversals are
+    // bounded by spends minus legacy-reversed per refund request,
+    // each linked to its spend — the unique partial index on
     // reversesEntryId makes a double reversal a DB error even if
     // a future path skips the wallet lock.
-    if (already.some((r) => !r.reversesEntryId)) return 0;
-    const toReverse = planWalletSpendReversals(allSpends, already);
+    const toReverse = planWalletSpendReversalAmounts(allSpends, already);
     if (!toReverse.length) return 0;
     // D-3: running balance from the RAW SQL sum (alarms if negative);
     // balanceAfter clamps only for the >= 0 CHECK.
     let running = await this.walletBalancePiasters(userId, vendorId, tx);
     const vendorName = await this.merchantNameOf(vendorId);
     let reversed = 0;
-    for (const spend of toReverse) {
-      const back = round2(Math.abs(Number(spend.amount)));
+    for (const { spend, amount: back } of toReverse) {
       reversed = round2(reversed + back);
       running += toPiasters(back);
       const r = spend.refundRequestId
@@ -17098,7 +17501,7 @@ export class CommerceService {
            FROM wallet_ledger
           WHERE "userId" = $1 AND "refundRequestId" IS NOT NULL
           GROUP BY "refundRequestId" HAVING SUM(amount) > 0) t
-       JOIN refund_requests r ON r.id::text = t."refundRequestId"
+       JOIN refund_requests r ON r.id::text = t."refundRequestId"::text
        WHERE r.status = 'approved' AND r."cashHold" = false
        GROUP BY r."vendorId"`,
       [user.id],
@@ -20802,15 +21205,103 @@ export class CommerceService {
     );
     const priceBefore = Number(r.pricePerUnit);
     // Food-extra F-09: locked-row apply, never stale full-entity save.
+    let deactivatedWaitlist: BookingWaitlist[] = [];
     const savedRes = await this.ds.transaction(async (tx) => {
       const locked = await tx.findOne(BookableResource, {
         where: { id: r.id },
         lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('المورد غير موجود');
+      // ADV8 P2-8: deactivating a chair/resource under live future
+      // bookings silently shrank capacity below them (pool counted
+      // the bookings, not the chair). Refuse like deleteResource
+      // does — cancel/move the bookings first — and clean the
+      // waitlist rows that can never be offered on it.
+      if (
+        dto.isActive === false &&
+        locked.isActive !== false
+      ) {
+        const rows = await tx.find(Booking, {
+          where: { resourceId: locked.id },
+        });
+        const liveFuture = rows.some(
+          (b) =>
+            (b.status === 'confirmed' ||
+              b.status === 'awaiting_payment_confirmation') &&
+            !isStaleAwaitingBooking(b) &&
+            !bookingPastError(
+              String(b.date).slice(0, 10),
+              b.startTime,
+              cairoTodayStr(),
+              cairoNowMinutes(),
+            ),
+        );
+        if (liveFuture) {
+          throw new ConflictException(
+            'المورد ده لسه عنده حجوزات قادمة نشطة — ألغِها أو انقلها الأول قبل تعطيله',
+          );
+        }
+        if (locked.type === 'salon') {
+          const others = await tx.find(BookableResource, {
+            where: { vendorId: locked.vendorId, type: 'salon', isActive: true },
+          });
+          const remainingCap = others
+            .filter((x) => x.id !== locked.id)
+            .reduce((a, x) => a + resourceCapacity(x).half, 0);
+          const salonIds = new Set(others.map((x) => x.id));
+          const poolRows = await tx.find(Booking, {
+            where: {
+              vendorId: locked.vendorId,
+              status: In(['confirmed', 'awaiting_payment_confirmation']),
+            },
+          });
+          const perSlot = new Map<string, number>();
+          for (const b of poolRows) {
+            if (b.resourceId && !salonIds.has(b.resourceId)) continue;
+            if (isStaleAwaitingBooking(b)) continue;
+            if (
+              bookingPastError(
+                String(b.date).slice(0, 10),
+                b.startTime,
+                cairoTodayStr(),
+                cairoNowMinutes(),
+              )
+            )
+              continue;
+            const k = `${String(b.date).slice(0, 10)} ${b.startTime}`;
+            perSlot.set(k, (perSlot.get(k) ?? 0) + 1);
+          }
+          if ([...perSlot.values()].some((n) => n > remainingCap)) {
+            throw new ConflictException(
+              'تعطيل الكرسي ده هيقلّص سعة الصالون تحت حجوزات قائمة — ألغِ أو انقل حجوزات المجمّع الأول',
+            );
+          }
+        }
+        deactivatedWaitlist = await tx.find(BookingWaitlist, {
+          where: {
+            resourceId: locked.id,
+            status: In(['waiting', 'notified']),
+          },
+        });
+        for (const w of deactivatedWaitlist)
+          await tx.update(
+            BookingWaitlist,
+            { id: w.id },
+            { status: 'cancelled' },
+          );
+      }
       Object.assign(locked, rest, doctor);
       return tx.save(locked);
     });
+    for (const w of deactivatedWaitlist) {
+      await this.notify(
+        w.userId,
+        'booking',
+        'اتلغى انتظارك لموعد',
+        `المورد اللي كنت منتظر موعد عنده في نشاط «${v.nameAr}» اتعطّل، فانتظارك ليوم ${String(w.date).slice(0, 10)} الساعة ${w.startTime} اتلغى — اختر موعدًا أو موردًا تاني.`,
+        { vendorId: v.id, actionKind: 'booking_waitlist_cancelled' },
+      ).catch(() => undefined);
+    }
     await this.audit
       .save(
         this.audit.create({
@@ -20881,7 +21372,9 @@ export class CommerceService {
         take,
         skip,
       });
-      return rows.map((r) => presentResource(r));
+      return (
+        await fillRowsWithStaleMask(this.ds, 'bookable_resources', rows, true)
+      ).map((r) => presentResource(r));
     }
     if (requester) {
       const owned = await this.vendors.find({
@@ -20896,10 +21389,22 @@ export class CommerceService {
         if (teamMembershipActive(m)) ownVendorIds.add(m.vendorId);
       }
     }
+    // Stage4 union fix (2026-12-22): orderBy must use the property
+    // path 'r.createdAt', NOT the quoted column 'r."createdAt"'.
+    // With joins + take/skip TypeORM paginates through a DISTINCT
+    // subquery and rewrites the order column onto distinctAlias —
+    // the quoted form produced distinctAlias.r_"createdAt", which
+    // does not exist, so every non-admin GET /resources 500'd and
+    // clients expecting the documented array got an error object
+    // (resources.body.find is not a function / KeyError: 0).
+    // Public branch also mirrors resourcePubliclyVisible exactly:
+    // government/news are directory/read-only, so a resource carried
+    // there (e.g. by a category transfer) is never publicly listed;
+    // the owner/team branch above still sees its own rows.
     const qb = this.resources
       .createQueryBuilder('r')
-      .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"')
-      .leftJoin(Category, 'c', 'c.id::text = v."categoryId"')
+      .leftJoin(Vendor, 'v', 'v.id::text = r."vendorId"::text')
+      .leftJoin(Category, 'c', 'c.id::text = v."categoryId"::text')
       // Property name, not r."createdAt": joins + take/skip make
       // TypeORM emit a distinctAlias subquery and the quoted form
       // 500s (column distinctAlias.r_"createdAt" does not exist).
@@ -20942,7 +21447,16 @@ export class CommerceService {
       qb.andWhere(_publicBranch, _publicParams);
     }
     const rows = await qb.getMany();
-    return rows.map((r) => presentResource(r));
+    // i18n8 stale-rest: stale resource name masked for customers;
+    // own vendor/team keeps text + marker.
+    return (
+      await fillRowsWithStaleMask(
+        this.ds,
+        'bookable_resources',
+        rows,
+        (r) => ownVendorIds.has(r.vendorId),
+      )
+    ).map((r) => presentResource(r));
   }
   /** Ungated read for INTERNAL flows (createBooking re-checks vendor
    *  status/category itself and must keep its precise Arabic errors;
@@ -20962,7 +21476,26 @@ export class CommerceService {
     if (!(await this.resourceVisibleTo(r, requester))) {
       throw new NotFoundException('المورد غير موجود');
     }
-    return r;
+    // i18n8 stale-rest: mask stale nameEn for customers; the owning
+    // vendor / his team / platform owner keep text + marker.
+    let own = requester?.role === 'admin';
+    if (!own && requester) {
+      const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+      own = !!v && v.ownerId === requester.id;
+      if (!own && v) {
+        const member = await this.ds
+          .getRepository(VendorTeamMember)
+          .findOne({ where: { vendorId: v.id, userId: requester.id } });
+        own = teamMembershipActive(member);
+      }
+    }
+    const [filled] = await fillRowsWithStaleMask(
+      this.ds,
+      'bookable_resources',
+      [r],
+      own,
+    );
+    return presentResource(filled);
   }
   /** Fix round 15 (R-07) — `GET /resources/:id/followups`: the
    *  doctor's follow-up configuration, in one call, under BOTH
@@ -21346,9 +21879,63 @@ export class CommerceService {
     const slotFull: Record<string, boolean> = {};
     const priceBySlot: Record<string, number> = {};
     const bookedSlotTimes: string[] = [];
-    for (let m = 0; m + _slotMins <= 24 * 60; m += _slotMins) {
+    // ADV8 P2-B2b: the grid is anchored like creation (salon/doctor:
+    // workingHours.from, so a 10:15 chair offers 10:15/10:45 keys,
+    // not midnight 10:00/10:30), and a slot is full when the DAY is
+    // closed for it — vendor closure/vacation, resource day-off /
+    // non-working weekday, emergency absence, disabled slot, outside
+    // working hours, or a start already past today — not capacity
+    // alone. A holiday slot must never read «free» in this field.
+    const _slotWh = workingHoursWindow(r);
+    const _slotAnchor =
+      (r.type === 'salon' || r.type === 'doctor') && _slotWh
+        ? minutesOf(_slotWh.from)
+        : 0;
+    const _slotDayOff = (doctorSettings?.daysOff ?? r.daysOff ?? []).includes(
+      date,
+    );
+    const _slotWorkingDays =
+      doctorSettings?.workingDays ??
+      (r.workingDays?.length ? r.workingDays : null);
+    const _slotNonWorkingDay =
+      _slotWorkingDays !== null && !_slotWorkingDays.includes(weekdayOf(date));
+    const _slotToday = date === cairoTodayStr();
+    const _slotNowMin = cairoNowMinutes();
+    const _slotClosedAt = (m: number): boolean => {
+      // vendor closure is judged per slot below (vendorSlotAvailable
+      // knows overnight windows belong to the previous working day).
+      if (!_bookable) return true;
+      if (_slotDayOff || _slotNonWorkingDay) return true;
+      if (_slotToday && m <= _slotNowMin) return true;
+      if (
+        r.type === 'doctor' &&
+        doctorSettings?.disabledSlots.includes(Math.floor(m / 60))
+      )
+        return true;
+      if (disabledSlotOverlaps(r.disabledSlots, m, m + _slotMins)) return true;
+      if (absenceOverlapsBooking(r.absenceWindows, date, hhmmOf(m), _slotMins))
+        return true;
+      if (_slotWh && !slotWithinWorkingHours(_slotWh, m, _slotMins))
+        return true;
+      if (
+        _availVendor &&
+        !vendorSlotAvailable(
+          _availVendor,
+          date,
+          hhmmOf(m),
+          hhmmOf(m + _slotMins),
+        ).ok
+      )
+        return true;
+      return false;
+    };
+    for (
+      let m = _slotAnchor % _slotMins;
+      m + _slotMins <= 24 * 60;
+      m += _slotMins
+    ) {
       const key = hhmmOf(m);
-      const full = !_bookable || _slotFullAt(m);
+      const full = _slotClosedAt(m) || _slotFullAt(m);
       slotFull[key] = full;
       if (full) bookedSlotTimes.push(key);
       priceBySlot[key] =
@@ -22785,11 +23372,66 @@ export class CommerceService {
       const startMin = toMinutes(newStart);
       const endMin = startMin + slotMinutes;
       if (vr.purpose === 'meeting') {
-        // adv5 P2-13: reschedule enforced no meeting hours while
-        // creation requires 8-22.
-        const h = Number(newStart.slice(0, 2));
-        if (h < 8 || h > 22)
-          throw new BadRequestException('مواعيد المقابلة من 8 صباحًا لـ10 مساءً');
+        // ADV8 P2-N6b: rescheduling a meeting re-runs EVERY creation
+        // gate (09:00–21:00 window incl. END, slot grid from 09:00,
+        // a live hall booking behind it, never during the party) —
+        // the old 8–22 start-hour check let a meeting move into a
+        // booked party, off-grid, ending 23:00.
+        if (startMin < 9 * 60 || endMin > 21 * 60) {
+          throw new BadRequestException(
+            'مواعيد مقابلة صاحب القاعة من 09:00 لـ21:00',
+          );
+        }
+        if ((startMin - 9 * 60) % slotMinutes !== 0) {
+          throw new BadRequestException(
+            `مواعيد المقابلة بتبدأ كل ${slotMinutes} دقيقة من 09:00`,
+          );
+        }
+        const meetingResource = vr.resourceId
+          ? await this.resources.findOne({ where: { id: vr.resourceId } })
+          : null;
+        if (
+          !meetingResource ||
+          meetingResource.type !== 'hall' ||
+          meetingResource.vendorId !== v.id
+        ) {
+          throw new BadRequestException(
+            'موعد المقابلة لقاعة محجوزة عند النشاط ده بس',
+          );
+        }
+        const hallBooking = await this.bookings.findOne({
+          where: {
+            userId: vr.userId,
+            vendorId: v.id,
+            resourceId: meetingResource.id,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+          order: { date: 'DESC' },
+        });
+        if (!hallBooking || String(hallBooking.date).slice(0, 10) < newDate) {
+          throw new BadRequestException(
+            'موعد مقابلة صاحب القاعة بيتحجز بعد حجز القاعة نفسه — احجز القاعة الأول',
+          );
+        }
+        const sameDayParty = await this.bookings.find({
+          where: {
+            vendorId: v.id,
+            resourceId: meetingResource.id,
+            date: newDate,
+            status: In(['confirmed', 'awaiting_payment_confirmation']),
+          },
+        });
+        const partyClash = sameDayParty
+          .filter((b) => !isStaleAwaitingBooking(b))
+          .some((b) => {
+            const iv = bookingInterval(b, 0);
+            return intervalsOverlap(startMin, endMin, iv.startMin, iv.endMin);
+          });
+        if (partyClash) {
+          throw new BadRequestException(
+            'المقابلة ماينفعش تكون وقت الحفلة المحجوزة نفسها — اختر وقتًا قبلها أو يومًا تاني',
+          );
+        }
       }
       if (vr.purpose !== 'meeting') {
         if (!hours) {
@@ -23426,8 +24068,17 @@ export class CommerceService {
             : '09:00'),
         workingTo: wh?.to ?? v.workingHours?.to ?? '23:00',
         slotMinutes: slotMins,
-        workingDays: ds?.workingDays ?? v.workingDays ?? null,
-        daysOff: ds?.daysOff ?? [],
+        // ADV8 P2-B3b: non-doctor resources carry their OWN
+        // workingDays/daysOff (salon chair / lesson); a legacy []
+        // is «every day», and the vendor list is only a fallback.
+        workingDays:
+          ds?.workingDays ??
+          (saved.workingDays?.length
+            ? saved.workingDays
+            : v.workingDays?.length
+              ? v.workingDays
+              : null),
+        daysOff: ds?.daysOff ?? saved.daysOff ?? [],
         disabledStartHours: ds?.disabledSlots ?? [],
         capacityPerSlot: resourceCapacity(saved).half,
         notBefore: new Date(),
@@ -23832,6 +24483,11 @@ export class CommerceService {
       excludeBookingId,
       tx,
     );
+    // ADV8 P1-2: a general-waitlist seat hold on THIS resource is
+    // occupied too — an emergency offer must not steal it.
+    const generalHolds = (
+      await this.generalWaitlistHoldIntervals(r.vendorId, date, undefined, tx)
+    ).filter((h) => h.resourceId === r.id);
     const intervals: LiveBookingInterval[] = liveToday.map((x) => ({
       ...x,
       ...bookingInterval(x, 0),
@@ -23854,7 +24510,10 @@ export class CommerceService {
     }
     const startMin = minutesOf(startTime);
     const endMin = startMin + durationMins;
-    const all = this.withWaitlistHolds(intervals, holds);
+    const all = [
+      ...this.withWaitlistHolds(intervals, holds),
+      ...generalHolds,
+    ];
     if (r.type === 'field') {
       return !all.some(
         (ex) =>
@@ -24395,6 +25054,10 @@ export class CommerceService {
         b.date = a.toDate;
         b.startTime = a.toStartTime;
         b.endTime = a.toEndTime;
+        // ADV8 P2-7: a regrouped appointment is a NEW time — its
+        // 24h reminder must fire again.
+        if (a.toDate !== a.fromDate || a.toStartTime !== a.fromStartTime)
+          b.reminderSentAt = null;
         const st =
           b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
         if (isRecoveryOpen(st)) {
@@ -24460,10 +25123,7 @@ export class CommerceService {
       const slotMins = r0.workingHours?.slotMinutes ?? 60;
       for (const key of freedSlots) {
         const [fDate, fStart] = key.split(' ');
-        await this.offerSlotToWaitlist(r0, fDate, fStart, slotMins, movedIds).catch(
-          () => undefined,
-        );
-        await this.offerFreedSlotToGeneralWaitlist({
+        await this.offerFreedSlotCoordinated({
           vendorId: v.id,
           userId: user.id,
           resourceId: r0.id,
@@ -24472,6 +25132,7 @@ export class CommerceService {
           startTime: fStart,
           durationMinutes: slotMins,
           hoursCount: 1,
+          excludeBookingIds: movedIds,
         }).catch(() => undefined);
       }
     }
@@ -24889,6 +25550,8 @@ export class CommerceService {
       fresh.date = offered.date;
       fresh.startTime = offered.startTime;
       fresh.endTime = addMinutes(offered.startTime, durationMins);
+      // ADV8 P2-7: emergency-choice move = new appointment time.
+      fresh.reminderSentAt = null;
       // P1-6 price settlement: the customer never pays MORE for a
       // vendor-caused move; if the substitute is cheaper the total
       // drops and any confirmed-paid excess is refunded below.
@@ -25013,23 +25676,72 @@ export class CommerceService {
    *  appointment) before it returns to the public pool. The offer
    *  RESERVES the seat (waitlistHoldIntervals) for 2h; on expiry
    *  escalateExpiredWaitlistOffers passes it to the next patient. */
-  private async offerFreedSlotToWaitlist(cancelled: Booking) {
-    if (!cancelled.resourceId) return;
+  private async offerFreedSlotToWaitlist(
+    cancelled: Booking,
+  ): Promise<string | null> {
+    if (!cancelled.resourceId) return null;
     const r = await this.resources.findOne({
       where: { id: cancelled.resourceId },
     });
-    if (!r) return;
+    if (!r) return null;
     const slotMins = r.workingHours?.slotMinutes ?? 60;
     const durationMins =
       r.type === 'doctor'
         ? slotMins
         : Math.max(30, (cancelled.hoursCount || 1) * 60);
-    await this.offerSlotToWaitlist(
+    return this.offerSlotToWaitlist(
       r,
-      cancelled.date,
+      String(cancelled.date).slice(0, 10),
       cancelled.startTime,
       durationMins,
     );
+  }
+
+  /** ADV8 P1-2: ONE freed seat, ONE offer. Emergency waitlist
+   *  first; the general waitlist is offered ONLY when no emergency
+   *  offer was made. Every seat-freeing door goes through here
+   *  (cancel/delete/expiry/reschedule/regroup/refund/hold-release)
+   *  instead of firing both offers unconditionally. */
+  private async offerFreedBookingCoordinated(b: Booking): Promise<boolean> {
+    const emergency = await this.offerFreedSlotToWaitlist(b).catch(
+      () => null,
+    );
+    if (emergency) return true;
+    return this.offerFreedSlotToGeneralWaitlist(b).catch(() => false);
+  }
+
+  private async offerFreedSlotCoordinated(slot: {
+    vendorId?: string | null;
+    userId: string;
+    resourceId?: string | null;
+    productId?: string | null;
+    date: string;
+    startTime: string;
+    durationMinutes?: number | null;
+    hoursCount?: number | null;
+    excludeBookingIds?: Set<string>;
+  }): Promise<boolean> {
+    if (slot.resourceId) {
+      const r = await this.resources
+        .findOne({ where: { id: slot.resourceId } })
+        .catch(() => null);
+      if (r) {
+        const dur =
+          slot.durationMinutes ??
+          (r.type === 'doctor'
+            ? (r.workingHours?.slotMinutes ?? 60)
+            : Math.max(30, (slot.hoursCount || 1) * 60));
+        const emergency = await this.offerSlotToWaitlist(
+          r,
+          String(slot.date).slice(0, 10),
+          slot.startTime,
+          dur,
+          slot.excludeBookingIds ?? new Set(),
+        ).catch(() => null);
+        if (emergency) return true;
+      }
+    }
+    return this.offerFreedSlotToGeneralWaitlist(slot).catch(() => false);
   }
 
   /** Offer one slot to the first waitlisted patient who does not
@@ -25045,6 +25757,7 @@ export class CommerceService {
     durationMins: number,
     excludeIds: Set<string> = new Set(),
   ): Promise<string | null> {
+    if (r.isActive === false) return null;
     if (bookingPastError(date, startTime, cairoTodayStr(), cairoNowMinutes()))
       return null;
     if (absenceOverlapsBooking(r.absenceWindows, date, startTime, durationMins))
@@ -25169,7 +25882,10 @@ export class CommerceService {
       .createQueryBuilder('b')
       .where(`b.status IN ('confirmed','awaiting_payment_confirmation')`)
       .andWhere(`b."emergencyRecovery"->>'status' = 'waitlisted'`)
-      .andWhere(`b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`, { nowIso: now.toISOString() })
+      .andWhere(
+        `b."emergencyRecovery"->'waitlistOffer'->>'expiresAt' <= :nowIso`,
+        { nowIso: now.toISOString() },
+      )
       .orderBy('b."createdAt"', 'ASC')
       .take(500)
       .getMany();
@@ -25243,6 +25959,21 @@ export class CommerceService {
             new Set([row.id]),
           );
           if (nextId) reoffered++;
+          else {
+            // ADV8 P1-2: no emergency waiter left — the seat goes
+            // to the general waitlist, not silently back to public.
+            const st = row.emergencyRecovery as unknown as EmergencyRecoveryState;
+            await this.offerFreedSlotToGeneralWaitlist({
+              vendorId: st.vendorId,
+              userId: row.userId,
+              resourceId: offer.resourceId,
+              productId: row.productId ?? null,
+              date: offer.date,
+              startTime: offer.startTime,
+              durationMinutes: durationMins,
+              hoursCount: row.hoursCount,
+            }).catch(() => undefined);
+          }
         }
       } catch (e) {
         errors++;
@@ -25273,13 +26004,18 @@ export class CommerceService {
     // history deactivates (anchor kept), no-history hard-deletes with
     // dependents cleaned in the same tx; pending/confirmed viewing
     // requesters are cancelled + notified either way.
-    const { outcome, cancelledViewings } = await this.ds.transaction(
-      async (tx) => {
+    const { outcome, cancelledViewings, cancelledWaitlist } =
+      await this.ds.transaction(async (tx) => {
         const fresh = await tx.findOne(BookableResource, {
           where: { id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!fresh) return { outcome: 'gone' as const, cancelledViewings: [] };
+        if (!fresh)
+          return {
+            outcome: 'gone' as const,
+            cancelledViewings: [],
+            cancelledWaitlist: [] as BookingWaitlist[],
+          };
         const rows = await tx.find(Booking, { where: { resourceId: id } });
         const liveFuture = rows.some(
           (b) =>
@@ -25310,6 +26046,17 @@ export class CommerceService {
         const toNotify = viewings.filter(
           (x) => x.status === 'pending' || x.status === 'confirmed',
         );
+        // ADV8 P2-8: general-waitlist rows on this resource die
+        // with it (cancelled + notified below), never orphaned.
+        const waitRows = await tx.find(BookingWaitlist, {
+          where: { resourceId: id, status: In(['waiting', 'notified']) },
+        });
+        for (const w of waitRows)
+          await tx.update(
+            BookingWaitlist,
+            { id: w.id },
+            { status: 'cancelled' },
+          );
         if (rows.length > 0) {
           fresh.isActive = false;
           await tx.save(fresh);
@@ -25318,14 +26065,27 @@ export class CommerceService {
           return {
             outcome: 'deactivated' as const,
             cancelledViewings: toNotify,
+            cancelledWaitlist: waitRows,
           };
         }
         await tx.delete(ViewingRequest, { resourceId: id });
         await tx.delete(HallPricing, { resourceId: id });
         await tx.remove(fresh);
-        return { outcome: 'deleted' as const, cancelledViewings: toNotify };
-      },
-    );
+        return {
+          outcome: 'deleted' as const,
+          cancelledViewings: toNotify,
+          cancelledWaitlist: waitRows,
+        };
+      });
+    for (const w of cancelledWaitlist) {
+      await this.notify(
+        w.userId,
+        'booking',
+        'اتلغى انتظارك لموعد',
+        `المورد اللي كنت منتظر موعد عنده في نشاط «${v.nameAr}» اتشال، فانتظارك ليوم ${String(w.date).slice(0, 10)} الساعة ${w.startTime} اتلغى — اختر موعدًا أو موردًا تاني.`,
+        { vendorId: v.id, actionKind: 'booking_waitlist_cancelled' },
+      ).catch(() => undefined);
+    }
     for (const vr of cancelledViewings) {
       await this.notify(
         vr.userId,
@@ -25488,6 +26248,18 @@ export class CommerceService {
       // R3-D206: العربون المعروض والمستحق أونلاين مسقوفان
       // بالإجمالي — لا سطح يطلب من العميل فوق إجمالي حجزه.
       depositAmount: (() => {
+        // Money-adv8 P2-4: the vendorDepositAmount stamp also rides
+        // online_full/cash_full salon bookings (refund-band
+        // snapshot) — presenting it as depositAmount implied a
+        // deposit due on a full-payment booking. Display 0 there;
+        // the snapshot itself stays on vendorDepositAmount below.
+        const mode = this.bookingPaymentMode(b, vendor);
+        // Halls keep their resource deposit staging regardless.
+        if (
+          (mode === 'online_full' || mode === 'cash_full') &&
+          r?.type !== 'hall'
+        )
+          return 0;
         // اللقطة أولًا (قاعة/طاولة/تقسيم) — تعديل المورد بعد
         // الحجز لا يغيّر المعروض على حجز قائم؛ القديم بلا لقطة
         // يرجع للحي.
@@ -25553,9 +26325,7 @@ export class CommerceService {
   }
   private async presentBookings(
     list: Booking[],
-    viewer:
-      | PresenterViewer
-      | ((b: Booking) => PresenterViewer) = 'customer',
+    viewer: PresenterViewer | ((b: Booking) => PresenterViewer) = 'customer',
   ) {
     if (!list.length) return [];
     // Fix round 8 — service bookings have resourceId NULL; filter them
@@ -26623,8 +27393,24 @@ export class CommerceService {
             JSON.stringify(r.disabledSlots ?? []) ||
           JSON.stringify(freshR.workingHours ?? null) !==
             JSON.stringify(r.workingHours ?? null) ||
-          JSON.stringify(freshR.absenceWindows ?? []) !==
-            JSON.stringify(r.absenceWindows ?? []) ||
+          // r comes via presentResource, which strips absence
+          // reason/actor — compare the normalized public shape on
+          // BOTH sides or every booking 409s once any emergency
+          // absence window exists (mut4 finding).
+          JSON.stringify(
+            normalizeAbsenceWindows(freshR.absenceWindows).map((w) => ({
+              id: w.id,
+              startsAt: w.startsAt,
+              endsAt: w.endsAt,
+            })),
+          ) !==
+            JSON.stringify(
+              normalizeAbsenceWindows(r.absenceWindows).map((w) => ({
+                id: w.id,
+                startsAt: w.startsAt,
+                endsAt: w.endsAt,
+              })),
+            ) ||
           freshR.type !== r.type ||
           (freshR.maxBookingsPerHalfHour ?? null) !==
             (r.maxBookingsPerHalfHour ?? null) ||
@@ -27382,7 +28168,7 @@ export class CommerceService {
               date: shiftDateStr(dto.date, i * interval),
               quoteId: i === 0 ? dto.quoteId : undefined,
               idempotencyKey: dto.idempotencyKey
-                ? `${dto.idempotencyKey.slice(0, 120)}:s${i}`
+                ? packageSessionIdempotencyKey(dto.idempotencyKey, i)
                 : undefined,
             },
             { sessionIndex: i, packageSessions: sessions },
@@ -28019,17 +28805,17 @@ export class CommerceService {
           ? cappedDepositAmount(chosenSalon.depositAmount ?? 0, svcTotalPrice)
           : isSplitPaymentMode(svcMode)
             ? cappedDepositAmount(
-            // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
-            // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
-            [product, ...extraProducts].some(
-              (pr) =>
-                pr.depositAmount !== null && pr.depositAmount !== undefined,
-            )
-              ? [product, ...extraProducts].reduce(
-                  (sum, pr) => sum + Number(pr.depositAmount ?? 0),
-                  0,
+                // عربون خاص بالخدمة يتقدم على عربون التاجر العام (P2-4)؛
+                // ADV6 P2-25: عرابين الخدمات الإضافية تُجمع ولا تُتجاهل.
+                [product, ...extraProducts].some(
+                  (pr) =>
+                    pr.depositAmount !== null && pr.depositAmount !== undefined,
                 )
-              : (vendor.depositAmount ?? 0),
+                  ? [product, ...extraProducts].reduce(
+                      (sum, pr) => sum + Number(pr.depositAmount ?? 0),
+                      0,
+                    )
+                  : (vendor.depositAmount ?? 0),
                 svcTotalPrice,
               ) || null
             : null,
@@ -28125,6 +28911,18 @@ export class CommerceService {
           tx,
           internal?.packageSessions ?? 1,
         );
+        // ADV8 P2-4: lock the service product row — deleteProduct
+        // counts booking references under the same lock, so this
+        // booking can never reference a product deleted meanwhile.
+        {
+          const lockedProduct = await tx.findOne(Product, {
+            where: { id: product.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!lockedProduct || lockedProduct.isAvailable === false) {
+            throw new BadRequestException('الخدمة دي مش متاحة دلوقتي');
+          }
+        }
         // Serialise concurrent lesson bookings for this vendor+date.
         // Concurrency audit 2026-12-15: lock/read the neighbouring
         // days too (ordered, like resource bookings) — a 23:30
@@ -28199,12 +28997,23 @@ export class CommerceService {
           tx,
         );
         const salonIds = new Set(allSalonResources.map((x) => x.id));
+        // ADV8 P2-1: plain service capacity is the PRODUCT's stock
+        // — bookings/holds of a different product must not close it.
+        const productScoped =
+          !chosenSalon && !isLesson && allSalonResources.length === 0;
         const capLive = chosenSalon
           ? [
               ...live.filter((b) => b.resourceId === chosenSalon.id),
               ...generalHolds.filter((h) => h.resourceId === chosenSalon.id),
             ]
-          : [...live, ...generalHolds];
+          : productScoped
+            ? [
+                ...live.filter((b) => b.productId === product.id),
+                ...generalHolds.filter(
+                  (h) => !h.productId || h.productId === product.id,
+                ),
+              ]
+            : [...live, ...generalHolds];
         const poolLive =
           chosenSalon && salonPoolCap
             ? [
@@ -28544,13 +29353,135 @@ export class CommerceService {
     const duration = coerceServiceDurationMinutes(dto.durationMinutes, 60);
     if (duration === null)
       throw new BadRequestException('مدة الانتظار من 15 لـ480 بخطوات 15');
+    // ADV8 P2-X1: a wait is only for a slot that could actually be
+    // booked — same type/section binding, grid, working days,
+    // days off, disabled/absence and party-size gates as creation.
+    // A disguised chair under a restaurant (or a table under
+    // education), an off-grid salon start, a non-hour lesson, a
+    // holiday wait or an over-seat party can never free up.
+    let waitGuests: number | null = null;
     if (dto.resourceId) {
       const r = UUID_RE.test(dto.resourceId)
         ? await this.resources.findOne({ where: { id: dto.resourceId } })
         : null;
       if (!r || r.vendorId !== vendor.id || !r.isActive)
         throw new BadRequestException('المورد مش متاح للانتظار دلوقتي');
+      if (
+        !resourceTypeAllowedInSlug(waitCat.slug, r.type) ||
+        !resourceTypeAllowedInCategorySalon(
+          r.type,
+          waitCat.slug,
+          vendor.carsKind,
+        )
+      ) {
+        throw new BadRequestException(
+          'المورد ده مش من أنواع قسم النشاط — الانتظار غير متاح له',
+        );
+      }
+      const wh = workingHoursWindow(r);
+      const slotMins =
+        r.type === 'doctor'
+          ? (wh?.slotMinutes ?? 60)
+          : (r.workingHours?.slotMinutes ?? (r.type === 'salon' ? 30 : 60));
+      if (r.type === 'salon' || r.type === 'doctor') {
+        if (
+          !startAlignedToGrid(
+            minutesOf(startTime),
+            slotMins,
+            wh ? minutesOf(wh.from) : 0,
+          )
+        ) {
+          throw new BadRequestException(
+            `بداية الموعد لازم تكون على شبكة ${slotMins} دقيقة من بداية الدوام`,
+          );
+        }
+      } else if (!startOnHourGrid(startTime)) {
+        throw new BadRequestException(
+          r.type === 'lesson'
+            ? 'مواعيد الدروس بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة'
+            : 'مواعيد الحجز بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
+        );
+      }
+      const ds = r.type === 'doctor' ? doctorSettingsOf(r) : null;
+      if ((ds?.daysOff ?? r.daysOff ?? []).includes(dto.date)) {
+        throw new BadRequestException(
+          'المورد ده إجازة في التاريخ ده — اختر يوم تاني',
+        );
+      }
+      const waitWorkingDays =
+        ds?.workingDays ?? (r.workingDays?.length ? r.workingDays : null);
+      if (
+        waitWorkingDays !== null &&
+        !waitWorkingDays.includes(weekdayOf(dto.date))
+      ) {
+        throw new BadRequestException(
+          `المورد ده مش بيشتغل يوم ${WEEKDAY_AR[weekdayOf(dto.date)]} — اختر يوم تاني`,
+        );
+      }
+      if (
+        ds?.disabledSlots.includes(hourNum(startTime) ?? -1) ||
+        disabledSlotOverlaps(
+          r.disabledSlots,
+          minutesOf(startTime),
+          minutesOf(startTime) + duration,
+        )
+      ) {
+        throw new BadRequestException(
+          'الموعد ده مقفول من النشاط — اختر وقت تاني',
+        );
+      }
+      if (
+        absenceOverlapsBooking(r.absenceWindows, dto.date, startTime, duration)
+      ) {
+        throw new BadRequestException(
+          `«${r.nameAr}» غير متاح في الموعد ده لظرف طارئ — اختر وقتًا آخر`,
+        );
+      }
+      if (wh && !slotWithinWorkingHours(wh, minutesOf(startTime), duration)) {
+        throw new BadRequestException(
+          `خارج مواعيد العمل (${wh.from}–${wh.to})`,
+        );
+      }
+      if (r.type === 'table') {
+        const seatCap = r.seats ?? 30;
+        if (dto.guests === undefined || dto.guests === null) {
+          throw new BadRequestException(
+            `عدد الأشخاص إجباري لانتظار الطاولة — من 1 لحد ${seatCap} (سعة الطاولة)`,
+          );
+        }
+        if (
+          !Number.isInteger(dto.guests) ||
+          dto.guests < 1 ||
+          dto.guests > seatCap
+        ) {
+          throw new BadRequestException(
+            `عدد الأشخاص لازم يكون من 1 لحد ${seatCap} (سعة الطاولة)`,
+          );
+        }
+        waitGuests = dto.guests;
+      }
+    } else if (waitCat.slug === 'education') {
+      if (!startOnHourGrid(startTime)) {
+        throw new BadRequestException(
+          'مواعيد الدروس بتبدأ على الساعة الكاملة (مثال 17:00) — اختر بداية ساعة',
+        );
+      }
+    } else if (!bookingStartAligned(startTime, 30)) {
+      throw new BadRequestException(
+        'وقت البدء لازم يكون على بداية ساعة أو نص ساعة — اختر وقتًا من المواعيد المعروضة',
+      );
     }
+    // Vendor-level days/hours/vacation gate every wait, resource or not.
+    const waitSlotOk = vendorSlotAvailable(
+      vendor,
+      dto.date,
+      startTime,
+      addMinutes(startTime, duration),
+    );
+    if (!waitSlotOk.ok)
+      throw new BadRequestException(
+        waitSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل',
+      );
     if (dto.productId) {
       const pr = UUID_RE.test(dto.productId)
         ? await this.products.findOne({ where: { id: dto.productId } })
@@ -28576,6 +29507,34 @@ export class CommerceService {
           'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
           [`booking-waitlist:${user.id}`],
         );
+        // ADV8 P2-4/P2-8: lock the target resource/product rows —
+        // delete/deactivate cleans waitlist rows under the same
+        // locks, so a join can never orphan onto a deleted target.
+        if (dto.resourceId) {
+          const lockedResource = await tx.findOne(BookableResource, {
+            where: { id: dto.resourceId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !lockedResource ||
+            lockedResource.vendorId !== vendor.id ||
+            !lockedResource.isActive
+          )
+            throw new BadRequestException('المورد مش متاح للانتظار دلوقتي');
+        }
+        if (dto.productId) {
+          const lockedProduct = await tx.findOne(Product, {
+            where: { id: dto.productId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !lockedProduct ||
+            lockedProduct.vendorId !== vendor.id ||
+            lockedProduct.kind !== 'service' ||
+            !lockedProduct.isAvailable
+          )
+            throw new BadRequestException('الخدمة دي مش متاحة للانتظار دلوقتي');
+        }
         const repo = tx.getRepository(BookingWaitlist);
         const mine = await repo.find({
           where: { userId: user.id, status: In(['waiting', 'notified']) },
@@ -28595,7 +29554,18 @@ export class CommerceService {
             (w.productId ?? null) === (dto.productId ?? null) &&
             w.durationMinutes === duration,
         );
-        if (dup) return dup;
+        if (dup) {
+          // Same slot, new party size: the stored wait follows the
+          // latest (already seat-validated) guests count.
+          if (waitGuests !== null && dup.guests !== waitGuests) {
+            await repo.update(
+              { id: dup.id, status: dup.status },
+              { guests: waitGuests },
+            );
+            dup.guests = waitGuests;
+          }
+          return dup;
+        }
         if (live.length >= 10)
           throw new BadRequestException(
             'عندك 10 مواعيد انتظار — ألغِ واحدًا أولًا',
@@ -28609,6 +29579,7 @@ export class CommerceService {
             date: dto.date,
             startTime,
             durationMinutes: duration,
+            guests: waitGuests,
             status: 'waiting',
           }),
         );
@@ -28664,7 +29635,7 @@ export class CommerceService {
         w.status = 'cancelled';
         // ADV6 P2-22: releasing a held seat offers it to the next waiter.
         if (wasHold) {
-          await this.offerFreedSlotToGeneralWaitlist({
+          await this.offerFreedSlotCoordinated({
             vendorId: w.vendorId,
             userId: w.userId,
             resourceId: w.resourceId ?? null,
@@ -28693,57 +29664,195 @@ export class CommerceService {
     startTime: string;
     durationMinutes?: number | null;
     hoursCount?: number | null;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const vendorId =
       slot.vendorId ??
       (await this.vendorIdForBooking(slot as Booking).catch(() => null));
-    if (!vendorId) return;
+    if (!vendorId) return false;
     const date = String(slot.date).slice(0, 10);
     const startAt = cairoAppointmentInstant(date, slot.startTime);
     if (Number.isNaN(startAt.getTime()) || startAt.getTime() <= Date.now())
-      return;
+      return false;
     const vendor = await this.vendors
       .findOne({ where: { id: vendorId } })
       .catch(() => null);
     if (!vendor || vendor.status !== 'approved' || isActivityFrozen(vendor))
-      return;
+      return false;
     const cat = await assertVendorCategoryActive(vendor, this.categories).catch(
       () => null,
     );
-    if (!cat || isNoPaymentCategorySlug(cat.slug)) return;
-    const repo = this.ds.getRepository(BookingWaitlist);
-    const waiting = await repo.find({
-      where: { vendorId, date, status: 'waiting' },
-      order: { createdAt: 'ASC' },
-      take: 50,
-    });
+    if (!cat || isNoPaymentCategorySlug(cat.slug)) return false;
     const freedDur =
       slot.durationMinutes ?? Math.max(60, (slot.hoursCount || 1) * 60);
-    const match = waiting.find(
-      (w) =>
-        w.userId !== slot.userId &&
-        (!w.resourceId || w.resourceId === slot.resourceId) &&
-        (!w.productId || w.productId === slot.productId) &&
-        intervalsOverlapMin(
-          minutesOf(w.startTime),
-          w.durationMinutes,
-          minutesOf(slot.startTime),
-          freedDur,
-        ),
-    );
-    if (!match) return;
-    const claim = await repo.update(
-      { id: match.id, status: 'waiting' },
-      { status: 'notified', notifiedAt: new Date() },
-    );
-    if (!claim.affected) return;
+    // ADV8 P1-2/P2-1/P2-6: the claim runs in ONE transaction under
+    // the same advisory keys booking creation takes, re-proves the
+    // seat actually fits (live bookings + emergency offers +
+    // general holds, via recoverySlotFree for a resource), scans
+    // past the old silent 50-row cap in batches, and stamps the
+    // offered resource/product onto the hold so it reserves THAT
+    // doctor/chair/service — a no-resource waiter no longer holds
+    // nothing at the doctor whose seat he was offered.
+    const claimed = await this.ds
+      .transaction(async (tx) => {
+        await this.lockAdvisoryKeys(tx, [
+          ...(slot.resourceId ? [`booking:${slot.resourceId}:${date}`] : []),
+          `lesson:${vendorId}:${date}`,
+        ]);
+        const repo = tx.getRepository(BookingWaitlist);
+        // Lock the resource/product rows too: delete/deactivate
+        // cleans waitlist rows under the same locks, so a claim
+        // can never land on a target deleted meanwhile.
+        const resource = slot.resourceId
+          ? await tx.findOne(BookableResource, {
+              where: { id: slot.resourceId },
+              lock: { mode: 'pessimistic_write' },
+            })
+          : null;
+        if (slot.resourceId && (!resource || resource.isActive === false))
+          return null;
+        if (slot.productId) {
+          const lockedProduct = await tx.findOne(Product, {
+            where: { id: slot.productId },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (!lockedProduct || lockedProduct.isAvailable === false)
+            return null;
+        }
+        const BATCH = 200;
+        for (let skip = 0; ; skip += BATCH) {
+          const waiting = await repo.find({
+            where: { vendorId, date, status: 'waiting' },
+            order: { createdAt: 'ASC', id: 'ASC' },
+            take: BATCH,
+            skip,
+          });
+          if (!waiting.length) return null;
+          for (const w of waiting) {
+            if (
+              w.userId === slot.userId ||
+              (w.resourceId && w.resourceId !== slot.resourceId) ||
+              (w.productId && w.productId !== slot.productId) ||
+              !intervalsOverlapMin(
+                minutesOf(w.startTime),
+                w.durationMinutes,
+                minutesOf(slot.startTime),
+                freedDur,
+              )
+            )
+              continue;
+            const fits = resource
+              ? (await this.recoverySlotFree(
+                  resource,
+                  date,
+                  w.startTime,
+                  w.durationMinutes,
+                  undefined,
+                  tx,
+                )) &&
+                // A salon chair seat also needs room in the salon
+                // pool (unassigned bookings/holds occupy it too).
+                (resource.type !== 'salon' ||
+                  (await this.generalServiceSlotFreeTx(tx, vendorId, w, date)))
+              : await this.generalServiceSlotFreeTx(tx, vendorId, w, date);
+            if (!fits) continue;
+            const claim = await repo.update(
+              { id: w.id, status: 'waiting' },
+              {
+                status: 'notified',
+                notifiedAt: new Date(),
+                resourceId: w.resourceId ?? slot.resourceId ?? null,
+                productId: w.productId ?? slot.productId ?? null,
+              },
+            );
+            if (claim.affected) return w;
+          }
+          if (waiting.length < BATCH) return null;
+        }
+      })
+      .catch(() => null);
+    if (!claimed) return false;
     await this.notify(
-      match.userId,
+      claimed.userId,
       'booking',
       'اتحرّر موعد كنت منتظره',
       `اتحرّر موعد يوم ${date} الساعة ${slot.startTime} عند «${vendor.nameAr}» — المقعد محجوز ليك ${WAITLIST_HOLD_MINUTES} دقيقة، احجز قبل ما المهلة تخلص ويروح للي بعدك.`,
       { vendorId, actionKind: 'booking_waitlist_freed' },
     ).catch(() => undefined);
+    return true;
+  }
+
+  /** ADV8 P1-2/P2-1: capacity proof for a no-resource (service)
+   *  general-waitlist offer, mirroring createServiceBooking: salon
+   *  pool when chairs exist, lesson pool when teachers exist, else
+   *  the service product's own stock — a hold for a DIFFERENT
+   *  product no longer closes this service's capacity. */
+  private async generalServiceSlotFreeTx(
+    tx: EntityManager,
+    vendorId: string,
+    w: BookingWaitlist,
+    date: string,
+  ): Promise<boolean> {
+    const startMin = minutesOf(w.startTime);
+    const endMin = startMin + w.durationMinutes;
+    const liveRows = await tx.find(Booking, {
+      where: {
+        vendorId,
+        date,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+    });
+    const live = liveRows
+      .filter((b) => !isStaleAwaitingBooking(b))
+      .map((b) => ({ ...b, ...bookingInterval(b, 0) }));
+    const holds = await this.generalWaitlistHoldIntervals(
+      vendorId,
+      date,
+      w.userId,
+      tx,
+    );
+    const salonRes = await tx.find(BookableResource, {
+      where: { vendorId, type: 'salon', isActive: true },
+    });
+    if (salonRes.length) {
+      const salonIds = new Set(salonRes.map((x) => x.id));
+      const cap = {
+        half: salonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+        hour: salonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+      };
+      const pool = [
+        ...live.filter((b) => !b.resourceId || salonIds.has(b.resourceId)),
+        ...holds.filter((h) => !h.resourceId || salonIds.has(h.resourceId)),
+      ];
+      return capacityAllows(pool, startMin, endMin, cap.half, cap.hour);
+    }
+    const lessonRes = await tx.find(BookableResource, {
+      where: { vendorId, type: 'lesson', isActive: true },
+    });
+    if (lessonRes.length) {
+      const cap = {
+        half: lessonRes.reduce((a, x) => a + resourceCapacity(x).half, 0),
+        hour: lessonRes.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+      };
+      return capacityAllows(
+        [...live, ...holds],
+        startMin,
+        endMin,
+        cap.half,
+        cap.hour,
+      );
+    }
+    const product = w.productId
+      ? await tx.findOne(Product, { where: { id: w.productId } })
+      : null;
+    const cap = serviceBookingCapacity({
+      salonCaps: [],
+      productStock: product?.stock,
+    });
+    const scoped = [
+      ...live.filter((b) => !w.productId || b.productId === w.productId),
+      ...holds.filter((h) => !w.productId || !h.productId || h.productId === w.productId),
+    ];
+    return capacityAllows(scoped, startMin, endMin, cap.half, cap.hour);
   }
 
   /** ADV6 P2-22: unexpired general-waitlist holds for a vendor+date
@@ -28759,6 +29868,7 @@ export class CommerceService {
     Array<{
       id: string;
       resourceId: string | null;
+      productId: string | null;
       startTime: string;
       endTime: string;
       status: string;
@@ -28769,9 +29879,12 @@ export class CommerceService {
     const repo = tx
       ? tx.getRepository(BookingWaitlist)
       : this.ds.getRepository(BookingWaitlist);
+    // ADV8 P2-6: no silent 100-row cap (unordered) — holds past it
+    // were invisible to capacity and their seats got sold. The
+    // (vendorId,date,status) index bounds this to one vendor-day.
     const rows = await repo.find({
       where: { vendorId, date, status: 'notified' },
-      take: 100,
+      order: { notifiedAt: 'ASC', id: 'ASC' },
     });
     const now = Date.now();
     return rows
@@ -28784,6 +29897,7 @@ export class CommerceService {
         return {
           id: w.id,
           resourceId: w.resourceId ?? null,
+          productId: w.productId ?? null,
           startTime: w.startTime,
           endTime: addMinutes(w.startTime, w.durationMinutes),
           status: 'confirmed',
@@ -28935,8 +30049,8 @@ export class CommerceService {
           WHERE w.id IN (
             SELECT w2.id FROM booking_waitlist w2
              WHERE w2.status = 'waiting'
-               AND (NOT EXISTS (SELECT 1 FROM users u WHERE u.id::text = w2."userId")
-                 OR NOT EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = w2."vendorId"))
+               AND (NOT EXISTS (SELECT 1 FROM users u WHERE u.id::text = w2."userId"::text)
+                 OR NOT EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = w2."vendorId"::text))
              LIMIT 500)
           RETURNING w.id`,
       );
@@ -29003,7 +30117,7 @@ export class CommerceService {
       if (!c.affected) continue;
       waitlistExpired++;
       if (at.getTime() > now.getTime()) {
-        await this.offerFreedSlotToGeneralWaitlist({
+        await this.offerFreedSlotCoordinated({
           vendorId: w.vendorId,
           userId: w.userId,
           resourceId: w.resourceId ?? null,
@@ -29831,7 +30945,11 @@ export class CommerceService {
             deliveryFeeIncluded: false,
             hoursUntilAppointment: null,
           },
-          forceStatus: autoApprove ? 'approved' : undefined,
+          // Money-adv8 P2-3: claim approved only when the row IS.
+          forceStatus:
+            autoApprove && created.request.status === 'approved'
+              ? 'approved'
+              : undefined,
           actorId,
         }).catch(() => undefined);
       }
@@ -29890,31 +31008,14 @@ export class CommerceService {
       reason: 'فرق سعر بعد إعادة جدولة الحجز',
       autoApprove,
     });
-    if (old.resourceId) {
-      const r = await this.resources
-        .findOne({ where: { id: old.resourceId } })
-        .catch(() => null);
-      if (r) {
-        const dur =
-          r.type === 'doctor'
-            ? (r.workingHours?.slotMinutes ?? 60)
-            : Math.max(30, (old.hoursCount || 1) * 60);
-        await this.offerSlotToWaitlist(
-          r,
-          old.date,
-          old.startTime,
-          dur,
-          excludeIds ?? new Set([updated.id]),
-        ).catch(() => undefined);
-      }
-    }
-    // ADV6 P2-22: the vacated old slot goes to the general waitlist
-    // (service bookings without a resource included).
+    // ADV8 P1-2: only a genuinely vacated slot is offered, once,
+    // emergency first then general (service bookings included).
     if (
       old.date !== String(updated.date).slice(0, 10) ||
-      old.startTime !== updated.startTime
+      old.startTime !== updated.startTime ||
+      (old.resourceId ?? null) !== (updated.resourceId ?? null)
     ) {
-      await this.offerFreedSlotToGeneralWaitlist({
+      await this.offerFreedSlotCoordinated({
         vendorId,
         userId: updated.userId,
         resourceId: old.resourceId ?? null,
@@ -29923,6 +31024,7 @@ export class CommerceService {
         startTime: old.startTime,
         durationMinutes: updated.durationMinutes ?? null,
         hoursCount: old.hoursCount ?? updated.hoursCount,
+        excludeBookingIds: excludeIds ?? new Set([updated.id]),
       }).catch(() => undefined);
     }
   }
@@ -30820,9 +31922,22 @@ export class CommerceService {
         b.userId,
         tx,
       );
+      // ADV8 P2-1: plain-service reschedule capacity is product-
+      // scoped, like creation.
+      const productScoped = !_isLesson && !isSalonPool;
+      const scopedLive = productScoped
+        ? live.filter((x) => !b.productId || x.productId === b.productId)
+        : live;
+      live.length = 0;
+      live.push(...scopedLive);
       live.push(
         ...(generalHolds.filter(
-          (h) => !isSalonPool || !h.resourceId || salonIds.has(h.resourceId),
+          (h) =>
+            (!isSalonPool || !h.resourceId || salonIds.has(h.resourceId)) &&
+            (!productScoped ||
+              !b.productId ||
+              !h.productId ||
+              h.productId === b.productId),
         ) as unknown as typeof live),
       );
       const startMin = minutesOf(newStart);
@@ -30903,6 +32018,9 @@ export class CommerceService {
     b.startTime = newStart;
     b.endTime = newEnd;
     b.reminderSentAt = null;
+    // ADV8 P2-7: a rescheduled awaiting-payment booking gets a new
+    // payment deadline — its payment reminder must fire again.
+    b.paymentReminderSentAt = null;
     return tx.save(b);
   }
 
@@ -31809,7 +32927,7 @@ export class CommerceService {
       if (reverseWallet) {
         await this.reverseWalletSpendTx(tx, {
           userId: b.userId,
-          vendorId: vendorId!,
+          vendorId,
           bookingId: b.id,
         });
       }
@@ -31933,8 +33051,7 @@ export class CommerceService {
     // Emergency waitlist priority: the freed slot goes to the first
     // emergency-affected patient before the public pool.
     try {
-      await this.offerFreedSlotToWaitlist(b);
-      await this.offerFreedSlotToGeneralWaitlist(b);
+      await this.offerFreedBookingCoordinated(b);
     } catch {
       /* never fail the cancel */
     }
@@ -32562,7 +33679,7 @@ export class CommerceService {
    *  POST /bookings/expire-stale below is the owner-only manual
    *  trigger (same rule, same method) for tests and the owner panel.
    */
-  async expireStaleAwaitingBookings(): Promise<{
+  async expireStaleAwaitingBookings(ctx?: FencingContext): Promise<{
     expired: number;
     bookingIds: string[];
     expiredAt: string;
@@ -32602,8 +33719,16 @@ export class CommerceService {
       [cutoff, todayStr, nowHHMM],
     );
     for (const cand of walletCandidates) {
+      ctx?.assertCurrent();
       try {
         const claimedRow = await this.ds.transaction(async (tx) => {
+          // P1-1: token fenced inside the money transaction.
+          if (ctx)
+            await ctx.verifyInTransaction((sql, params) =>
+              tx.query(sql, params).then((rows: unknown) => ({
+                rows: rows as Array<Record<string, unknown>>,
+              })),
+            );
           const b = await tx.findOne(Booking, {
             where: { id: cand.id },
             lock: { mode: 'pessimistic_write' },
@@ -32640,6 +33765,7 @@ export class CommerceService {
         });
         if (claimedRow) walletClaimed.push(claimedRow);
       } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         walletErrors++;
         console.error(
           `[expire-stale-bookings] wallet booking ${cand.id} failed:`,
@@ -32653,6 +33779,7 @@ export class CommerceService {
     // iterated the tuple itself, so row.userId was undefined and the
     // notify insert blew up on notifications.userId NOT NULL — while
     // the UPDATE had already committed and the booking read cancelled).
+    await ctx?.verifyCurrent();
     const [claimedRows]: [ClaimedRow[], number] = await this.ds.query(
       // P2-2: expiry at 24h from creation OR at the appointment,
       // whichever comes first (Cairo wall clock, server-pinned).
@@ -32679,6 +33806,7 @@ export class CommerceService {
     }
     let errors = walletErrors;
     for (const row of claimed) {
+      ctx?.assertCurrent();
       // Gap-ops B (2026-12-17): per-row isolation — one row's audit/
       // notify failure used to abort the loop and silence every
       // remaining expiry notice (the UPDATE already committed, so
@@ -32716,19 +33844,9 @@ export class CommerceService {
             [row.id],
           )
           .catch(() => undefined);
-        if (row.resourceId) {
-          const freed = await this.bookings
-            .findOne({ where: { id: row.id } })
-            .catch(() => null);
-          if (freed) {
-            freed.date = String(row.date).slice(0, 10);
-            freed.startTime = row.startTime;
-            await this.offerFreedSlotToWaitlist(freed).catch(() => undefined);
-          }
-        }
-        // ADV6 P2-22: expiry frees the seat for the general waitlist
-        // too (the offer itself refuses past slots / gated sections).
-        await this.offerFreedSlotToGeneralWaitlist({
+        // ADV8 P1-2: expiry frees the seat once — emergency first,
+        // then general (the offer refuses past slots/gated sections).
+        await this.offerFreedSlotCoordinated({
           vendorId: row.vendorId,
           userId: row.userId,
           resourceId: row.resourceId,
@@ -32930,6 +34048,10 @@ export class CommerceService {
       comp: RefundComputation;
       forceStatus: 'approved';
     } | null = null;
+    // ADV8 P2-2: a full refund cancelling a live booking frees the
+    // seat exactly like cancel/delete — coordinated waitlist offer
+    // after commit, service-request sync + emergency closure in tx.
+    let refundFreedBooking: Booking | null = null;
     try {
       await this.ds.transaction(async (em) => {
         await lockRefundParent(em, 'booking', bookingId);
@@ -33004,11 +34126,29 @@ export class CommerceService {
             'الحجز ده بلا نشاط قابل للحل — الاسترداد المباشر هيبتلع المال من غير محفظة، اربط الحجز بنشاطه أو سوِّ الاسترداد يدويًا',
           );
         }
+        const wasLiveSeat =
+          (b.status === 'confirmed' ||
+            b.status === 'awaiting_payment_confirmation') &&
+          !isStaleAwaitingBooking(b);
         if (!partial) {
           b.paymentStatus = 'refunded';
           if (b.status !== 'completed') b.status = 'cancelled';
         }
+        if (!partial && b.status === 'cancelled') {
+          const recState =
+            b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+          if (isRecoveryOpen(recState)) {
+            recState.status = 'resolved';
+            recState.choice = 'cancel_refund';
+            recState.resolvedAt = new Date().toISOString();
+            recState.waitlistOffer = null;
+            b.emergencyRecovery = recState;
+          }
+          if (wasLiveSeat) refundFreedBooking = { ...b };
+        }
         await em.save(Booking, b);
+        if (!partial && b.status === 'cancelled')
+          await this.syncServiceRequestOnBookingCancel(b.id, em);
         if (idempotencyKey) {
           await em.save(
             PaymentConfirmation,
@@ -33047,8 +34187,9 @@ export class CommerceService {
             hoursUntilAppointment: null,
           };
           // Money-adv7 P1-6: never overwrite a pending entitlement.
-          const freshRequest =
-            await this.applyDirectRefundPreservingPending(em, {
+          const freshRequest = await this.applyDirectRefundPreservingPending(
+            em,
+            {
               priorRows,
               userId: b.userId,
               refundAmount,
@@ -33059,7 +34200,8 @@ export class CommerceService {
               comp,
               reason,
               markRefunded: !partial,
-            });
+            },
+          );
           if (freshRequest) {
             createdRequest = freshRequest;
             createdInput = {
@@ -33095,6 +34237,10 @@ export class CommerceService {
     if (createdRequest && createdInput) {
       await this.notifyRefundCreated(createdRequest, createdInput);
     }
+    if (refundFreedBooking)
+      await this.offerFreedBookingCoordinated(refundFreedBooking).catch(
+        () => undefined,
+      );
     const _r15bmn = await this.merchantNameOf(vendorId);
     await this.notify(
       b.userId,
@@ -33267,8 +34413,7 @@ export class CommerceService {
       ).catch(() => undefined);
     }
     if (wasLive) {
-      await this.offerFreedSlotToWaitlist(b).catch(() => undefined);
-      await this.offerFreedSlotToGeneralWaitlist(b).catch(() => undefined);
+      await this.offerFreedBookingCoordinated(b).catch(() => undefined);
     }
     return { deleted: true, bookingId, bookingNumber: b.bookingNumber };
   }
@@ -33351,6 +34496,12 @@ export class CommerceService {
         } catch (e) {
           console.error('[delete-delivery-recreate] failed', e);
         }
+        // ADV8 P1-4: if the order was cancelled in the recreate
+        // window, no job was minted on purpose — no vendor notice.
+        const anchorNow = await this.orders.findOne({
+          where: { id: anchor.id },
+        });
+        if (anchorNow && !['cancelled', 'delivered'].includes(anchorNow.status))
         await this.notifyVendorTeamWithPerm(
           vendor,
           'deliveries.view',
@@ -36189,6 +37340,7 @@ export class PublicFeesController {
   constructor(
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
     private svc: CommerceService,
+    @InjectDataSource() private ds: DataSource,
   ) {}
   /** Public read of the fixed per-place fees (Phase 3): the checkout shows
    *  them and sends the chosen place name — the server charges the same
@@ -36196,8 +37348,14 @@ export class PublicFeesController {
    *  fees are public price-list data, not a secret. Fix round 14: this
    *  list IS the per-village table — one active row per village (exact
    *  name match wins over the grouped tier rows). */
-  @Get() list() {
-    return this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+  @Get() async list() {
+    const rows = await this.fees.find({
+      where: { isActive: true },
+      order: { fee: 'ASC' },
+    });
+    // i18n8 stale-rest: stale manual placeNameEn masked publicly
+    // (original place name + label); stored text untouched.
+    return fillRowsWithStaleMask(this.ds, 'delivery_fees', rows);
   }
   /** Zone-to-zone (2026-12-08): the active fee matrix + the same-zone
    *  rate + the four zone labels. Public for the same reason as the

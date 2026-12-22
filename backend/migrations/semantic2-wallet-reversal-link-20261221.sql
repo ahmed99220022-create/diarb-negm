@@ -18,17 +18,46 @@
 -- empty-DB safe, deletes nothing. NOT run on production here.
 SELECT to_regclass('public.wallet_ledger') IS NOT NULL AS has_wallet_ledger \gset
 \if :has_wallet_ledger
-ALTER TABLE wallet_ledger
+ALTER TABLE public.wallet_ledger
   ADD COLUMN IF NOT EXISTS "reversesEntryId" uuid;
+-- adv8 P1-6: a DB that applied money-adv7 (58AP) FIRST carries
+-- this column as varchar; ADD IF NOT EXISTS above is then a
+-- silent no-op and the convergent FK (varchar->uuid) fails
+-- every run. Converge the type here, in whichever order the
+-- two files ran: non-uuid legacy values fail LOUDLY (operator
+-- cleans them; never silently nulled -- money linkage).
+-- db8-residual P2-2, the ONE explicit exception: an empty /
+-- whitespace-only string means "no link" in the legacy varchar
+-- shape, so it converts to NULL -- but NOT silently: the count
+-- is NOTICE'd below before conversion. Any other non-uuid
+-- value still fails the cast loudly and nothing is nulled.
+DO $$
+DECLARE blank_links bigint;
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'wallet_ledger'
+               AND column_name = 'reversesEntryId' AND data_type <> 'uuid') THEN
+    SELECT count(*) INTO blank_links FROM public.wallet_ledger
+     WHERE "reversesEntryId" IS NOT NULL
+       AND btrim("reversesEntryId"::text) = '';
+    IF blank_links > 0 THEN
+      RAISE NOTICE 'semantic2: % blank reversesEntryId value(s) (empty/whitespace = no link) convert to NULL -- documented exception, counted here, not silent', blank_links;
+    END IF;
+    ALTER TABLE public.wallet_ledger
+      ALTER COLUMN "reversesEntryId" TYPE uuid
+      USING NULLIF(btrim("reversesEntryId"::text), '')::uuid;
+    RAISE NOTICE 'semantic2: reversesEntryId converted to uuid (money-first DB converged)';
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS "UQ_wallet_ledger_reverses_entry"
-  ON wallet_ledger ("reversesEntryId")
+  ON public.wallet_ledger ("reversesEntryId")
   WHERE "kind" = 'spend_reversal' AND "reversesEntryId" IS NOT NULL;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'wallet_ledger_reverses_kind_check') THEN
-    ALTER TABLE wallet_ledger ADD CONSTRAINT wallet_ledger_reverses_kind_check CHECK (
+    ALTER TABLE public.wallet_ledger ADD CONSTRAINT wallet_ledger_reverses_kind_check CHECK (
       "kind" = 'spend_reversal' OR "reversesEntryId" IS NULL
     ) NOT VALID;
   END IF;
 END $$;
-ALTER TABLE wallet_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.wallet_ledger ENABLE ROW LEVEL SECURITY;
 \endif

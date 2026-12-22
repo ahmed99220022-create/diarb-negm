@@ -53,6 +53,20 @@ export function parsePagination(
   defaultLimit = CATALOG_DEFAULT_LIMIT,
   maxLimit = CATALOG_MAX_LIMIT,
 ): PageParams {
+  // Semantic-stage4 P2-S4-6b: the 500 ceiling is enforced HERE,
+  // not only by call-site discipline — a future caller passing
+  // maxLimit=5000 (or a default above the ceiling) is clamped,
+  // so the capacity pin is behavioural, not textual.
+  maxLimit = Math.min(
+    Number.isFinite(maxLimit) && maxLimit > 0 ? maxLimit : CATALOG_MAX_LIMIT,
+    CATALOG_MAX_LIMIT,
+  );
+  defaultLimit = Math.min(
+    Number.isFinite(defaultLimit) && defaultLimit > 0
+      ? defaultLimit
+      : CATALOG_DEFAULT_LIMIT,
+    maxLimit,
+  );
   const n =
     typeof raw?.limit === 'string'
       ? parseInt(raw.limit, 10)

@@ -49,6 +49,7 @@ import { BackupModule } from './backup/backup.module';
 import { OwnerOptionsModule } from './owner-options.module';
 import { ActionRegistryModule } from './action-registry/action-registry.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
+import { sanitizeBoundedInt, schedulerLivenessSnapshot } from './reliability';
 import {
   collectGauges,
   metricsAccessAllowed,
@@ -127,23 +128,56 @@ export class HealthController {
     // value reports 'invalid' (prod boot gate refuses it anyway);
     // explicit false = API-only replica, status stays ok.
     const sched = parseOpsBool(process.env.SCHEDULER_ENABLED);
-    const scheduler =
+    const envScheduler =
       sched.state === 'invalid'
         ? 'invalid'
         : sched.state === 'value' && !sched.value
           ? 'disabled'
           : 'enabled';
+    // Reliability8 P2-1: report scheduler LIVENESS, not env
+    // intent — failed start and zombie timers (no successful
+    // task within the stale bound) are degraded, and the age of
+    // the last successful task is probe-visible. Explicit
+    // disabled (API-only replica) stays ok; the uptime keyword
+    // check is what alerts when NO replica reports enabled.
+    const live = schedulerLivenessSnapshot();
+    const staleAfterSec = sanitizeBoundedInt(
+      process.env.SCHEDULER_STALE_SECONDS,
+      7200,
+      86_400,
+    );
+    let scheduler: string = envScheduler;
+    if (envScheduler === 'enabled') {
+      if (live.state === 'failed') scheduler = 'failed';
+      else if (live.state === 'running') {
+        const age = live.lastTaskSuccessAgeSeconds;
+        const skipAge = live.lastTaskSkipAgeSeconds;
+        // Stale = timers dead or every task failing: no success
+        // AND no lock-held skip (a non-leader replica skips while
+        // the leader runs — that is alive, not stale).
+        scheduler =
+          live.stateAgeSeconds > staleAfterSec &&
+          (age === null || age > staleAfterSec) &&
+          (skipAge === null || skipAge > staleAfterSec)
+            ? 'stale'
+            : 'enabled';
+      } else scheduler = 'starting';
+    }
     return {
-      // Reliability7 P1-3: honest status — an invalid scheduler
-      // switch is degraded, never 'ok' behind a green probe. The
-      // uptime workflow also keyword-checks scheduler=enabled.
-      status: scheduler === 'invalid' ? 'degraded' : 'ok',
+      status:
+        scheduler === 'invalid' ||
+        scheduler === 'failed' ||
+        scheduler === 'stale'
+          ? 'degraded'
+          : 'ok',
       commit: healthBuildInfo().commit,
       scheduler,
+      schedulerLastSuccessAgeSeconds: live.lastTaskSuccessAgeSeconds,
       // Stage5 security P2-1: boot leader/non-leader state is NOT
       // public — it told an unauthenticated caller which replica
       // ran boot heals / whether the gate is off. Scheduler state
-      // stays (uptime keyword alert); leader state stays internal.
+      // + last-success age stay (uptime keyword alert); leader
+      // state stays internal (union: stricter HEAD disclosure).
     };
   }
   /** Audit-arch: readiness probe. /health is liveness only — it

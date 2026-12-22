@@ -319,6 +319,10 @@ describe('P1-N2 public resource visibility is type-aware', () => {
     expect(commerce).toContain('ADV7 P1-N2');
     expect(commerce).toContain('dirSlugs');
     expect(commerce).toContain('RESOURCE_TYPES_BY_CATEGORY');
+    // sections7-proof live DB: quoted orderBy broke the distinct-
+    // alias pagination subquery (500 on GET /resources).
+    expect(commerce).toContain(".orderBy('r.createdAt', 'ASC')");
+    expect(commerce).not.toContain('.orderBy(\'r."createdAt"\', \'ASC\')');
   });
 });
 
@@ -421,11 +425,32 @@ describe('P2-S1/S2/S3 service requests', () => {
     expect(svcReq).toContain('ADV7 P2-S1');
     expect(svcReq).toContain("status: 'expired'");
     expect(svcReq).toContain('!serviceRequestExpired(r)');
+    // sections7-proof live DB: the coverage CHECK predated
+    // 'expired', so the lazy flip failed closed. The migration +
+    // convergent list must carry the full union.
+    const mig = fs.readFileSync(
+      path.join(
+        __dirname,
+        '..',
+        'migrations',
+        'sections7-expired-status-20261221.sql',
+      ),
+      'utf8',
+    );
+    expect(mig).toContain("'cancelled','expired'");
+    expect(mig).toContain("'rejected','expired'");
+    const conv = fs.readFileSync(
+      path.join(__dirname, '..', 'migrations', 'coverage-db-convergent.sql'),
+      'utf8',
+    );
+    expect(conv).toContain("''cancelled'',''expired''");
+    expect(conv).toContain("''rejected'',''expired''");
   });
   it('broadcast load is capped in the query', () => {
     expect(svcReq).toContain('ADV7 P2-S2');
-    expect(svcReq).toContain('take: 500');
-    expect(svcReq).toContain('take: 2000');
+    // ADV8 P2-S2b: caps ride the rotating query builder now.
+    expect(svcReq).toContain('.take(500)');
+    expect(svcReq).toContain('.take(2000)');
   });
   it('quote note clears to null; no-change patch refused', async () => {
     const s = Object.create(

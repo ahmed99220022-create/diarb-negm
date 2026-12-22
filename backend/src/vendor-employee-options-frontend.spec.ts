@@ -109,7 +109,8 @@ type EnvDefaults = {
   toast: (msg: string, err?: boolean) => void;
   render: () => void;
   confirm: () => boolean;
-  dnConfirm: (msg: string) => Promise<boolean>;
+  dnConfirm: (msg?: unknown) => Promise<boolean>;
+  dnPrompt: (msg?: unknown, def?: unknown) => Promise<string | null>;
   document: {
     getElementById: (id: string) => El | null;
     querySelector: (sel: string) => El | null;
@@ -260,9 +261,8 @@ function makeEnv(
       calls.order.push('render');
     },
     confirm: () => true,
-    // saveTeamWindow awaits dnConfirm for sensitive grants (already
-    // so on the merge snapshot; the harness never injected it).
     dnConfirm: () => Promise.resolve(true),
+    dnPrompt: () => Promise.resolve(''),
     document: {
       getElementById: (id: string) => els[id] || null,
       querySelector: (sel: string) => (overrides.query || {})[sel] || null,
@@ -808,13 +808,17 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     expect(e.calls.toast[0].msg).toContain('اتفعّلت «عرض المدفوعات والتسويات»');
     expect(e.calls.toast[0].msg).toContain('بشكل دائم');
   });
-  it('صلاحية حساسة بلا تأكيد لا تُحفظ', () => {
+  it('صلاحية حساسة بلا تأكيد لا تُحفظ', async () => {
     const e = makeEnv({
       team: [mkMember()],
       biz,
-      env: { confirm: () => false },
+      env: { dnConfirm: () => Promise.resolve(false) },
     });
     e.setTeamPerm('m1', 'viewPayments', true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(e.calls.apiPatch).toHaveLength(0);
   });
   it('خطأ الحفظ: إعادة مزامنة من الخادم قبل الرسم، لا قيمة متفائلة', async () => {

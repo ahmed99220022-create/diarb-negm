@@ -369,7 +369,13 @@ check("unified login: POST /auth/employee-login is gone (404)", s == 404, s)
 s, b = call("GET", "/health")
 check("health 200", s == 200 and b.get("status") == "ok", b)
 s, cats = call("GET", "/categories")
-check("19 categories seeded", s == 200 and len(cats) == 19, f"count={len(cats)}")
+# 19 sections seeded, 18 guest-visible: the owner-hidden news
+# section must not leak to a guest read (product rule 2026-12-15);
+# the platform owner still sees all 19. The old "19 for a guest"
+# expectation predated the hidden-news gate and masked it.
+check("18 categories guest-visible (news hidden)", s == 200 and isinstance(cats, list) and len(cats) == 18 and all(c.get("slug") != "news" for c in cats), f"count={len(cats) if isinstance(cats, list) else cats}")
+s, cats_owner = call("GET", "/categories", admin)
+check("19 categories seeded (owner full list)", s == 200 and isinstance(cats_owner, list) and len(cats_owner) == 19 and any(c.get("slug") == "news" for c in cats_owner), f"count={len(cats_owner) if isinstance(cats_owner, list) else cats_owner}")
 
 # --- ids ---
 s, vendors = call("GET", "/vendors")
@@ -385,8 +391,15 @@ check("R35 public vendor list carries method NAMES only, no payment values", "vo
 s, prods = call("GET", f"/vendors/{rest['id']}/products")
 p1 = next(p for p in prods if 'فراخ' in p['nameAr'])
 s, resources = call("GET", "/resources?type=field")
+# Contract: GET /resources returns a bare array (pagination.ts).
+# Assert the shape here so a server 500 surfaces as this named
+# failure with the body, not a bare KeyError: 0 crash downstream.
+check("resources list is an array (field)", s == 200 and isinstance(resources, list) and len(resources) > 0, f"status={s} body={str(resources)[:200]}")
+assert isinstance(resources, list) and resources, f"resources contract broken: status={s} body={str(resources)[:200]}"
 field_res = resources[0]
 s, doc_resources = call("GET", "/resources?type=doctor")
+check("resources list is an array (doctor)", s == 200 and isinstance(doc_resources, list) and len(doc_resources) > 0, f"status={s} body={str(doc_resources)[:200]}")
+assert isinstance(doc_resources, list) and doc_resources, f"doctor resources contract broken: status={s} body={str(doc_resources)[:200]}"
 doc_res = doc_resources[0]
 
 # --- customer address ---

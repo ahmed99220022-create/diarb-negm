@@ -25,8 +25,20 @@
  * module's own, so createRequire(...) resolves exactly as it would
  * under native ESM. No behaviour is stubbed or mocked: the real
  * package code runs, only its module syntax is converted.
+ *
+ * Semantic-stage4 P2-S4-5: the rewrite is AST-based (TypeScript
+ * parser), not regex over raw text — occurrences inside strings,
+ * template literals and comments are never touched, and only a
+ * top-level `require` declaration plus its bare references are
+ * renamed (property names like `x.require` / `{require: 1}` are
+ * left alone; shorthand `{require}` becomes `{require: __esmRequire}`).
+ * The cache key hashes the source, path, TypeScript version, the
+ * compiler options AND this file's own content, so upgrading
+ * TypeScript or editing the transformer can never serve a stale
+ * transform silently.
  */
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const ts = require('typescript');
 
 const COMPILER_OPTIONS = {
@@ -38,31 +50,102 @@ const COMPILER_OPTIONS = {
   inlineSources: true,
 };
 
-function rewriteImportMeta(source) {
-  let out = source
-    .replace(
-      /\bimport\.meta\.url\b/g,
-      "module.require('node:url').pathToFileURL(__filename).href",
-    )
-    .replace(/\bimport\.meta\.dirname\b/g, '__dirname')
-    .replace(/\bimport\.meta\.filename\b/g, '__filename');
-  // The ESM createRequire idiom `const require = createRequire(...)`
-  // collides with the CJS wrapper's `require` parameter
-  // ("Identifier 'require' has already been declared"). In ESM
-  // source a bare `require` can only refer to that declaration, so
-  // renaming the declaration and its bare call sites is exact.
-  if (/\b(?:const|let|var)\s+require\s*=/.test(out)) {
-    out = out
-      .replace(/\b(const|let|var)\s+require\s*=/g, '$1 __esmRequire =')
-      .replace(/(?<![\w$.])require\s*\(/g, '__esmRequire(');
+const META_REPLACEMENTS = {
+  url: "module.require('node:url').pathToFileURL(__filename).href",
+  dirname: '__dirname',
+  filename: '__filename',
+};
+
+function rewriteEsmOnlyConstructs(source, sourcePath) {
+  const sf = ts.createSourceFile(
+    sourcePath || 'esm-dep.js',
+    source,
+    ts.ScriptTarget.ES2022,
+    /* setParentNodes */ true,
+    ts.ScriptKind.JS,
+  );
+  // Only a TOP-LEVEL `const/let/var require = ...` (the
+  // createRequire idiom) triggers renaming; a nested binding
+  // named require shadows legally in CJS too.
+  let hasTopLevelRequire = false;
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.name.text === 'require') {
+        hasTopLevelRequire = true;
+      }
+    }
+  }
+  const edits = []; // {start, end, text}
+  const visit = (node) => {
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      ts.isMetaProperty(node.expression) &&
+      node.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+      node.expression.name.text === 'meta' &&
+      Object.prototype.hasOwnProperty.call(META_REPLACEMENTS, node.name.text)
+    ) {
+      edits.push({
+        start: node.getStart(sf),
+        end: node.getEnd(),
+        text: META_REPLACEMENTS[node.name.text],
+      });
+      return; // do not descend into the replaced node
+    }
+    if (hasTopLevelRequire && ts.isIdentifier(node) && node.text === 'require') {
+      const parent = node.parent;
+      const isPropertyName =
+        (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+        (ts.isPropertyAssignment(parent) && parent.name === node) ||
+        (ts.isMethodDeclaration(parent) && parent.name === node) ||
+        (ts.isPropertyDeclaration(parent) && parent.name === node) ||
+        (ts.isExportSpecifier(parent) && parent.propertyName === node);
+      if (ts.isShorthandPropertyAssignment(parent) && parent.name === node) {
+        edits.push({
+          start: node.getStart(sf),
+          end: node.getEnd(),
+          text: 'require: __esmRequire',
+        });
+      } else if (!isPropertyName) {
+        edits.push({
+          start: node.getStart(sf),
+          end: node.getEnd(),
+          text: '__esmRequire',
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  let out = source;
+  for (const e of edits.sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, e.start) + e.text + out.slice(e.end);
   }
   return out;
+}
+
+let ownContentHash = null;
+function transformerHash() {
+  if (ownContentHash === null) {
+    try {
+      ownContentHash = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(__filename))
+        .digest('hex');
+    } catch {
+      // Fail closed: an unreadable transformer file must not
+      // produce a cache key that could collide with a readable
+      // one's — use a per-process random component instead.
+      ownContentHash = 'unreadable-' + crypto.randomUUID();
+    }
+  }
+  return ownContentHash;
 }
 
 module.exports = {
   process(sourceText, sourcePath) {
     const { outputText, sourceMapText } = ts.transpileModule(
-      rewriteImportMeta(sourceText),
+      rewriteEsmOnlyConstructs(sourceText, sourcePath),
       { compilerOptions: COMPILER_OPTIONS, fileName: sourcePath },
     );
     return { code: outputText, map: sourceMapText };
@@ -73,7 +156,14 @@ module.exports = {
       .update(sourceText)
       .update('\0')
       .update(sourcePath)
-      .update('\0jest-esm-transformer-v1')
+      .update('\0typescript:')
+      .update(ts.version)
+      .update('\0transformer:')
+      .update(transformerHash())
+      .update('\0options:')
+      .update(JSON.stringify(COMPILER_OPTIONS))
       .digest('hex');
   },
+  // Exposed for the semantic-stage4 spec (string/comment safety).
+  _rewriteEsmOnlyConstructs: rewriteEsmOnlyConstructs,
 };

@@ -1,5 +1,4 @@
 {
-  "note": "Per-violation eslint fingerprints (rule+message+line) for frontend/index.html inline JS. Ratchet: fingerprints may only shrink; regenerate in the same commit. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline",
   "blocks": 45,
   "counts": {
     "no-func-assign": 597,
@@ -53,7 +52,6 @@
       "1232649123fc8ed9": 1,
       "127c13a171c38678": 1,
       "12a8f3edad38fdd8": 1,
-      "132cba3d7111eba1": 1,
       "132cd7b46a6be907": 1,
       "14d43ef8a0b50fbb": 1,
       "1529781303b6e8d3": 1,
@@ -1359,5 +1357,6 @@
       "fbd9a8124e9e7ee4": 12,
       "fc80101ec1ebfeba": 12
     }
-  }
+  },
+  "note": "Per-violation eslint fingerprints (rule+message+line) for frontend/index.html inline JS. Ratchet: fingerprints may only shrink; regenerate in the same commit. Regenerate with: node tools/lint-frontend-inline.mjs --write-baseline"
 }

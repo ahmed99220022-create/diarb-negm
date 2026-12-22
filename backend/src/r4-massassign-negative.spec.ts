@@ -161,6 +161,34 @@ describe('R4-D460 pipe whitelist on every former Partial<> route', () => {
   });
 });
 
+describe('DTO-whitelist sweep 2026-12-22 (frontend field stripped by pipe)', () => {
+  it('CreateResourceDto: isActive=false survives, identity fields stripped', async () => {
+    const out = await throughPipe(CreateResourceDto, {
+      categoryId: UUID,
+      type: 'table',
+      nameAr: 'طاولة',
+      pricePerUnit: 0,
+      isActive: false,
+      vendorId: UUID2,
+      id: UUID2,
+    });
+    expect(out.isActive).toBe(false);
+    expect(out).not.toHaveProperty('vendorId');
+    expect(out).not.toHaveProperty('id');
+  });
+  it('CreateResourceDto: isActive as string is a 400, not stored', async () => {
+    await expect(
+      throughPipe(CreateResourceDto, {
+        categoryId: UUID,
+        type: 'table',
+        nameAr: 'طاولة',
+        pricePerUnit: 0,
+        isActive: 'yes',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+});
+
 describe('R4-D461 negative money rejected Arabic 400 at the pipe', () => {
   const cases: Array<
     [string, new (...args: never[]) => unknown, Record<string, unknown>]
@@ -230,8 +258,29 @@ function svc<T>(
   Object.assign(s, fields);
   // Tier-1 step-up (auth/stepup-coverage): fee/plan setters require
   // a fresh proof — default the harness session to stepped-up.
+  if (!s.audit) {
+    s.audit = {
+      create: (x: unknown) => x,
+      save: (x: unknown) => Promise.resolve(x),
+    };
+  }
   if (!s.ds) {
     s.ds = {
+      // Food-extra F-09 locked-row tx: findOne delegates to the
+      // resources repo fake, save is identity.
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({
+          query: () => Promise.resolve([]),
+          findOne: () =>
+            (
+              s.resources as { findOne?: () => Promise<unknown> } | undefined
+            )?.findOne?.() ?? Promise.resolve(null),
+          save: (x: unknown) => Promise.resolve(x),
+          create: (_e: unknown, x: unknown) => x,
+          getRepository: () => ({
+            findOne: () => Promise.resolve(null),
+          }),
+        }),
       query: (sql: string) =>
         Promise.resolve(
           sql.includes('FROM auth_sessions')

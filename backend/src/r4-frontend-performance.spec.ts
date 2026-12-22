@@ -300,9 +300,11 @@ describe('R4-D444 — إيقاف polling W4 عند إخفاء التبويب', (
       'utf-8',
     );
     expect(sw).not.toContain('visibilitychange');
-    // Two distinct listeners: W4 polling pause (R4-D444) + auth
-    // session refresh / pending-logout completion on tab return
-    // (continuous sessions). A third needs justification here.
-    expect(HTML.match(/visibilitychange/g)?.length).toBe(2);
+    // Four distinct listeners: W4 polling pause (R4-D444), auth
+    // session refresh / pending-logout (continuous sessions),
+    // offline-queue retry on tab return (PWA P1-3), and SW
+    // registration.update on tab return. A fifth needs
+    // justification here.
+    expect(HTML.match(/visibilitychange/g)?.length).toBe(4);
   });
 });

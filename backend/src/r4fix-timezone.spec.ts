@@ -263,12 +263,23 @@ describe('R4-D424 — رسوم سارية غير مكتملة تخفي النش�
       ),
     ).toBe(false);
   });
-  it('تجربة شغالة + رسوم سارية غير مكتملة -> مقفول؛ وبلا pendingTerms السلوك القديم', () => {
+  it('تجربة شغالة + رسوم سارية غير مكتملة -> شغالة لحد انتهاء التجربة (P2-1)؛ وبلا pendingTerms السلوك القديم', () => {
+    // P2-1: fee due mid-trial does not pause the running trial
+    // (full-powers promise); pause lands at trial end if unpaid.
     expect(
       activationPowersOn(
         'trial',
         '2027-01-10',
         '2027-01-01',
+        'approved',
+        pt({}),
+      ),
+    ).toBe(true);
+    expect(
+      activationPowersOn(
+        'trial',
+        '2027-01-10',
+        '2027-01-11',
         'approved',
         pt({}),
       ),

@@ -126,7 +126,7 @@ async function makeAddress(token: string) {
   const r = await req('POST', '/addresses', token, {
     label: 'البيت',
     street: 'شارع الاختبار 1',
-    phone: '01012345678',
+    phone: '01098765432', // not LEGACY_PLACEHOLDER_PHONE (realPhone rejects it)
     city: 'ديرب نجم',
     area: 'ديرب نجم',
     placeName: 'ديرب نجم',

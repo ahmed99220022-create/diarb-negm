@@ -64,6 +64,16 @@ function makeCtx() {
   const zoneEl: { value: string } = { value: '' };
   const sandbox: Record<string, unknown> = {
     console,
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
     esc: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')

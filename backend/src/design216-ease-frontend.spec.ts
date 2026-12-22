@@ -71,7 +71,7 @@ describe('extras codes + pay-when plan + fee wording', () => {
       'soft_drink',
     ]);
     expect(HTML).toContain(
-      'extras: (g.c.extras && g.c.extras.length) ? dnExtraCodes(g.c.extras) : undefined',
+      'extras: (g.c.extras && g.c.extras.length) ? dnExtraCodes(g.c.extras, g.p.id) : undefined',
     );
   });
   it('(b) COD is cash later, never online-now', () => {

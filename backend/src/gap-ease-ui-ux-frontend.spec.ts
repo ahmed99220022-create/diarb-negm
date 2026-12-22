@@ -110,7 +110,7 @@ describe('product detail + deep-link', () => {
 
   it('card image + name open detail; detail reuses prodCard actions (guest cart gate unchanged)', () => {
     expect(HTML).toContain('aria-label="عرض تفاصيل: ');
-    expect(HTML).toContain("onclick=\"goProduct(\\''+p.id+'\\')\"");
+    expect(HTML).toContain("onclick=\"goProduct(\\''+escJs(p.id)+'\\')\"");
     const detail = slice(
       'function renderProductPage(){',
       'function renderBizPage(){',

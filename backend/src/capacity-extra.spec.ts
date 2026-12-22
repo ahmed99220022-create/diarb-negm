@@ -131,6 +131,37 @@ describe('capacity source pins (DB-bound shapes)', () => {
     expect(catalog).toContain('qb.limit(pg.take).offset(pg.skip)');
     expect(src('pagination.ts')).toContain('CATALOG_MAX_LIMIT = 500');
     expect(catalog).toContain('take: 5000');
+    // Semantic-stage4 P2-S4-6b: bind the call sites — every
+    // parsePagination call in catalog passes numeric default/max
+    // limits <= 500 (a future maxLimit=5000 must fail here), and
+    // parsePagination itself clamps above-ceiling arguments
+    // (behavioural proof in semantic-stage4 spec).
+    const calls = [...catalog.matchAll(/parsePagination\(([^)]*)\)/g)].map(
+      (m) => m[1],
+    );
+    expect(calls.length).toBeGreaterThanOrEqual(5);
+    for (const args of calls) {
+      const nums = args
+        .split(',')
+        .slice(1)
+        .map((a) => a.trim())
+        .filter(Boolean);
+      for (const n of nums) {
+        expect(n).toMatch(/^\d+$/);
+        expect(Number(n)).toBeLessThanOrEqual(500);
+      }
+    }
+    // Negative: the same extraction catches a 5000 call site.
+    const mutated = catalog + '\nconst x = parsePagination(opts, 100, 5000);';
+    const bad = [...mutated.matchAll(/parsePagination\(([^)]*)\)/g)]
+      .map((m) => m[1])
+      .some((args) =>
+        args
+          .split(',')
+          .slice(1)
+          .some((a) => Number(a.trim()) > 500),
+      );
+    expect(bad).toBe(true);
   });
   it('P1-4 finance report scan cap + truncated flag; minimal filter loads', () => {
     const fin = src('finance/finance.module.ts');

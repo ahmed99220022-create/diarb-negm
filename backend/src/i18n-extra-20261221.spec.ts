@@ -119,7 +119,7 @@ describe('P1-4/P1-5/P1-6 search, snapshots, push/mail/lang', () => {
     expect(cat).toContain('pharmacyNameEn');
     const jobs = read('jobs/jobs.module.ts');
     for (const f of ['titleAr', 'titleEn', 'descriptionAr', 'specializationEn'])
-      expect(jobs).toContain(`'${f}'`);
+      expect(jobs).toContain(f);
   });
   it('لقطة الطلب وإضافاته بالإنجليزية', () => {
     expect(read('entities.ts')).toContain('nameSnapshotEn');

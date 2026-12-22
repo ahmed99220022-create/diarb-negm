@@ -222,7 +222,12 @@ describe('prio-money 1 — order receipt photo vs dues receipts', () => {
       server.listen(0, '127.0.0.1', resolve),
     );
     const addr = server.address() as { port: number };
-    url = `http://127.0.0.1:${addr.port}/receipt.jpg`;
+    // Uploads-extra P2-1: only app-issued receipt refs are fetched.
+    process.env.SUPABASE_URL = `http://127.0.0.1:${addr.port}`;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-key';
+    url =
+      `http://127.0.0.1:${addr.port}/storage/v1/object/photos-private` +
+      `/receipt/${UUID}/11111111-1111-4111-8111-111111111111.jpg`;
   });
   afterAll(async () => {
     await new Promise<void>((r) => {
@@ -273,14 +278,17 @@ describe('prio-money 1 — order receipt photo vs dues receipts', () => {
     ]);
     await expect(
       s2.checkReceiptPhotoHashFree('booking', UUID, url, UUID, true),
-    ).resolves.toBe(hash);
+    ).resolves.toEqual({ hash, unfetchable: false });
   });
 
   it('unused photo passes and returns its SHA-256', async () => {
     const s = svcWithSubRows([]);
     await expect(
       s.checkReceiptPhotoHashFree('order', UUID, url, UUID, true),
-    ).resolves.toBe(sha256Hex(bytes));
+    ).resolves.toEqual({
+      hash: sha256Hex(bytes),
+      unfetchable: false,
+    });
   });
 });
 

@@ -93,6 +93,12 @@ FILES=(
   r4-delivery-fee-matrix-rls.sql
   three-changes-booking-capacity.sql
   archive-estate-listing-fee.sql
+  # Adv8-backup P2-3: early dynamic RLS sweep right after the
+  # archive step — coupons (step 1) + r35 copies (step 3) were
+  # created without in-file RLS in immutable applied files;
+  # this shrinks their exposed window on an interrupted fresh
+  # chain from step 36/sweep-end to here. Idempotent.
+  rls-legacy-early-sweep-20261222.sql
   cars-subtypes.sql
   pay-first-first-listing-allowed.sql
   commission-statements.sql
@@ -139,6 +145,9 @@ FILES=(
   split-online-order-balance-paid.sql
   points-ledger.sql
   ai-product-image-variants.sql
+  # db8-residual P2-1 (57A): early REVOKE right after creation
+  # (57 is applied/immutable; its REVOKE otherwise waited for 58V).
+  ai-product-image-variants-revoke-20261222.sql
   notification-en-columns.sql
   content-i18n-ar-columns.sql
   clinic-emergency-scheduling.sql
@@ -212,6 +221,12 @@ FILES=(
   # Coverage1 (2026-12-21): banner window/link/idempotency +
   # recurring idempotency columns/indexes; RLS re-asserted in-file.
   coverage1-banners-recurring.sql
+  # Coverage-service recruiter-uuid convergence (2026-12-22):
+  # MUST precede coverage-service-20261221.sql — converts a
+  # synchronize-built varchar vendor_recruiter_history to uuid
+  # (fail-closed on non-uuid values) so its backfill cannot die
+  # on varchar = uuid; no-op on fresh/already-uuid DBs.
+  coverage-service-recruiter-uuid-20261222.sql
   coverage-service-20261221.sql
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
@@ -222,12 +237,24 @@ FILES=(
   # Money-adv7 (2026-12-21): same column/index, idempotent no-op
   # after semantic2 (kept chained; varchar ADD is IF NOT EXISTS).
   money-adv7-20261221.sql
-  # Bookings7 (58AQ, 2026-12-21): bookings extraProductIds +
-  # payment reminder stamp; before RLS sweep/default-privileges.
+  # Bookings7 (58AQ, adv8 merge): bookings.extraProductIds +
+  # paymentReminderSentAt; RLS re-asserted in-file.
   bookings-adv7-columns.sql
-  # Reliability7 (58AR, 2026-12-21): owner-alert dedupe unique
-  # index; notifications RLS re-asserted in-file; before sweep.
+  # Reliability7 (58AR, adv8 merge): notifications dedupe partial
+  # unique index (CONCURRENTLY) + duplicate archive; RLS in-file.
+  # Both AFTER 58AO/58AP (never reorder those) and BEFORE sweep 59.
   reliability7-20261221.sql
+  # Classifieds adv8 (2026-12-22): ad receiptNumberNorm column/index
+  # + one-open-report partial unique (no new table; RLS in-file),
+  # before the deny-all sweep.
+  classifieds8-20261222.sql
+  # sections7 proof (2026-12-21): 'expired' status CHECK union for
+  # service_requests/viewing_requests (ADV7 P2-S1/P2-N6 writes).
+  sections7-expired-status-20261221.sql
+  # Sections8 (2026-12-22): booking_waitlist.guests column (no new
+  # table; RLS sweep below re-asserts). Chained at stage6 merge —
+  # the file shipped unchained on the sections8 branch.
+  sections8-20261222.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

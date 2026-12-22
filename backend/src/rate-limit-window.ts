@@ -31,6 +31,8 @@
 // limits by N. A shared store (DB/Redis) is the multi-instance
 // answer; the deployment is a single free instance today.
 
+import { createHash } from 'crypto';
+
 export const RATE_LIMIT_MAP_CAP = 10_000;
 
 /** Auth flood-guard failure answer (Hassan batch 2): when the
@@ -89,6 +91,15 @@ export function rateLimitMapAdmits<V>(
  *  false when the key is over `limit` in the current window —
  *  or when the map is full of unexpired keys and this is a new
  *  key (fail closed under a key-rotation flood). */
+/** Reliability8 P2-4: bound limiter key length — a forged JWT
+ *  with a huge sub must not mint huge map keys. Long keys are
+ *  hashed; short keys stay readable for debugging. */
+export function boundRateLimitKey(key: string): string {
+  return key.length <= 160
+    ? key
+    : `h:${createHash('sha256').update(key).digest('hex')}`;
+}
+
 export class FixedWindowLimiter {
   private buckets = new Map<
     string,
@@ -104,11 +115,21 @@ export class FixedWindowLimiter {
    *  once a second so a full map cannot make every new key scan
    *  50k entries (CPU amplification on the flood surface). */
   hitWithRetry(
-    key: string,
+    rawKey: string,
     limit: number,
     windowMs: number,
     now: number = Date.now(),
   ): { allowed: boolean; retryAfterMs: number } {
+    const key = boundRateLimitKey(rawKey);
+    // Periodic sweep (throttled): buckets idle for 2+ windows are
+    // dropped even below cap, so the map does not retain entries
+    // forever under the ceiling.
+    if (now - this.lastSweepAt >= 60_000 && this.buckets.size > 0) {
+      this.lastSweepAt = now;
+      for (const [k, v] of this.buckets) {
+        if (now >= v.resetAt + v.windowMs) this.buckets.delete(k);
+      }
+    }
     let bucket = this.buckets.get(key);
     if (bucket && now >= bucket.resetAt) {
       // Roll: the just-finished window becomes the decaying tail.
@@ -138,17 +159,39 @@ export class FixedWindowLimiter {
       bucket = { count: 0, prevCount: 0, resetAt: now + windowMs, windowMs };
       this.buckets.set(key, bucket);
     }
-    bucket.count += 1;
     const remainingFraction = Math.max(
       0,
       Math.min(1, (bucket.resetAt - now) / windowMs),
     );
-    const effective = bucket.prevCount * remainingFraction + bucket.count;
+    const effective = bucket.prevCount * remainingFraction + bucket.count + 1;
     const allowed = effective <= limit;
-    return {
-      allowed,
-      retryAfterMs: allowed ? 0 : Math.max(1, bucket.resetAt - now),
-    };
+    if (allowed) {
+      bucket.count += 1;
+      return { allowed, retryAfterMs: 0 };
+    }
+    // Reliability8 P2-4: rejected hits do NOT increment count —
+    // a flood of rejections no longer poisons the next window's
+    // decaying tail for everyone behind the same CGNAT IP.
+    // Retry-After solves the weighted-window equation instead of
+    // blindly naming the window end (the tail may still reject
+    // after it).
+    let retryAfterMs: number;
+    if (bucket.count + 1 <= limit) {
+      // Only the decaying tail blocks: wait until it decays to
+      // (limit - count - 1).
+      const headroom = limit - bucket.count - 1;
+      const fracNeeded = bucket.prevCount > 0 ? headroom / bucket.prevCount : 0;
+      retryAfterMs = Math.ceil((remainingFraction - fracNeeded) * windowMs);
+    } else {
+      // Current window itself is full: after rollover this count
+      // becomes the tail and must decay to limit-1.
+      const fracNeeded = bucket.count > 0 ? (limit - 1) / bucket.count : 0;
+      retryAfterMs =
+        bucket.resetAt -
+        now +
+        Math.ceil(Math.max(0, 1 - fracNeeded) * windowMs);
+    }
+    return { allowed, retryAfterMs: Math.max(1, retryAfterMs) };
   }
 
   hit(

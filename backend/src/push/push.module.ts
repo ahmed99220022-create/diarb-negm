@@ -69,7 +69,7 @@ import * as webpush from 'web-push';
 import { PushSubscription, User, AuthSession } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { createHash, timingSafeEqual } from 'crypto';
+import { createHash, createPublicKey, timingSafeEqual } from 'crypto';
 import {
   eventBusFromEnv,
   INVALIDATE_KIND,
@@ -111,6 +111,33 @@ export type PushSenderFn = (
 export class PushKeysDto {
   @IsString() @MinLength(10) @MaxLength(1000) p256dh!: string;
   @IsString() @MinLength(10) @MaxLength(1000) auth!: string;
+}
+
+/** Dynamic-mutations run5: a syntactically plausible but off-curve
+ *  p256dh was stored happily and every later send failed in the
+ *  background («Public key is not valid for specified curve») with
+ *  the user believing push was on. Validate at subscribe time:
+ *  p256dh must be a 65-byte uncompressed P-256 point ON the curve
+ *  and auth a 16-byte secret (RFC 8291), both base64url. */
+export function isValidPushKeys(p256dh: string, auth: string): boolean {
+  try {
+    const pub = Buffer.from(p256dh, 'base64url');
+    const secret = Buffer.from(auth, 'base64url');
+    if (pub.length !== 65 || pub[0] !== 0x04 || secret.length !== 16)
+      return false;
+    createPublicKey({
+      key: {
+        kty: 'EC',
+        crv: 'P-256',
+        x: pub.subarray(1, 33).toString('base64url'),
+        y: pub.subarray(33, 65).toString('base64url'),
+      },
+      format: 'jwk',
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export class SubscribeDto {
@@ -174,23 +201,6 @@ export function isAllowedPushEndpoint(raw: string): boolean {
   return PUSH_ENDPOINT_SUFFIXES.some(
     (s) => host.length > s.length && host.endsWith(s),
   );
-}
-
-/** Coverage-mail P2-13: subscription keys are shape-validated, not
- *  just length-checked — p256dh is a 65-byte uncompressed P-256
- *  point (0x04…), auth is 16 bytes, both base64url. Malformed keys
- *  are rejected at subscribe and pruned at send instead of failing
- *  every delivery forever. */
-export function isValidPushKeys(p256dh: string, auth: string): boolean {
-  try {
-    const dec = (v: string) =>
-      Buffer.from(String(v).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-    const pub = dec(p256dh);
-    const secret = dec(auth);
-    return pub.length === 65 && pub[0] === 0x04 && secret.length === 16;
-  } catch {
-    return false;
-  }
 }
 
 export interface PushPayload {
@@ -1481,8 +1491,18 @@ export class PushService {
    *  request path, tracked for shutdown drain. */
   private directInFlight = new Set<Promise<unknown>>();
   private directRunning = 0;
-  private directWaiters: Array<() => void> = [];
+  // Reliability8 P2-10: waiters are BOUNDED with a wait deadline
+  // and shed (reject) past the cap instead of stacking unbounded
+  // pending promises in memory. FIFO: slots hand off in order.
+  private directWaiters: Array<{
+    resolve: () => void;
+    reject: (e: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
   private directClosed = false;
+  directWaiterCount(): number {
+    return this.directWaiters.length;
+  }
 
   // Notify-extra P2-6: per-user test-push cooldown (self-flood of
   // up to 10 devices was bounded only by the global rate limit).
@@ -1726,7 +1746,9 @@ export class PushService {
       throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
     }
     if (!isValidPushKeys(p256dh, auth)) {
-      throw new BadRequestException('مفاتيح اشتراك الإشعارات غير صحيحة');
+      throw new BadRequestException(
+        'مفاتيح الإشعارات غير صحيحة — فعّل الإشعارات من المتصفح نفسه وحاول تاني',
+      );
     }
     // Phase4 security audit: the proof-of-possession + 10-device cap
     // checks were check-then-act with no serialisation — 20 concurrent
@@ -2049,8 +2071,34 @@ export class PushService {
   }> {
     const cap = sanitizeBoundedInt(process.env.PUSH_DIRECT_CONCURRENCY, 16, 64);
     if (this.directClosed) throw new Error('push service shutting down');
-    if (this.directRunning >= cap) {
-      await new Promise<void>((resolve) => this.directWaiters.push(resolve));
+    if (this.directRunning >= cap || this.directWaiters.length > 0) {
+      const waiterCap = sanitizeBoundedInt(
+        process.env.PUSH_DIRECT_WAITER_CAP,
+        256,
+        4096,
+      );
+      if (this.directWaiters.length >= waiterCap) {
+        recordOpsOutcome('push', false, Date.now(), 'direct-shed');
+        throw new Error('push direct queue full — shed');
+      }
+      const waitMs = sanitizeBoundedInt(
+        process.env.PUSH_DIRECT_WAIT_MS,
+        10_000,
+        60_000,
+      );
+      await new Promise<void>((resolve, reject) => {
+        const entry = {
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            const i = this.directWaiters.indexOf(entry);
+            if (i >= 0) this.directWaiters.splice(i, 1);
+            reject(new Error('push direct queue wait timed out — shed'));
+          }, waitMs),
+        };
+        entry.timer.unref?.();
+        this.directWaiters.push(entry);
+      });
       if (this.directClosed) throw new Error('push service shutting down');
     }
     this.directRunning += 1;
@@ -2058,8 +2106,15 @@ export class PushService {
     this.directInFlight.add(work);
     try {
       const res = await work;
-      if (res.sent > 0) recordOpsOutcome('push', true);
-      else if (res.failed > 0) recordOpsOutcome('push', false);
+      // P2-11: partial delivery is not a clean success.
+      if (res.sent > 0 && res.failed === 0) recordOpsOutcome('push', true);
+      else if (res.failed > 0)
+        recordOpsOutcome(
+          'push',
+          false,
+          Date.now(),
+          res.sent > 0 ? 'partial' : 'failed',
+        );
       return res;
     } catch (e) {
       recordOpsOutcome('push', false);
@@ -2068,7 +2123,10 @@ export class PushService {
       this.directInFlight.delete(work);
       this.directRunning -= 1;
       const next = this.directWaiters.shift();
-      if (next) next();
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      }
     }
   }
 
@@ -2076,10 +2134,19 @@ export class PushService {
    *  direct sends drain bounded by the shutdown budget. */
   async onModuleDestroy(): Promise<void> {
     this.directClosed = true;
-    for (const w of this.directWaiters.splice(0)) w();
+    for (const w of this.directWaiters.splice(0)) {
+      clearTimeout(w.timer);
+      w.reject(new Error('push service shutting down'));
+    }
+    // P2-3: queue.close gets at most half the budget; direct
+    // sends drain with the rest — components share, not stack.
     const budget = resolveDrainTimeoutMs();
     const drain = (async () => {
-      if (this.queue) await this.queue.close();
+      if (this.queue)
+        await Promise.race([
+          this.queue.close(),
+          new Promise((r) => setTimeout(r, Math.floor(budget / 2))),
+        ]);
       await Promise.allSettled([...this.directInFlight]);
     })();
     let settled = false;

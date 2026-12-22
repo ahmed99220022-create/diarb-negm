@@ -121,6 +121,7 @@ function makeCtx(extra: Record<string, unknown> = {}) {
     icon: () => '',
     methodLabel: () => 'إنستاباي',
     dnPick: (ar: string) => ar,
+    dnPickContent: (ar: string) => ar,
     dnT: (ar: string) => ar,
     fmtHour: (h: number) => `${h}:00`,
     bizOf: () => ({ name: 'نشاط', cat: 'field' }),

@@ -40,6 +40,7 @@ import {
   DataSource,
   Between,
   In,
+  MoreThan,
   MoreThanOrEqual,
   LessThanOrEqual,
   IsNull,
@@ -102,8 +103,10 @@ import {
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { platformOwnerEmail } from '../platform-owner';
+import type { FencingContext } from '../reliability';
 import { orderCollectedAmount } from '../refund-rules';
 import { prepareNotification } from '../notification-copy';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import { isPlatformOwnerIdentity } from '../platform-owner';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
@@ -1831,7 +1834,11 @@ export class FinanceService {
     const resolvedVendorByBooking = new Map<string, string>();
     const orphanRows = await this.bookings
       .createQueryBuilder('b')
-      .innerJoin('bookable_resources', 'res', 'res.id = b."resourceId"')
+      .innerJoin(
+        'bookable_resources',
+        'res',
+        'res.id::text = b."resourceId"::text',
+      )
       .select([
         'b.id AS id',
         'b.status AS status',
@@ -4065,6 +4072,35 @@ export class FinanceService {
           : range.end
             ? { paidAt: LessThanOrEqual(range.end) }
             : {};
+    // adv8 P2-5: the range is pushed into EVERY ledger source
+    // query, not applied in memory after a newest-20k scan — an old
+    // period behind >20k newer movements used to return short even
+    // though narrowing the period was the documented remedy.
+    // Sources whose row date is a COALESCE (confirmedAt??createdAt
+    // etc.) get OR-variants so null-primary rows keep their exact
+    // in-memory date semantics.
+    const dateCond = () =>
+      range.start && range.end
+        ? Between(range.start, range.end)
+        : range.start
+          ? MoreThanOrEqual(range.start)
+          : range.end
+            ? LessThanOrEqual(range.end)
+            : undefined;
+    const hasRange = !!(range.start || range.end);
+    const coalesceDateWhere = (
+      base: Record<string, unknown>,
+      fields: string[],
+    ): Record<string, unknown>[] => {
+      if (!hasRange) return [base];
+      return fields.map((f, i) => ({
+        ...base,
+        ...Object.fromEntries(
+          fields.slice(0, i).map((g) => [g, IsNull()]),
+        ),
+        [f]: dateCond(),
+      }));
+    };
     // adv-extra P1-2/P2-5 + adv7 P2-6: deliveries only for the
     // orders actually attributed (anchor or group member), never
     // the whole table.
@@ -4111,9 +4147,12 @@ export class FinanceService {
       receiptWhere.push({ status: 'confirmed' });
     }
     if (scope.kind !== 'courier' && receiptWhere.length) {
+      // adv8 P2-5: confirmedAt??createdAt pushed into the query.
       const list = cap(
         await this.receipts.find({
-          where: receiptWhere as never,
+          where: receiptWhere.flatMap((w) =>
+            coalesceDateWhere(w, ['confirmedAt', 'createdAt']),
+          ) as never,
           order: { confirmedAt: 'DESC' },
           take: LEDGER_SCAN_CAP + 1,
         }),
@@ -4268,11 +4307,13 @@ export class FinanceService {
       for (const ap of adList) {
         if (!inRange(ap.paidAt)) continue;
         const camp = ap.adId ? campById.get(ap.adId) : undefined;
-        // adv7 P1-1: a banned/rejected campaign's ledger row (e.g.
-        // left by a pre-fix report ban) is not revenue — the
-        // ledger agrees with the finance report's approved/stopped
-        // rule even before healing removes the row.
-        if (camp && ['banned', 'rejected'].includes(camp.status)) continue;
+        // adv8 P1-2: EXACTLY the finance report's rule — revenue
+        // only for an EXISTING approved/stopped campaign. A pending
+        // campaign's leftover row or an orphan row (campaign gone,
+        // no FK on adId) used to count as ledger/cashflow income
+        // while the report excluded it: the two screens disagreed.
+        if (!camp || !['approved', 'stopped'].includes(camp.status))
+          continue;
         push({
           id: ap.id,
           vendorId: ap.vendorId,
@@ -4293,9 +4334,13 @@ export class FinanceService {
 
     // الاستردادات المعتمدة (مال خارج — اعتماد الاسترداد هو خروج المال من ذمة النشاط).
     if (scope.kind !== 'courier') {
+      // adv8 P2-5: reviewedAt??createdAt pushed into the query.
       const rfRows = cap(
         await this.refunds.find({
-          where: { status: In([...APPROVED_REFUND_STATUSES]) },
+          where: coalesceDateWhere(
+            { status: In([...APPROVED_REFUND_STATUSES]) },
+            ['reviewedAt', 'createdAt'],
+          ) as never,
           order: { reviewedAt: 'DESC' },
           take: LEDGER_SCAN_CAP + 1,
         }),
@@ -4371,13 +4416,68 @@ export class FinanceService {
           codWhere.push({ paymentMethod: pm, status: 'delivered' });
         }
       }
-      const codList = cap(
-        await this.orders.find({
-          where: codWhere as never,
+      // adv8 P2-5: COD date is delivery.deliveredAt ?? order.updatedAt.
+      // Push both legs: orders updated in range, plus orders whose
+      // delivery was delivered in range (fetched by id, COD/scope
+      // criteria re-checked in memory). No range = previous scan.
+      let codList: Order[];
+      if (!hasRange) {
+        codList = cap(
+          await this.orders.find({
+            where: codWhere as never,
+            order: { updatedAt: 'DESC' },
+            take: LEDGER_SCAN_CAP + 1,
+          }),
+        );
+      } else {
+        const byUpdated = await this.orders.find({
+          where: codWhere.map((w) => ({
+            ...w,
+            updatedAt: dateCond(),
+          })) as never,
           order: { updatedAt: 'DESC' },
           take: LEDGER_SCAN_CAP + 1,
-        }),
-      );
+        });
+        const deliveredInRange = await this.deliveries.find({
+          where: { deliveredAt: dateCond() } as never,
+          order: { deliveredAt: 'DESC' },
+          take: LEDGER_SCAN_CAP + 1,
+        });
+        if (
+          byUpdated.length > LEDGER_SCAN_CAP ||
+          deliveredInRange.length > LEDGER_SCAN_CAP
+        )
+          scanTruncated = true;
+        const deliveredOrderIds = [
+          ...new Set(
+            deliveredInRange
+              .slice(0, LEDGER_SCAN_CAP)
+              .flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])])
+              .filter(Boolean),
+          ),
+        ];
+        const byDelivered = deliveredOrderIds.length
+          ? await this.orders.find({
+              where: deliveredOrderIds.map((id) => ({ id })) as never,
+            })
+          : [];
+        const codOk = (o: Order) =>
+          o.paymentMethod != null &&
+          ['cash_on_delivery', 'cash_on_site'].includes(o.paymentMethod) &&
+          o.status === 'delivered' &&
+          (!scope.vendorIds ||
+            (o.vendorId != null && scope.vendorIds.includes(o.vendorId))) &&
+          (scope.kind !== 'customer' || o.userId === scope.customerId);
+        const merged = new Map<string, Order>();
+        for (const o of byUpdated.slice(0, LEDGER_SCAN_CAP))
+          merged.set(o.id, o);
+        for (const o of byDelivered) if (codOk(o)) merged.set(o.id, o);
+        codList = [...merged.values()];
+        if (codList.length > LEDGER_SCAN_CAP) {
+          scanTruncated = true;
+          codList = codList.slice(0, LEDGER_SCAN_CAP);
+        }
+      }
       const dRows = codList.length
         ? await loadDeliveries(codList.map((o) => o.id))
         : [];
@@ -4430,9 +4530,16 @@ export class FinanceService {
       } else {
         bkWhere.push({});
       }
+      // adv8 P2-5: balancePaidAt??paidAt??createdAt pushed into
+      // the query, and only cash-bearing bookings load at all.
       const bkList = cap(
         await this.bookings.find({
-          where: bkWhere as never,
+          where: bkWhere.flatMap((w) =>
+            coalesceDateWhere(
+              { ...w, paidCashAmount: MoreThan(0) },
+              ['balancePaidAt', 'paidAt', 'createdAt'],
+            ),
+          ) as never,
           order: { paidAt: 'DESC' },
           take: LEDGER_SCAN_CAP + 1,
         }),
@@ -4898,9 +5005,21 @@ export class FinanceService {
   }
 
   // فئات المصروفات (مع عدّ المصروفات في كل فئة — لحجب مسح المستخدمة).
-  async listExpenseCategories() {
+  async listExpenseCategories(user?: AuthedUser) {
     await this.ensureDefaultCategories();
-    const cats = await this.expenseCats.find({ order: { createdAt: 'ASC' } });
+    const catRows = await this.expenseCats.find({
+      order: { createdAt: 'ASC' },
+    });
+    // i18n8 stale-rest: stale manual category nameEn masked for
+    // expenses.view readers; its creator / platform owner keeps
+    // text + stale marker.
+    const cats = await fillRowsWithStaleMask(
+      this.ds,
+      'expense_categories',
+      catRows,
+      (c) =>
+        user?.role === 'admin' || (!!user && c.createdById === user.id),
+    );
     const counts = new Map<string, number>();
     for (const c of await this.costs.find({ select: { categoryId: true } })) {
       if (c.categoryId)
@@ -4910,6 +5029,12 @@ export class FinanceService {
       id: c.id,
       name: c.name,
       nameEn: c.nameEn ?? null,
+      ...(Array.isArray(c.translationStaleFields)
+        ? {
+            translationStaleFields: c.translationStaleFields,
+            nameEnTranslationStale: true,
+          }
+        : {}),
       isDefault: c.isDefault,
       expenseCount: counts.get(c.id) ?? 0,
       createdAt: c.createdAt,
@@ -5862,7 +5987,7 @@ export class FinanceService {
    *  only, so nobody pressing = zero alerts. Runs as the platform
    *  owner identity; each check is already idempotent (unique
    *  alert rows), and one failing check never blocks the others. */
-  async runScheduledFinanceChecks(): Promise<{
+  async runScheduledFinanceChecks(ctx?: FencingContext): Promise<{
     ran: string[];
     failed: string[];
   }> {
@@ -5879,13 +6004,18 @@ export class FinanceService {
     const failed: string[] = [];
     for (const [name, fn] of [
       ['receivables', () => this.checkReceivables(actor)],
-      ['recurring-reminders', () => this.checkRecurringReminders(actor)],
+      ['recurring-reminders', () => this.checkRecurringReminders(actor, ctx)],
       ['budget-alerts', () => this.checkBudgetAlerts(actor)],
     ] as Array<[string, () => Promise<unknown>]>) {
+      // P1-1: assert before each check's alert commits; a lost
+      // lock aborts the run instead of being counted as one
+      // failed check while the successor also alerts.
+      ctx?.assertCurrent();
       try {
         await fn();
         ran.push(name);
-      } catch {
+      } catch (e) {
+        if (ctx && !ctx.isCurrent()) throw e;
         failed.push(name);
       }
     }
@@ -5895,7 +6025,7 @@ export class FinanceService {
   // الفحص اليدوي: يعيد حساب التذكيرات ويرسل الجديد فقط.
   // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
   // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
-  async checkRecurringReminders(user: AuthedUser) {
+  async checkRecurringReminders(user: AuthedUser, ctx?: FencingContext) {
     const { today, month, items } = await this.recurringRemindersInternal();
     const sent = await this.recReminderAlerts.find();
     const sentKeys = new Set(
@@ -5921,6 +6051,7 @@ export class FinanceService {
       }
     > = [];
     for (const item of items) {
+      ctx?.assertCurrent();
       const level = item.status;
       const dueMonth = recurringReminderDueMonth(item);
       if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
@@ -6055,13 +6186,13 @@ export class FinanceService {
   /** Coverage1 P2-11: daily scheduled check (registered in main.ts).
    *  Actor = the platform-owner row when present (audit attribution);
    *  the alert unique key dedupes, so daily cadence never spams. */
-  async checkRecurringRemindersScheduled() {
+  async checkRecurringRemindersScheduled(ctx?: FencingContext) {
     const admins = await this.users.find({
       where: { role: 'admin', status: 'active' },
     });
     const owner = admins.find((u) => isPlatformOwnerIdentity(u));
     if (!owner) return { skipped: true, reason: 'no-platform-owner-row' };
-    return this.checkRecurringReminders({ id: owner.id } as AuthedUser);
+    return this.checkRecurringReminders({ id: owner.id } as AuthedUser, ctx);
   }
 
   // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8،
@@ -6468,7 +6599,7 @@ export class FinanceService {
     for (;;) {
       const qb = this.audit
         .createQueryBuilder('a')
-        .leftJoin('users', 'actor', 'actor.id::text = a."actorId"')
+        .leftJoin('users', 'actor', 'actor.id::text = a."actorId"::text')
         .where('(a.action ~ :approvalRe OR actor."customRoleId" IS NOT NULL)', {
           approvalRe: APPROVAL_ACTION_RE.source,
         })
@@ -8518,8 +8649,7 @@ export class FinanceController {
   @RequirePermissions('expenses.view')
   @Get('expense-categories')
   expenseCategories(@CurrentUser() u: AuthedUser) {
-    void u; // permission guard already ran; list is platform-wide
-    return this.svc.listExpenseCategories();
+    return this.svc.listExpenseCategories(u);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)

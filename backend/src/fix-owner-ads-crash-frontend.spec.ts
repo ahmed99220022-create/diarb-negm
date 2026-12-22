@@ -93,6 +93,12 @@ type AdsSandbox = {
 function makeSandbox(finData: unknown) {
   const parts = [
     'esc',
+    // Stage4 union: adminAds now renders user content via escU
+    // (depths) and handler args via escJs — both are defined next
+    // to esc in the page, so the harness must extract the real
+    // helpers too or it throws ReferenceError: escU is not defined.
+    'escU',
+    'escJs',
     'fmt',
     'egp',
     'catOf',
@@ -134,6 +140,16 @@ function makeSandbox(finData: unknown) {
   const loads: string[] = [];
   const sandbox: Record<string, unknown> = {
     console,
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
     IC: { box: '', wallet: '', tag: '', chart: '', info: '' },
     slugToLocal: (s: string) => s,
     w4IsOwner: () => true,
@@ -271,8 +287,10 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     for (const line of HTML.split('\n')) {
       const t = line.trim();
       if (t === '<script>') cur = [];
-      else if (t === '</script>' && cur) {
-        blocks.push(cur.join('\n'));
+      else if (t.startsWith('<script>') && !t.endsWith('</script>'))
+        cur = [t.slice(8)];
+      else if (cur && t.endsWith('</script>')) {
+        blocks.push([...cur, t.slice(0, -9)].join('\n'));
         cur = null;
       } else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>'))

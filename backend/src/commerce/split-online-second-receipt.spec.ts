@@ -39,6 +39,7 @@ interface SvcStub {
   vendors: { findOne: () => Promise<Row> };
   users: { findOne: () => Promise<Row> };
   receipts: {
+    find: () => Promise<ReceiptRow[]>;
     findOne: (q: { where: { status?: unknown } }) => Promise<ReceiptRow | null>;
     create: (o: ReceiptRow) => ReceiptRow;
     update: (w: unknown, patch: Row) => Promise<{ affected: number }>;
@@ -69,7 +70,10 @@ interface SvcStub {
   vendorTitleOf: () => Promise<null>;
   customerNameOf: () => Promise<string>;
   auditActorName: () => Promise<string>;
-  checkReceiptPhotoHashFree: () => Promise<null>;
+  checkReceiptPhotoHashFree: () => Promise<{
+    hash: string | null;
+    unfetchable: boolean;
+  }>;
   checkReceiptPayee: () => Promise<{
     mismatch: boolean;
     detail: null;
@@ -145,6 +149,7 @@ function harness(): {
       }),
   };
   svc.receipts = {
+    find: () => Promise.resolve(receipts),
     findOne: ({ where }: { where: { status?: unknown } }) =>
       Promise.resolve(receipts.find((r) => r.status === where.status) ?? null),
     create: (o: ReceiptRow) => o,
@@ -189,7 +194,8 @@ function harness(): {
   svc.vendorTitleOf = (): Promise<null> => Promise.resolve(null);
   svc.customerNameOf = () => Promise.resolve('عميل');
   svc.auditActorName = () => Promise.resolve('تاجر');
-  svc.checkReceiptPhotoHashFree = (): Promise<null> => Promise.resolve(null);
+  svc.checkReceiptPhotoHashFree = () =>
+    Promise.resolve({ hash: null, unfetchable: false });
   svc.checkReceiptPayee = () =>
     Promise.resolve({ mismatch: false, detail: null, nameMissing: false });
   svc.assertReceiptNumberFree = () => Promise.resolve({ crossMethod: false });

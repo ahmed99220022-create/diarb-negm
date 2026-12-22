@@ -131,7 +131,10 @@ describe('product rules audit 2026-12-15', () => {
   it('points hidden owner-only; no delete-account button; one email/mobile', () => {
     expect(FE).toContain('loyalty: {visible:false');
     expect(FE).not.toContain('حذف الحساب');
-    expect(FE).not.toContain('حذف حسابي');
+    // «حذف حسابي» appears only as an assistant keyword + the
+    // explanation that no such button exists — never as a button.
+    expect(FE).not.toContain('>احذف حسابي<');
+    expect(FE).toContain('مفيش زر مسح حساب داخل التطبيق');
     const entities = src('entities.ts');
     expect(entities).toContain("@Index(['phone'], { unique: true })");
     expect(entities).toContain("@Index(['email'], { unique: true })");
