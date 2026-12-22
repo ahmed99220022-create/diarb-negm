@@ -134,10 +134,11 @@ async function freshUser(base: string) {
     {
       phone,
       password: seedPassword(),
-      fullName: 'اختبار سباق النسختين',
+      fullName: 'اختبار سباق النسختين المتزامن',
     },
   );
-  expect(status).toBe(201);
+  if (status !== 201)
+    throw new Error(`register ${status}: ${String(body.message ?? '')}`);
   const v = await req(base, 'POST', '/auth/verify-phone', undefined, {
     phone,
     code: body.code,
