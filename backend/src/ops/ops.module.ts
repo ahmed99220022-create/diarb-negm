@@ -68,9 +68,7 @@ import {
   Between,
   IsNull,
   LessThan,
-  LessThanOrEqual,
   MoreThan,
-  MoreThanOrEqual,
   Not,
 } from 'typeorm';
 import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
@@ -1352,10 +1350,7 @@ export class OpsService {
       patch.revokedAt = new Date();
       patch.revokeReason = 'مستندات التوثيق لم تعد كاملة';
     }
-    await this.verifs.update(
-      { vendorId },
-      patch as QueryDeepPartialEntity<VendorVerification>,
-    );
+    await this.verifs.update({ vendorId }, patch);
     return complete;
   }
   private async refreshCompletedOrders(v: VendorVerification) {
@@ -4150,7 +4145,7 @@ export class OpsService {
     user: AuthedUser,
     q: { optionKey?: string; memberId?: string },
   ) {
-    const { vendor, member } = await this.employeeOptionTarget(
+    const { member } = await this.employeeOptionTarget(
       vendorId,
       user,
       q.memberId,
@@ -4216,7 +4211,7 @@ export class OpsService {
               : null;
       if (sourceRepo) {
         const found = await sourceRepo.findOne({
-          where: { id: dto.sourceId } as never,
+          where: { id: dto.sourceId },
         });
         if (!found) throw new NotFoundException('سجل المصدر غير موجود');
       }
@@ -4362,7 +4357,7 @@ export class OpsService {
     // Coverage P2-10: CAS on updatedAt — a concurrent edit wins
     // loudly instead of being silently overwritten.
     const cas = await this.tasks.update(
-      { id: t.id, updatedAt: beforeUpdatedAt } as never,
+      { id: t.id, updatedAt: beforeUpdatedAt },
       {
         status: t.status,
         priority: t.priority,
@@ -6616,7 +6611,7 @@ export class OpsService {
       // Coverage P2-12: CAS on the value read — a concurrent save
       // 409s instead of silently overwriting.
       const claim = await this.config.update(
-        { key: 'gov_directory', value: row.value } as never,
+        { key: 'gov_directory', value: row.value },
         { value: { entries } } as never,
       );
       if (!claim.affected) {
@@ -7634,7 +7629,7 @@ export class OpsService {
       const actor = await this.users.findOne({ where: { id: user.id } });
       if (platformAuthorityLevel(actor) !== 'platform-owner') {
         patch.status = 'pending';
-        (patch as Record<string, unknown>).pendingEscalatedAt = null;
+        patch.pendingEscalatedAt = null;
       }
     }
     {
@@ -8612,10 +8607,10 @@ export class OpsService {
     // deleted department.
     if (typeof this.ds?.transaction === 'function') {
       await this.ds.transaction(async (tx) => {
-        const locked = await tx.findOne(
-          this.departments.target as never,
-          { where: { id }, lock: { mode: 'pessimistic_write' } } as never,
-        );
+        const locked = await tx.findOne(this.departments.target, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        } as never);
         if (!locked) throw new NotFoundException('الإدارة غير موجودة');
         const used = await tx.count(Employee, {
           where: { departmentId: id },
@@ -9148,18 +9143,15 @@ export class OpsService {
       const payRepo = tx
         ? tx.getRepository(EmployeeCommissionPayment)
         : this.empCommPayments;
-      await rateRepo.delete({ employeeId: id } as never);
-      await payRepo.delete({ employeeId: id } as never);
+      await rateRepo.delete({ employeeId: id });
+      await payRepo.delete({ employeeId: id });
       // Vendors recruited by this employee become direct; history
       // rows keep the (now dangling) employeeId for past reports.
       await (tx ? tx.getRepository(Vendor) : this.vendors).update(
-        { recruitedByEmployeeId: id } as never,
-        { recruitedByEmployeeId: null } as never,
+        { recruitedByEmployeeId: id },
+        { recruitedByEmployeeId: null },
       );
-      await empRepo.update(
-        { managerId: id } as never,
-        { managerId: null } as never,
-      );
+      await empRepo.update({ managerId: id }, { managerId: null } as never);
       await empRepo.remove(e as never);
     };
     if (typeof this.ds?.transaction === 'function') {

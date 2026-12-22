@@ -1277,10 +1277,7 @@ export class ResetService {
         row: Record<string, unknown>,
         fields: string[],
         set: Set<string>,
-      ) =>
-        fields.some(
-          (f) => typeof row[f] === 'string' && set.has(row[f] as string),
-        );
+      ) => fields.some((f) => typeof row[f] === 'string' && set.has(row[f]));
       const planExtra = async (
         family: string,
         cls: new (...a: never[]) => ObjectLiteral,
@@ -2331,7 +2328,7 @@ export class ResetService {
         const key = fam.family === 'authLockoutCounters' ? 'keyHash' : 'id';
         const repo = tx.getRepository(cls);
         for (let i = 0; i < fam.ids.length; i += 500)
-          await repo.delete({ [key]: In(fam.ids.slice(i, i + 500)) } as never);
+          await repo.delete({ [key]: In(fam.ids.slice(i, i + 500)) });
       }
       // مستقلة أولًا (لا مفاتيح أجنبية إليها من المحذوفات).
       await del(Notification, plan.deletedNotificationIds);
@@ -2818,7 +2815,7 @@ export class ResetService {
       if (!titles.length) return false;
       const gone = await this.ds
         .getRepository(NewsItem)
-        .delete({ title: In(titles), isDemo: true } as never);
+        .delete({ title: In(titles), isDemo: true });
       return (gone.affected ?? 0) > 0;
     }
     // إعلان مبوب بلا نشاط: يُمسح بعنوانه الثابت (+ مدفوعته وإشعاره).
@@ -2827,15 +2824,13 @@ export class ResetService {
       if (!title) return false;
       let cleared = false;
       await this.ds.transaction(async (tx) => {
-        const ads = await tx
-          .getRepository(AdCampaign)
-          .find({
-            where: {
-              titleAr: title,
-              isDemo: true,
-              createdById: ownerId,
-            } as never,
-          });
+        const ads = await tx.getRepository(AdCampaign).find({
+          where: {
+            titleAr: title,
+            isDemo: true,
+            createdById: ownerId,
+          } as never,
+        });
         if (!ads.length) return;
         const adIds = ads.map((a) => a.id);
         await tx.getRepository(AdPayment).delete({ adId: In(adIds) });
@@ -3101,7 +3096,7 @@ export class ResetService {
       for (const t of demoTables) {
         const rows = await this.ds
           .query<{ id: string }[]>(`SELECT id FROM "${t}"`)
-          .catch(() => []);
+          .catch((): { id: string }[] => []);
         demoBefore.set(t, new Set(rows.map((r) => r.id)));
       }
     };
