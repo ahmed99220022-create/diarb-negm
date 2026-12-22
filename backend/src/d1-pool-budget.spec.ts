@@ -94,7 +94,10 @@ describe('D1 pool budget', () => {
       DB_POOL_CEILING: '20',
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://user:pass@postgres:5432/db',
     });
-    expect(staging.warnings).toEqual([]);
+    // Only the PgBouncer track_extra_parameters requirement
+    // warning (proven 2026-12-22) — no budget/starvation warnings.
+    expect(staging.warnings).toHaveLength(1);
+    expect(staging.warnings[0]).toContain('track_extra_parameters');
     expect(staging.budget).toMatchObject({ total: 18, headroom: 2 }); // 10 + boot/raw 4 + lock 4
   });
 

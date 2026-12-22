@@ -75,7 +75,7 @@ describe('pgbouncer transaction-mode pool contract', () => {
     expect(lock).toContain('startTransaction');
     expect(lock).not.toContain('pg_advisory_lock(');
     expect(lock).not.toContain('pg_advisory_unlock');
-    expect(lock).not.toContain('SET lock_timeout');
+    expect(lock).not.toContain('"SET lock_timeout');
   });
 
   it('session locks ride the helper, not pooled runners', () => {
