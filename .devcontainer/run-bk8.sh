@@ -79,7 +79,7 @@ done
 echo "app healthy=$healthy pid=$APP_PID at $(date -u +%FT%TZ)"
 push_evidence
 if [ "$healthy" = "1" ]; then
-  step bk8-proof env API_BASE=http://127.0.0.1:3538 PG_PORT=5538 PG_DB=bk8proof \
+  step bk8-proof env API_BASE=http://127.0.0.1:3538 PG_PORT=5538 PG_DB=bk8proof PG_PASSWORD=synthetic \
     node test/bookings8-proof-20261222.cjs
 else
   echo "--- STEP bk8-proof SKIPPED app-not-healthy ---"
