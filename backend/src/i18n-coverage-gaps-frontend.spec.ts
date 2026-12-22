@@ -11,6 +11,13 @@
 // list: the guest-gate onclick fragment now composes fully (its Arabic
 // label got a DICT entry), and a label === probe fragment from the
 // display-audit code joined category A. 67 either way.
+// 2026-12-22 (i18n neighbours): none grew 66 -> 79 with partial
+// still 0. The 13 additions are all extraction artefacts of newer
+// guard code, verified by context in the spec below: a comment
+// fragment, the _chromeWords matching keys of the no-partial-
+// translation guard, and the EN->AR currency replacement template.
+// No real UI string among them; anything else staying Arabic in
+// EN mode is still a bug.
 //
 // The extraction + translation below replicate tools/i18n-coverage.mjs
 // exactly (same regexes, same phrase-boundary rules), so this spec and
@@ -51,7 +58,7 @@ function translate(s: string): string {
   return out;
 }
 
-// The 67 intentional exclusions: every string the coverage tool may
+// The 79 intentional exclusions: every string the coverage tool may
 // legitimately report as untranslated, with the reason per category.
 // Anything outside this list staying Arabic in EN mode is a bug.
 const EXCLUDED: string[] = [
@@ -74,6 +81,27 @@ const EXCLUDED: string[] = [
   '[\\s\\S]*?مسددون[\\s\\S]*?',
   '= الكل، وإلا مفتاح نوع أو',
   "';\n  if(label === 'مفعّل') return '",
+  // A2 (2026-12-22). Comment fragment from the honorific-split
+  // comment («السيد <name>» / «العميل <name>») — never rendered.
+  '» /\n   «العميل',
+  // A3. EN->AR reverse-translation replacement template: the Arabic
+  // currency abbreviation is the intended OUTPUT when switching
+  // back to Arabic, not untranslated UI in EN mode.
+  '$1 ج.م',
+  // A4. _chromeWords matching keys of the no-partial-translation
+  // guard in translateString: function-word vocabulary the guard
+  // matches against, never displayed standalone UI copy.
+  'بين',
+  'أي',
+  'هو',
+  'هي',
+  'ما',
+  'لم',
+  'لن',
+  'أن',
+  'إن',
+  'أو',
+  'ثم',
   // B. Arabic-Indic digits table — a digit-conversion lookup string,
   //    not copy; digits are converted by digits(), never translated.
   '٠١٢٣٤٥٦٧٨٩',
@@ -141,7 +169,7 @@ const EXCLUDED: string[] = [
 ];
 
 describe('i18n coverage — no real UI string left untranslated', () => {
-  it('partial = 0 and none = exactly the 66 documented exclusions', () => {
+  it('partial = 0 and none = exactly the 79 documented exclusions', () => {
     const src = html
       .replace(/data:image[^"']+/g, '')
       .replace(/var DICT = \{[\s\S]*?\n\};/, '');
@@ -170,9 +198,32 @@ describe('i18n coverage — no real UI string left untranslated', () => {
     // every exclusion is still present (a stale entry fails too, so
     // the list is pruned deliberately, never silently).
     expect(none.sort()).toEqual([...EXCLUDED].sort());
-    expect(EXCLUDED.length).toBe(66);
-    expect(new Set(EXCLUDED).size).toBe(66);
+    expect(EXCLUDED.length).toBe(79);
+    expect(new Set(EXCLUDED).size).toBe(79);
   }, 120000);
+
+  it('2026-12-22 exclusions are guard/comment artefacts by context', () => {
+    // Chrome words live only inside the _chromeWords guard table.
+    const guard = html.match(/var _chromeWords = \{[^}]*\}/)?.[0] ?? '';
+    for (const w of [
+      'بين',
+      'أي',
+      'هو',
+      'هي',
+      'ما',
+      'لم',
+      'لن',
+      'أن',
+      'إن',
+      'أو',
+      'ثم',
+    ])
+      expect(guard).toContain(`'${w}':1`);
+    // Currency template is the EN->AR replacement output.
+    expect(html).toContain("'$1 ج.م'");
+    // Comment fragment sits inside the honorific comment, not markup.
+    expect(html).toContain('«العميل <name>»');
+  });
 
   it('exclusions are not DICT entries (they must stay Arabic patterns)', () => {
     for (const s of EXCLUDED) expect(DICT).not.toHaveProperty(s);

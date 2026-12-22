@@ -119,6 +119,10 @@ describe('frontend RTL/i18n invariants (F32)', () => {
     for (const h of hits) {
       expect(h).toMatch(/replace|\bmap\b|open24/);
     }
+    // The pending-op toast uses Western 7 at the call site and in
+    // DICT; no Eastern-digit DICT key may shadow it as a dead entry.
+    expect(html).toContain('عملية معلّقة انتهت مهلتها (7 أيام)');
+    expect(html).not.toContain('(٧ أيام)');
   });
 
   it('has no Fusha future / يمكنك / لديك / تعذّر / فقط in code regions', () => {
@@ -157,7 +161,11 @@ describe('frontend RTL/i18n invariants (F32)', () => {
       ['لم يعد', /لم يعد /],
       ['أصبح', /أصبح/],
       ['حذف نهائي', /حذف نهائي/],
-      ['bare حذف', /(?<!\u0627)(?<!\u0644)(?<!\u064F)حذف/],
+      // Standalone حذف only: Egyptian conjugations (اتحذف، بيحذف،
+      // تحذفها، نحذف) are dialect, not the Fusha bare noun. The old
+      // lookbehinds flagged every conjugation as a false positive
+      // while the real standalone uses hid behind the first hit.
+      ['bare حذف', /(?<![\u0600-\u06FF])حذف(?![\u0600-\u06FF])/],
       ['bare ثم', / ثم /],
       ['bare imperative تأكد من', /(^|[\s'"(])تأكد من/],
     ];
@@ -181,7 +189,13 @@ describe('frontend RTL/i18n invariants (F32)', () => {
   it('isolates LTR tokens: ltr()/isolateLtr() exist and sinks use them', () => {
     expect(html).toContain('function ltr(x)');
     expect(html).toContain('function isolateLtr(text)');
-    expect(html).toContain('isolateLtr(esc(msg))'); // ADV6 P2-5: esc strips bidi, isolation re-applied after
+    // ADV6 P2-5 + toast i18n: esc strips bidi, isolation re-applied
+    // after escaping the TRANSLATED toast text (dnToastText), on
+    // every toast/banner sink — never the raw untranslated msg.
+    expect(
+      (html.match(/isolateLtr\(esc\(dnToastText\(msg\)\)\)/g) || []).length,
+    ).toBeGreaterThanOrEqual(4);
+    expect(html).not.toContain('isolateLtr(esc(msg))');
     expect(html).toContain('text: isolateLtr(text)');
     // The confirm-button order numbers and receipt numbers render via ltr().
     expect(html).toContain('ltr(bk.no');
