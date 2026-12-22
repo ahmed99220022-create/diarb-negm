@@ -14,7 +14,15 @@ ALTER TABLE IF EXISTS ad_campaigns
 
 DO $$
 BEGIN
-  IF to_regclass('public.ad_campaigns') IS NOT NULL THEN
+  -- Partial-schema safe (stage6 DB audit 2026-12-22): a pre-existing
+  -- ad_campaigns without "receiptNumber" (estate fixture shape)
+  -- must skip the backfill, not fail the whole chain; the norm
+  -- column + index above/below still land.
+  IF to_regclass('public.ad_campaigns') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public'
+                    AND table_name = 'ad_campaigns'
+                    AND column_name = 'receiptNumber') THEN
     UPDATE ad_campaigns
        SET "receiptNumberNorm" = NULLIF(
              upper(regexp_replace(
@@ -25,6 +33,8 @@ BEGIN
      WHERE "receiptNumber" IS NOT NULL
        AND "receiptNumberNorm" IS NULL
        AND "receiptNumber" ~ '^[A-Za-z0-9٠-٩۰-۹０-９[:space:]_.#/:;,''-]+$';
+  END IF;
+  IF to_regclass('public.ad_campaigns') IS NOT NULL THEN
     CREATE INDEX IF NOT EXISTS "IDX_ad_campaigns_receipt_norm"
       ON ad_campaigns ("receiptNumberNorm");
   END IF;
@@ -35,7 +45,15 @@ END $$;
 --    open report, then the partial unique index the entity declares.
 DO $$
 BEGIN
-  IF to_regclass('public.user_reports') IS NOT NULL THEN
+  -- Same partial-schema rule: every column the dedupe/index touch
+  -- must exist, else skip (never fail the chain on a legacy shape).
+  IF to_regclass('public.user_reports') IS NOT NULL
+     AND (SELECT count(*) FROM information_schema.columns
+           WHERE table_schema = 'public'
+             AND table_name = 'user_reports'
+             AND column_name IN ('id', 'reporterId', 'kind', 'targetId',
+                                 'status', 'actionTaken', 'actionNote',
+                                 'createdAt')) = 8 THEN
     UPDATE user_reports r
        SET status = 'dismissed',
            "actionTaken" = 'dismiss',

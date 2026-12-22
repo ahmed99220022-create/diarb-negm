@@ -403,17 +403,45 @@ say "TEST 4 — static: no duplicate index names; entity/SQL name match"
 # Only CREATE INDEX statements count as "creating" a name: a DROP in S4
 # naming the R35 index, or a to_regclass guard mentioning an S4 index,
 # is not a duplicate creation.
-DUPES="$(grep -h 'CREATE .*INDEX.*IDX_' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence) | grep -ho 'IDX_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')" # fresh-schema-convergence.sql re-declares entity indexes IF NOT EXISTS by design
-check "duplicate index names across chain (expect empty)" "" "$DUPES"
+# Stage6 DB audit (2026-12-22): an IDENTICAL re-declaration
+# (IF NOT EXISTS, same table/columns/predicate) is convergence, not
+# a conflict — 58AL2 re-asserts the recruiter-history indexes so a
+# synchronize-built table whose coverage-service file already
+# applied/skipped still gets them. What must fail is the same name
+# with a DIFFERENT definition (first creator silently wins).
+conflicting_index_dupes() { # $1 = name prefix (IDX_|UQ_), rest = files
+  _prefix="$1"; shift
+  awk -v prefix="$_prefix" '
+    /CREATE[[:space:]]+(UNIQUE[[:space:]]+)?INDEX/ && $0 ~ prefix { stmt = $0; collecting = 1 }
+    collecting && stmt != $0 { stmt = stmt " " $0 }
+    collecting && /;/ {
+      collecting = 0
+      name = stmt
+      sub(".*" prefix, prefix, name); sub(/[^A-Za-z0-9_].*/, "", name)
+      def = stmt
+      gsub(/"/, "", def); gsub(/[[:space:]]+/, " ", def)
+      sub(/^ /, "", def); sub(/;.*/, ";", def)
+      if (name in seen && seen[name] != def) conflict[name] = 1
+      seen[name] = def
+      stmt = ""
+    }
+    END { for (n in conflict) printf "%s ", n }
+  ' "$@"
+}
+DUPES="$(conflicting_index_dupes 'IDX_' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence))" # fresh-schema-convergence.sql re-declares entity indexes IF NOT EXISTS by design
+check "conflicting duplicate index names across chain (expect empty)" "" "$DUPES"
 # adv8 P2-4: IDX_-only matching let duplicate UQ_ indexes and
 # duplicate constraint names through (semantic2 x money-adv7
 # UQ_wallet_ledger_reverses_entry, CHK_ai_image_variant_state).
 # Same rule for UQ_ creations and ADD CONSTRAINT names across
 # chain files (fresh-schema + convergent-only excluded as above;
 # convergent files re-assert by design and are not in this list).
-CHAIN_SQL="$(sed -n '/^FILES=(/,/^)/p' "$DIR/run-all.sh" | grep -oE '[A-Za-z0-9_.-]+\.sql' | grep -v fresh-schema-convergence | sed "s|^|$DIR/|")"
-UQ_DUPES="$(grep -h 'CREATE .*INDEX.*UQ_' $CHAIN_SQL | grep -ho 'UQ_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')"
-check "duplicate UQ_ index names across chain (expect empty)" "" "$UQ_DUPES"
+# Strip comment lines FIRST and dedupe (stage6 DB audit): a chain
+# comment naming coverage-service-20261221.sql made that file grep
+# twice, reporting its UQ_ indexes as duplicates of themselves.
+CHAIN_SQL="$(sed -n '/^FILES=(/,/^)/p' "$DIR/run-all.sh" | grep -vE '^[[:space:]]*#' | grep -oE '[A-Za-z0-9_.-]+\.sql' | awk '!seen[$0]++' | grep -v fresh-schema-convergence | sed "s|^|$DIR/|")"
+UQ_DUPES="$(conflicting_index_dupes 'UQ_' $CHAIN_SQL)"
+check "conflicting duplicate UQ_ index names across chain (expect empty)" "" "$UQ_DUPES"
 CON_DUPES="$(grep -h 'ADD CONSTRAINT' $CHAIN_SQL | grep -hoE 'ADD CONSTRAINT "?[A-Za-z0-9_]+' | sed -E 's/ADD CONSTRAINT "?//' | sort | uniq -d | tr '\n' ' ')"
 check "duplicate ADD CONSTRAINT names across chain (expect empty)" "" "$CON_DUPES"
 if grep -q "IDX_coupons_code_unique" "$DIR/../src/entities.ts" && grep -q "IDX_coupons_vendorId" "$DIR/../src/entities.ts"; then ok "Coupon entity carries IDX_coupons_code_unique + IDX_coupons_vendorId"; else bad "Coupon entity missing SQL-matching index name(s)"; fi
