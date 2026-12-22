@@ -40,10 +40,13 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, EntityManager } from 'typeorm';
 import { IsIn, IsString, MaxLength } from 'class-validator';
 import { Favorite, Vendor, Product, VendorStatus, Category } from '../entities';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { presentProductImage } from '../product-contract';
-import { isCategoryActive } from '../category-gates';
+import {
+  publicProductVisible,
+  publicVendorVisible,
+} from '../public-product-visibility';
 
 /** Coverage1 P1-2: hard per-user ceiling (was unbounded — one account
  *  could pin the whole catalogue and every list read paid for it). */
@@ -78,30 +81,28 @@ export class FavoritesService {
     @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
 
-  private async categoryActive(categoryId: string | null | undefined) {
-    if (!categoryId) return false;
-    if (!this.cats) return false; // fail closed, never leak
-    const cat = await this.cats.findOne({ where: { id: categoryId } });
-    return isCategoryActive(cat);
+  private async categoryRow(categoryId: string | null | undefined) {
+    if (!categoryId || !this.cats) return null; // fail closed
+    return this.cats.findOne({ where: { id: categoryId } });
   }
-  private async activeCategoryIds(ids: string[]): Promise<Set<string>> {
-    const uniq = [...new Set(ids.filter(Boolean))];
-    if (!uniq.length || !this.cats) return new Set();
+  private async categoryById(
+    ids: Array<string | null | undefined>,
+  ): Promise<Map<string, Category>> {
+    const uniq = [...new Set(ids.filter((id): id is string => !!id))];
+    if (!uniq.length || !this.cats) return new Map();
     const cats = await this.cats.find({
       where: uniq.map((id) => ({ id })),
     });
-    return new Set(cats.filter((c) => isCategoryActive(c)).map((c) => c.id));
+    return new Map(cats.map((c) => [c.id, c]));
   }
 
-  /** The target must exist and be visible to this caller
-   *  (Coverage1 P1-1 — same gate as the catalogue):
-   *  - vendor: approved, or pending (pin-before-approval is the
-   *    documented F32 behaviour; it surfaces in listMine only once
-   *    approved), AND in an active category. Suspended/rejected or
-   *    disabled-category vendors are 404 like they do not exist.
-   *  - product: its vendor must exist (an orphan product never
-   *    passes), be approved, and sit in an active category.
-   *  The vendor owner / platform admin keep their panel visibility. */
+  /** The target must exist and be visible to this caller — SFB
+   *  P1-1: the one public gate (public-product-visibility), so a
+   *  frozen / non-activated / fee-paused vendor and a product in
+   *  a disabled or directory (government/news) section 404 here
+   *  exactly as in the catalogue. Vendor pin-before-approval
+   *  (pending, documented F32) stays, unless frozen. The vendor
+   *  owner / platform admin keep their panel visibility. */
   private async assertVisibleTarget(
     targetType: FavoriteTargetType,
     targetId: string,
@@ -111,12 +112,16 @@ export class FavoritesService {
       const v = await this.vendors.findOne({ where: { id: targetId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
       const privileged = v.ownerId === caller.id || caller.role === 'admin';
-      if (!privileged) {
-        if (v.status !== 'approved' && v.status !== 'pending')
-          throw new NotFoundException('النشاط غير موجود');
-        if (!(await this.categoryActive(v.categoryId)))
-          throw new NotFoundException('النشاط غير موجود');
-      }
+      if (
+        !privileged &&
+        !publicVendorVisible(
+          v,
+          await this.categoryRow(v.categoryId),
+          dayStr(new Date())!,
+          { allowPending: true },
+        )
+      )
+        throw new NotFoundException('النشاط غير موجود');
       return { vendorId: v.id };
     }
     const p = await this.products.findOne({ where: { id: targetId } });
@@ -125,15 +130,12 @@ export class FavoritesService {
     if (!v) throw new NotFoundException('المنتج غير موجود');
     const privileged = v.ownerId === caller.id || caller.role === 'admin';
     if (!privileged) {
-      if (v.status !== 'approved')
-        throw new NotFoundException('المنتج غير موجود');
-      if (!(await this.categoryActive(v.categoryId)))
-        throw new NotFoundException('المنتج غير موجود');
-      if (
-        p.categoryId &&
-        p.categoryId !== v.categoryId &&
-        !(await this.categoryActive(p.categoryId))
-      )
+      const vCat = await this.categoryRow(v.categoryId);
+      const pCat =
+        p.categoryId && p.categoryId !== v.categoryId
+          ? await this.categoryRow(p.categoryId)
+          : vCat;
+      if (!publicProductVisible(p, v, vCat, pCat, dayStr(new Date())!))
         throw new NotFoundException('المنتج غير موجود');
     }
     return { vendorId: p.vendorId };
@@ -256,18 +258,32 @@ export class FavoritesService {
     const vendorById = new Map(
       [...vendors, ...productVendors].map((v) => [v.id, v]),
     );
-    // Coverage1 P1-1: a pin made before a suspension / category
-    // disable must not keep leaking the hidden row (status, area,
-    // price, stock). Public rule = approved vendor + active
-    // category; the vendor owner / admin keep panel visibility.
-    const activeCats = await this.activeCategoryIds(
-      [...vendorById.values()].map((v) => v.categoryId),
-    );
+    // SFB P1-1: a pin made before a freeze / activation pause /
+    // category disable must not keep leaking the hidden row
+    // (status, area, price, stock) — the one public gate decides,
+    // incl. the product's own section. Owner/admin keep panel
+    // visibility.
+    const catById = await this.categoryById([
+      ...[...vendorById.values()].map((v) => v.categoryId),
+      ...products.map((p) => p.categoryId),
+    ]);
+    const today = dayStr(new Date())!;
+    const privilegedFor = (v: Vendor | undefined): boolean =>
+      !!v && !!caller && (caller.role === 'admin' || v.ownerId === caller.id);
     const vendorVisible = (v: Vendor | undefined): boolean => {
       if (!v) return false;
-      if (caller && (caller.role === 'admin' || v.ownerId === caller.id))
-        return true;
-      return v.status === 'approved' && activeCats.has(v.categoryId);
+      if (privilegedFor(v)) return true;
+      return publicVendorVisible(v, catById.get(v.categoryId), today);
+    };
+    const productVisible = (p: Product, v: Vendor | undefined): boolean => {
+      if (!v) return false;
+      if (privilegedFor(v)) return true;
+      const vCat = catById.get(v.categoryId);
+      const pCat =
+        p.categoryId && p.categoryId !== v.categoryId
+          ? catById.get(p.categoryId)
+          : vCat;
+      return publicProductVisible(p, v, vCat, pCat, today);
     };
     const productById = new Map(products.map((p) => [p.id, p]));
     const outVendors: Array<{
@@ -311,7 +327,7 @@ export class FavoritesService {
         const p = productById.get(r.targetId);
         if (!p) continue;
         const v = vendorById.get(p.vendorId);
-        if (!vendorVisible(v)) continue;
+        if (!productVisible(p, v)) continue;
         outProducts.push({
           id: p.id,
           nameAr: p.nameAr,

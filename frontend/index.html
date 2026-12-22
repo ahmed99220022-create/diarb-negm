@@ -7501,28 +7501,7 @@ function withColor(b){
 var c = catOf(b.cat); var copy = {}; for(var k in b) copy[k]=b[k];
 copy.colorFor = c ? c.color : '#4b3ca3'; return copy;
 }
-function renderSearchPage(){
-var q = (view.q||'').trim().slice(0,200); /* GEO-EXTRA P2-8 */
-var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>نتائج البحث</span></nav>';
-h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:18px" onsubmit="doSearch();return false" role="search">'
- + '<input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>'
- /* «فاتح دلوقتي» — شريحة واحدة تحت صندوق البحث: الفاتحين بس. */
- + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"><button class="btn btn-sm' + (searchOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="searchOpenNowOnly=!searchOpenNowOnly;render()">فاتح دلوقتي</button></div>';
-if(!q){ h += '<div class="empty">اكتب كلمة للبحث في الأنشطة والمنتجات.</div>'; return h; }
-var bizRes = S.businesses.filter(function(b){ return b.active && (b.name.indexOf(q)>-1 || b.desc.indexOf(q)>-1 || (catOf(b.cat)&&catOf(b.cat).name.indexOf(q)>-1)); });
-var prodRes = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || !b.active) return false; return p.name.indexOf(q)>-1 || p.desc.indexOf(q)>-1; });
-/* «فاتح دلوقتي» — الشريحة بتخفي المقفولين دلوقتي ومنتجاتهم معاهم. */
-if(searchOpenNowOnly){
-bizRes = bizRes.filter(function(b){ return isBizOpenNow(b); });
-prodRes = prodRes.filter(function(p){ var b = bizOf(p.biz); return b && isBizOpenNow(b); });
- }
-h += '<div class="sec-head" style="margin-top:4px"><h2>نتائج «'+escU(q)+'»</h2><span class="demo-badge">بحث</span><span class="line"></span><p>'+(bizRes.length+prodRes.length)+' نتيجة</p></div>';
-if(!bizRes.length && !prodRes.length){ h += '<div class="empty">مفيش نتائج مطابقة. جرّب كلمات مثل: مشويات، صيدلية، ملعب، سماعات، أرز.</div>'; return h; }
-if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
-if(prodRes.length){ h += '<h3 style="margin:20px 0 10px">منتجات وخدمات</h3><div class="grid prod-grid">'; prodRes.forEach(function(p){ h += prodCard(p,true); }); h += '</div>'; }
-return h;
-}
-
+/* SFB P1-2: dead duplicate renderSearchPage removed. */
 /* ================= Cart & checkout (Phase 3) ================= */
 /* Design216 ease (a): codes mirror the SERVER catalogue
 (backend order-extras.ts) — display prices here, server prices
@@ -19715,6 +19694,19 @@ for(var i=0;i<els.length;i++){
  }
  }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }
 }
+/* SFB P1-2: a truncated/failed mirror must not read as «no match»
+ — ask the server once per query (vendors?q + products/compare,
+ both behind the public gate) and merge what the mirror missed. */
+function dnSearchServerFallback(q){
+var cache = window.__dnSrvSearch || (window.__dnSrvSearch = {});
+if(cache[q]) return cache[q];
+var rec = cache[q] = {done:false, vendors:[], products:[]};
+var left = 2;
+function fin(){ if(--left <= 0){ rec.done = true; if(typeof view!=='undefined' && view.page==='search' && (view.q||'').trim()===q) render(); } }
+apiGet('/vendors?q='+encodeURIComponent(q)+'&limit=20').then(function(r){ rec.vendors = Array.isArray(r) ? r : []; }).catch(function(){}).then(fin);
+apiGet('/products/compare?nameAr='+encodeURIComponent(q)+'&limit=20').then(function(r){ rec.products = Array.isArray(r) ? r : []; }).catch(function(){}).then(fin);
+return rec;
+}
 function renderSearchPage(){
 /* R35 F-Ads (D10): merge server listings first, so a listing
  posted from another device is searchable here too. */
@@ -19726,19 +19718,12 @@ h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:6
  + '<p class="small muted">بحث ذكي في كل الأقسام: الأنشطة والمنتجات والأطباء والوظائف والعقارات والإعلانات — يتحمّل الأخطاء الإملائية الشائعة (جرّب: «دكتور اطفال»). أو اسأل <button class="btn btn-soft btn-sm" onclick="openAssistant()">المساعد الذكي</button></p>';
 if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
 if(!dnCatalogReady()){ h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+escU(q)+'»</h2><span class="line"></span><p>'+(dnCatalogFailed() ? 'التحميل وقف' : 'جاري البحث…')+'</p></div>' + dnCatalogStateHTML('جاري تحميل البيانات والبحث عن «'+q+'»… النتائج هتظهر أول ما البيانات توصل.'); return h; }
-/* R56 NEW-5: the old price fallback is gone. It built numQ by stripping
- every non-digit from the query (so «abc123» → 123, «xyz999» → 999) and
- matched every product/listing priced ≤ numQ — a no-match digit query
- therefore returned the whole cheap catalog (27 for «123», 79 for
- «xyz999») instead of the 0-result empty state. Search is text-only
- now: a term matches only by name/description/area/specialty text. */
-/* GEO-EXTRA P2-7: same public gates as the section pages inside
- global search — approved activity + enabled section for
- businesses/products/doctors/jobs, news only while visible. A
- doctor/job whose activity is not in the mirror keeps the
- server-gated row; one present-but-pending/disabled is hidden. */
-var dnBizPublic = function(b){ if(!b) return false; var c = catOf(b.cat); return !!b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); };
-var dnCatOn = function(id){ var c = catOf(id); return !c || c.enabled!==false; };
+/* R56 NEW-5: the old price fallback is gone. It built numQ by stripping */
+/* SFB P1-2: missing section fails closed; frozen / activation-off
+ never surfaces (b.active encodes approved+activation on server
+ rows, explicit flags cover local/privileged rows). */
+var dnBizPublic = function(b){ if(!b || b.activityFrozen || b.activationPowersOn===false) return false; var st=b.activationState; if(st==='pending_agreement'||st==='pending_payment'||st==='paused_terms') return false; if(st==='trial' && (!b.trialEndsAt || String(b.trialEndsAt).slice(0,10) < (typeof dateISO==='function'?dateISO(0):''))) return false; var c = catOf(b.cat); return !!b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && !!c && c.enabled!==false; };
+var dnCatOn = function(id){ var c = catOf(id); return !!c && c.enabled!==false; };
 var bizRes = S.businesses.filter(function(b){ return dnBizPublic(b) && (matchAr(b.name,q) || matchAr(b.nameEn,q) || matchAr(b.desc,q) || matchAr(b.descEn,q) || matchAr(b.area,q) || matchAr(b.areaEn,q) || (catOf(b.cat)&&(matchAr(catOf(b.cat).name,q) || matchAr(catOf(b.cat).nameEn,q)))); });
 /* Design216 ease (g): cars + education products render ONLY under
  their own headings (vehRes/tchRes) — including them here too
@@ -19749,16 +19734,12 @@ var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null;
 /* ADV5 catalog P1-3: listings obey their section gate too. */
 var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && dnCatOn(l.kind) && (matchAr(l.title,q) || matchAr(l.titleEn,q) || matchAr(l.desc,q) || matchAr(l.descEn,q) || matchAr(l.type,q) || matchAr(l.typeEn,q) || matchAr(l.areaName,q) || matchAr(l.areaEn,q)); });
 var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
-/* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
- مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
- بنفس بوابة الاعتماد، وبلا تكرار بالعنوان مع نتائج المنتجات. */
+/* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم */
 var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
 (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && dnCatOn('cars') && (matchAr(l.title,q) || matchAr(l.titleEn,q) || matchAr(l.desc,q) || matchAr(l.descEn,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
 var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
 var newsRes = (S.settings && S.settings.newsVisible && dnCatOn('news')) ? (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.titleEn,q) || matchAr(n.body,q) || matchAr(n.bodyEn,q) || matchAr(n.cat,q) || matchAr(n.catEn,q) || matchAr(n.source,q) || matchAr(n.sourceEn,q); }) : []; /* GEO-EXTRA P2-7 + ADV5 P1-3: hidden/disabled news never surfaces in global search */
-/* ADV5 catalog P1-3: ads obey liveness (status + end date), the
- target-section gate, and the advertiser's public gate when the
- activity is in the mirror (server-gated row kept otherwise). */
+/* ADV5 catalog P1-3: ads obey liveness (status + end date), the */
 var adRes = (S.adCampaigns||[]).filter(function(a){ if(a.kind==='listing') return false; if(typeof adIsLive === 'function' ? !adIsLive(a) : a.status!=='active') return false; if(a.cat && !dnCatOn(a.cat)) return false; var b = a.biz ? bizOf(a.biz) : null; if(b && !dnBizPublic(b)) return false; return (matchAr(a.title,q) || matchAr(a.titleEn,q) || matchAr(a.text,q) || matchAr(a.textEn,q) || matchAr(a.descriptionEn,q) || matchAr(a.type,q) || matchAr(a.typeEn,q)); });
 /* GEO-EXTRA P2-8: hard cap per section — a crafted common-word
  link must not freeze the tab or render an unbounded DOM. */
@@ -19767,13 +19748,7 @@ var dnTruncated = [bizRes,prodRes,docRes,jobRes,lstRes,vehRes,tchRes,newsRes,adR
 bizRes = dnCap50(bizRes); prodRes = dnCap50(prodRes); docRes = dnCap50(docRes); jobRes = dnCap50(jobRes);
 lstRes = dnCap50(lstRes); vehRes = dnCap50(vehRes); tchRes = dnCap50(tchRes); newsRes = dnCap50(newsRes); adRes = dnCap50(adRes);
 var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
-/* R56 NEW-6: the header used to show the bare cross-section total, which
- reads as the count of the أنشطة section directly beneath it — «3 نتيجة»
- for مشويات while only 2 business cards render (the 3rd hit is the
- product مشويات مشكلة under منتجات وخدمات). The count side was wrong,
- not the filter: exactly 2 businesses genuinely match مشويات. Show the
- per-section breakdown so every number in the header equals the cards
- rendered under its heading. */
+/* R56 NEW-6: the header used to show the bare cross-section total, which */
 var secParts = [];
 if(bizRes.length) secParts.push(bizRes.length+' أنشطة');
 if(docRes.length) secParts.push(docRes.length+' أطباء');
@@ -19795,7 +19770,13 @@ h += '<div class="notice" role="status" style="margin:8px 0">'
       : 'لسه بنحمّل المنتجات — النتائج هتكمل أول ما توصل.')
   + '</div>';
  }
-if(!total){ h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+escU(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
+var dnSrv = (typeof dnCatalogIncomplete==='function' && dnCatalogIncomplete() && typeof dnSearchServerFallback==='function') ? dnSearchServerFallback(q) : null;
+var dnSrvCount = dnSrv ? (dnSrv.vendors.length + dnSrv.products.length) : 0;
+if(!total && !dnSrvCount){
+if(dnSrv && !dnSrv.done){ h += '<div class="empty">جاري البحث…</div>'; return h; }
+if(dnSrv){ h += '<div class="empty">الكتالوج كبير والبحث شايف جزء منه بس — النتائج ممكن تكون ناقصة. جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h; }
+h += '<div class="empty"><b>لا توجد نتيجة مطابقة</b> لكلمة «'+escU(q)+'». جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.</div>'; return h;
+}
 if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
 if(docRes.length){
 h += '<h3 style="margin:20px 0 10px">أطباء</h3><div class="grid" style="gap:10px">';
@@ -19832,6 +19813,15 @@ if(tchRes.length){
 h += '<h3 style="margin:20px 0 10px">تعليم ودورات</h3><div class="grid" style="gap:10px">';
 tchRes.forEach(function(t){ h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(t.name)+'</b> — '+escU(t.subject)+(t.subtype ? ' — '+esc(t.subtype) : '')+(t.stage ? ' ('+esc(t.stage)+')' : '')+'<br /><span class="small muted">الحصة/الدورة: </span><b class="price">'+egp(t.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+escJs((t.biz||''))+'\', \''+escJs(String(t.name||''))+'\')">احجز حصة</button></div></div>'; });
 h += '</div>';
+ }
+if(dnSrvCount){
+var seenB = {}, seenP = {};
+bizRes.forEach(function(b){ seenB[b.id] = 1; });
+prodRes.forEach(function(p){ seenP[p.id] = 1; });
+var sv = dnSrv.vendors.filter(function(v){ return v && v.id && !seenB[v.id] && v.active!==false; }).slice(0,20);
+var sp = dnSrv.products.filter(function(p){ return p && p.productId && !seenP[p.productId]; }).slice(0,20);
+if(sv.length){ h += '<h3 style="margin:20px 0 10px">أنشطة</h3><div class="grid" style="gap:10px">'; sv.forEach(function(v){ h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(v.nameAr||v.nameEn||'')+'</b> — '+escU(v.areaAr||v.area||'')+'</div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+escJs(v.id)+'\')">عرض النشاط</button></div></div>'; }); h += '</div>'; }
+if(sp.length){ h += '<h3 style="margin:20px 0 10px">منتجات وخدمات</h3><div class="grid" style="gap:10px">'; sp.forEach(function(p){ h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(p.nameAr||p.nameEn||'')+'</b> — '+escU(p.vendorName||'')+' — <b class="price">'+egp(p.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+escJs(p.vendorId||'')+'\', \''+escJs(String(p.nameAr||''))+'\')">عرض النشاط</button></div></div>'; }); h += '</div>'; }
  }
 return h;
 }
@@ -26470,42 +26460,43 @@ favs.forEach(function(c){ h += catCardHTML(c); });
 return h + '</div>';
 }
 /* ---- F32 DISCOVERY: vendor + product favorites (pin/star) ----
-The SAME mechanism as toggleFavCat/favCatsHTML above: a star toggle,
-the pinned item shows first (home section below + first inside its
-category / product list), and «مفضلتي» lists them. The only
-difference is persistence: a signed-in customer's pins live on the
-server (POST/DELETE /favorites, refilled at boot by
-refreshMyFavorites), so they survive reinstall / another device.
-A guest pins session-only, exactly like favCats today. */
-function toggleFavVendor(id){
-if(!S.favVendors) S.favVendors = [];
-var adding = S.favVendors.indexOf(id)<0;
+ Server-persisted for signed-in customers; guests session-only. */
+/* SFB P1-4: per-target serialization + account-checked apply —
+ a rapid add/remove queues instead of re-reading the stale mirror,
+ and a pin resolved after an account switch never lands in the
+ other account's mirror. __favToggleSeq lets refresh detect a
+ racing toggle and refetch instead of overwriting it. */
+var __favChain = {}, __favToggleSeq = 0;
+function toggleFavVendor(id){ return favToggle('vendor', id); }
+function toggleFavProduct(id){ return favToggle('product', id); }
+function favToggle(type, id){
+var key = type+':'+id;
+var run = function(){ return favToggleOnce(type, id); };
+var p = (__favChain[key] || Promise.resolve()).then(run, run);
+__favChain[key] = p;
+return p;
+}
+function favToggleOnce(type, id){
+var arr = type==='vendor' ? 'favVendors' : 'favProducts';
+if(!S[arr]) S[arr] = [];
+var adding = S[arr].indexOf(id) < 0;
+var uid = favMirrorUid();
+__favToggleSeq++;
 function apply(){
-if(adding){ if(S.favVendors.indexOf(id)<0) S.favVendors.push(id); }
-else { var j=S.favVendors.indexOf(id); if(j>-1) S.favVendors.splice(j,1); }
+if(favMirrorUid() !== uid && (uid || S.favOwnerId)) return;
+if(!S[arr]) S[arr] = [];
+if(adding){ if(S[arr].indexOf(id)<0) S[arr].push(id); }
+else { var j=S[arr].indexOf(id); if(j>-1) S[arr].splice(j,1); }
 saveState(); render();
-var b = bizOf(id);
+var b = type==='vendor' ? bizOf(id) : prodOf(id);
 toast(adding ? 'اتضاف «'+(b?b.name:'')+'» إلى مفضلتك — يظهر الأول في الرئيسية وفي قسمه.' : 'اتشال «'+(b?b.name:'')+'» من مفضلتك.');
  }
 if(typeof accountActive==='function' && accountActive()){
-var p = adding ? apiPost('/favorites', {targetType:'vendor', targetId:id}) : apiDelete('/favorites/vendor/'+encodeURIComponent(id));
-p.then(apply).catch(function(){ toast('ماقدرناش نحفظ المفضلة — حاول مرة أخرى.', true); });
- } else { apply(); }
-}
-function toggleFavProduct(id){
-if(!S.favProducts) S.favProducts = [];
-var adding = S.favProducts.indexOf(id)<0;
-function apply(){
-if(adding){ if(S.favProducts.indexOf(id)<0) S.favProducts.push(id); }
-else { var j=S.favProducts.indexOf(id); if(j>-1) S.favProducts.splice(j,1); }
-saveState(); render();
-var p = prodOf(id);
-toast(adding ? 'اتضاف «'+(p?p.name:'')+'» إلى منتجاتك المفضلة — يظهر الأول.' : 'اتشال «'+(p?p.name:'')+'» من منتجاتك المفضلة.');
+var p = adding ? apiPost('/favorites', {targetType:type, targetId:id}) : apiDelete('/favorites/'+type+'/'+encodeURIComponent(id));
+return p.then(apply).catch(function(){ if(favMirrorUid()===uid) toast('ماقدرناش نحفظ المفضلة — حاول مرة أخرى.', true); });
  }
-if(typeof accountActive==='function' && accountActive()){
-var q = adding ? apiPost('/favorites', {targetType:'product', targetId:id}) : apiDelete('/favorites/product/'+encodeURIComponent(id));
-q.then(apply).catch(function(){ toast('ماقدرناش نحفظ المفضلة — حاول مرة أخرى.', true); });
- } else { apply(); }
+apply();
+return Promise.resolve();
 }
 function favVendorsHTML(){
 var favs = (S.favVendors||[]).map(function(id){ return bizOf(id); }).filter(function(b){ return b && b.active; });
@@ -26544,8 +26535,7 @@ return (S.account && S.account.customerId) || S.currentCustomerId || '';
 function refreshMyFavorites(){
 if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
 var uid = favMirrorUid();
-/* Coverage1 P2-6: a mirror from a DIFFERENT account is dropped
- before fetching; guest pins (no owner) merge into the account. */
+var toggleSeqAtStart = __favToggleSeq;
 var guestVendors = [], guestProducts = [];
 if(S.favOwnerId && S.favOwnerId !== uid){
 S.favVendors = []; S.favProducts = []; S.stockWatch = [];
@@ -26554,23 +26544,35 @@ guestVendors = (S.favVendors||[]).filter(function(id){ return __favUuidRe.test(i
 guestProducts = (S.favProducts||[]).filter(function(id){ return __favUuidRe.test(id); });
  }
 return apiGet('/favorites').then(function(r){
+if(favMirrorUid() !== uid) return; /* switched mid-flight: drop */
 var serverV = (r.vendors||[]).map(function(v){ return v.id; });
 var serverP = (r.products||[]).map(function(p){ return p.id; });
-var merges = [];
-guestVendors.forEach(function(id){
-  if(serverV.indexOf(id) < 0) merges.push(apiPost('/favorites', {targetType:'vendor', targetId:id}).then(function(){ serverV.push(id); }).catch(function(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }));
- });
-guestProducts.forEach(function(id){
-  if(serverP.indexOf(id) < 0) merges.push(apiPost('/favorites', {targetType:'product', targetId:id}).then(function(){ serverP.push(id); }).catch(function(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); }));
- });
-return Promise.all(merges).then(function(){
-  S.favVendors = serverV;
-  S.favProducts = serverP;
-  S.favOwnerId = uid;
-  saveState();
+var jobs = [], seenJob = {};
+guestVendors.forEach(function(id){ if(serverV.indexOf(id)<0 && !seenJob['v'+id]){ seenJob['v'+id]=1; jobs.push({type:'vendor', id:id}); } });
+guestProducts.forEach(function(id){ if(serverP.indexOf(id)<0 && !seenJob['p'+id]){ seenJob['p'+id]=1; jobs.push({type:'product', id:id}); } });
+/* SFB P1-4: guest merge capped at the server ceiling (500),
+ batched 20 at a time, failures counted and reported — never an
+ unbounded silent Promise.all over localStorage-sized arrays. */
+var overflow = jobs.length > 500;
+jobs = jobs.slice(0, 500);
+var failed = 0;
+function batch(i){
+if(i >= jobs.length) return Promise.resolve();
+return Promise.all(jobs.slice(i, i+20).map(function(j){
+return apiPost('/favorites', {targetType:j.type, targetId:j.id}).then(function(){ (j.type==='vendor'?serverV:serverP).push(j.id); }).catch(function(){ failed++; });
+ })).then(function(){ return batch(i+20); });
+ }
+return batch(0).then(function(){
+if(favMirrorUid() !== uid) return;
+if(__favToggleSeq !== toggleSeqAtStart) return refreshMyFavorites();
+S.favVendors = serverV;
+S.favProducts = serverP;
+S.favOwnerId = uid;
+saveState();
+if(failed || overflow) toast('ماقدرناش نحفظ المفضلة — حاول مرة أخرى.', true);
  });
  }).catch(function(){
-if(S.favOwnerId && S.favOwnerId !== uid){
+if(favMirrorUid() === uid && S.favOwnerId && S.favOwnerId !== uid){
   S.favVendors = []; S.favProducts = []; S.stockWatch = [];
   saveState();
  }
@@ -26581,11 +26583,12 @@ if(!(typeof accountActive==='function' && accountActive())) return Promise.resol
 var uid = favMirrorUid();
 if(S.favOwnerId && S.favOwnerId !== uid) S.stockWatch = [];
 return apiGet('/stock-watch/mine').then(function(r){
+if(favMirrorUid() !== uid) return;
 S.stockWatch = (r.productIds||[]).slice();
 S.favOwnerId = uid;
 saveState();
  }).catch(function(){
-if(S.favOwnerId && S.favOwnerId !== uid){ S.stockWatch = []; saveState(); }
+if(favMirrorUid() === uid && S.favOwnerId && S.favOwnerId !== uid){ S.stockWatch = []; saveState(); }
  });
 }
 /* ---- F32 DISCOVERY: back-in-stock «notify me» (bell toggle) ----
@@ -29733,7 +29736,7 @@ if(blockedCu){
 h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>حسابك '+(blockedCu.status==='banned'?'محظور':'موقوف مؤقت')+' من إدارة المنصة</b> — لا تطلب أو الحجز حتى رفع الإجراء. السبب المسجل: '+(escU(blockedCu.reason)||'—')+'. تواصل مع دعم المنصة للمراجعة.</span></div>';
  }
 h += (typeof inProgressCardHTML==='function' ? inProgressCardHTML() : '');
-var activeBanners = S.banners.filter(function(x){ return x.active; }).slice().sort(function(a,b){ return (a.sortOrder||0)-(b.sortOrder||0); });
+var _bnNow = Date.now(); var activeBanners = S.banners.filter(function(x){ return x.active && (!x.startsAt || new Date(x.startsAt).getTime() <= _bnNow) && (!x.endsAt || new Date(x.endsAt).getTime() >= _bnNow); }).slice().sort(function(a,b){ return ((a.sortOrder||0)-(b.sortOrder||0)) || String(a.id||'').localeCompare(String(b.id||'')); });
 if(activeBanners.length){
 h += '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:16px">';
 activeBanners.forEach(function(bn){

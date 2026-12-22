@@ -195,15 +195,15 @@ describe('catalog service contracts (source pins)', () => {
       catalog.indexOf('async listVendorProducts('),
       catalog.indexOf('async listProducts('),
     );
-    expect(seg).toContain('isCategoryActive(cat)');
-    expect(seg).toContain('scopedStaffMayAccessVendor');
-    // Residual fix 2026-12-22: the ordering itself was already correct
-    // in listVendorProducts (menuSection/sortOrder ASC, createdAt/id
-    // DESC) but written multi-line, so the old single-line pin could
-    // never match. Normalise whitespace only — keys, directions and
-    // their sequence stay pinned exactly.
+    // SFB P1-1 (2026-12-22): the category-only gate was replaced by
+    // the one public product gate (sections + frozen + activation,
+    // JS vendor-side + SQL per-product before LIMIT); scoped staff
+    // exemption now rides inside mayReadVendorProducts.
+    expect(seg).toContain('publicProductVisible(');
+    expect(seg).toContain('publicProductVisibilitySql()');
+    expect(seg).toContain('mayReadVendorProducts(caller, v)');
     expect(seg.replace(/\s+/g, ' ')).toContain(
-      "order: { menuSection: 'ASC', sortOrder: 'ASC', createdAt: 'DESC', id: 'DESC', }",
+      ".orderBy('p.menuSection', 'ASC') .addOrderBy('p.sortOrder', 'ASC') .addOrderBy('p.createdAt', 'DESC') .addOrderBy('p.id', 'DESC') .limit(pg.take) .offset(pg.skip)",
     );
   });
   it('P1-6 no JS full-catalog path remains in vendor/product lists', () => {

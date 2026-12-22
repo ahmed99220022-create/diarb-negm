@@ -171,26 +171,30 @@ export class BannersService {
    *  only, in display order. `truncated` is explicit (Coverage1
    *  P2-4) — the controller mirrors it in X-Banners-Truncated. */
   async listActivePage(now: Date = new Date()) {
-    const rows = await this.banners.find({
-      where: { active: true },
-      order: { sortOrder: 'ASC', createdAt: 'ASC' },
-      take: 201,
-    });
-    const live = rows.filter(
-      (b) =>
-        (!b.startsAt || new Date(b.startsAt).getTime() <= now.getTime()) &&
-        (!b.endsAt || new Date(b.endsAt).getTime() >= now.getTime()),
-    );
+    // SFB P1-3: the campaign window is a SQL predicate BEFORE
+    // LIMIT — filtering after take:201 starved every live banner
+    // sorted behind 201 future/expired ones. Total order with an
+    // id tie-breaker; take 51 only to report truncation honestly.
+    const rows = await this.banners
+      .createQueryBuilder('b')
+      .where('b.active = true')
+      .andWhere('(b."startsAt" IS NULL OR b."startsAt" <= :now)', { now })
+      .andWhere('(b."endsAt" IS NULL OR b."endsAt" >= :now)', { now })
+      .orderBy('b."sortOrder"', 'ASC')
+      .addOrderBy('b."createdAt"', 'ASC')
+      .addOrderBy('b.id', 'ASC')
+      .take(51)
+      .getMany();
     // i18n8 stale-rest: stale manual banner twins masked for the
     // public home read (original + label); stored text untouched.
     const filled = await fillRowsWithStaleMask(
       this.ds,
       'banners',
-      live.slice(0, 50),
+      rows.slice(0, 50),
     );
     return {
       items: filled.map(presentBanner),
-      truncated: live.length > 50 || rows.length > 200,
+      truncated: rows.length > 50,
     };
   }
   async listActive() {
@@ -200,7 +204,7 @@ export class BannersService {
   /** Owner admin list: everything, including hidden banners. */
   async listAllPage() {
     const rows = await this.banners.find({
-      order: { sortOrder: 'ASC', createdAt: 'ASC' },
+      order: { sortOrder: 'ASC', createdAt: 'ASC', id: 'ASC' },
       take: 501,
     });
     // Owner/full reader keeps the manual text plus the stale marker.

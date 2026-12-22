@@ -277,6 +277,10 @@ import {
   CATEGORY_DISABLED_MESSAGE_AR,
   PROTECTED_CATEGORY_SLUG_MESSAGE_AR,
 } from '../category-gates';
+import {
+  publicProductVisible,
+  publicProductVisibilitySql,
+} from '../public-product-visibility';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import {
@@ -2023,10 +2027,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       const row = c as unknown as Record<string, unknown>;
       const stale = staleFieldsMatchingRow(row, staleCats.get(c.id));
       if (!full) return fillContentI18nOnRead(row, stale);
-      const filledRow = fillContentI18nOnRead(row) as Record<
-        string,
-        unknown
-      >;
+      const filledRow = fillContentI18nOnRead(row);
       for (const f of stale) filledRow[`${f}TranslationStale`] = true;
       if (stale.length) filledRow.translationStaleFields = stale;
       return filledRow;
@@ -3244,9 +3245,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         !!requester &&
         (requester.id === (r as { ownerId?: string }).ownerId ||
           requester.role === 'admin');
-      const filledRow = (
-        own ? fillContentI18nOnRead(row) : fillContentI18nOnRead(row, stale)
-      ) as Record<string, unknown>;
+      const filledRow = own
+        ? fillContentI18nOnRead(row)
+        : fillContentI18nOnRead(row, stale);
       if (own && stale.length) {
         for (const f of stale) filledRow[`${f}TranslationStale`] = true;
         filledRow.translationStaleFields = stale;
@@ -3347,25 +3348,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // F32 DISCOVERY — star state for the vendor page.
     // i18n8 P1-1: stale manual twins masked for customers.
     const staleVendor = staleFieldsMatchingRow(
-      row as unknown as Record<string, unknown>,
-      (
-        await fetchStaleTranslationFields(this.ds, 'vendors', [v.id])
-      ).get(v.id),
+      row,
+      (await fetchStaleTranslationFields(this.ds, 'vendors', [v.id])).get(v.id),
     );
     const ownVendor =
-      !!requester &&
-      (requester.id === v.ownerId || requester.role === 'admin');
-    const filledVendor = (
-      ownVendor
-        ? fillContentI18nOnRead(row as unknown as Record<string, unknown>)
-        : fillContentI18nOnRead(
-            row as unknown as Record<string, unknown>,
-            staleVendor,
-          )
-    ) as Record<string, unknown>;
+      !!requester && (requester.id === v.ownerId || requester.role === 'admin');
+    const filledVendor = ownVendor
+      ? fillContentI18nOnRead(row as unknown as Record<string, unknown>)
+      : fillContentI18nOnRead(
+          row as unknown as Record<string, unknown>,
+          staleVendor,
+        );
     if (ownVendor && staleVendor.length) {
-      for (const f of staleVendor)
-        filledVendor[`${f}TranslationStale`] = true;
+      for (const f of staleVendor) filledVendor[`${f}TranslationStale`] = true;
       filledVendor.translationStaleFields = staleVendor;
     }
     return {
@@ -7417,8 +7412,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     let saved = p;
     if (changed.length) {
       await this.products.update({ id: p.id }, patch);
-      saved =
-        (await this.products.findOne({ where: { id: p.id } })) ?? p;
+      saved = (await this.products.findOne({ where: { id: p.id } })) ?? p;
     }
     await this.writeAudit(actorId, action, 'product', saved.id, saved.nameAr, {
       vendorId: saved.vendorId,
@@ -8842,7 +8836,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private async presentProductRows<T extends Product>(
     rows: T[],
     privileged = false,
-  ): Promise<Array<{ id: string } & Record<string, unknown> & { imageIsDefault: boolean }>> {
+  ): Promise<
+    Array<
+      { id: string } & Record<string, unknown> & { imageIsDefault: boolean }
+    >
+  > {
     if (!rows.length) return [];
     // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
     const cats = await this.cats.find({
@@ -8923,10 +8921,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           categoryName: cat?.nameAr ?? null,
         }),
       }) as Record<string, unknown>;
-      const stale = staleFieldsMatchingRow(
-        presented,
-        staleProducts.get(p.id),
-      );
+      const stale = staleFieldsMatchingRow(presented, staleProducts.get(p.id));
       if (!stale.length) return presented;
       if (privileged) {
         for (const f of stale) presented[`${f}TranslationStale`] = true;
@@ -8990,42 +8985,42 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) return [];
     const privileged = await this.mayReadVendorProducts(caller, v);
-    if (!privileged && v.status !== 'approved') return [];
-    /* CATALOG-EXTRA P1-2: same category gate as getVendor — a
-     * disabled/hidden category's products leaked through this public
-     * path alone. Owner/admin/scoped staff (vendors.view) exempt. */
+    /* SFB P1-1: one public product gate (approved + activity and
+     * product sections active/non-directory + not frozen +
+     * activationPowersOn) — this path previously leaked frozen /
+     * non-activated vendors' products. Owner/admin/scoped staff
+     * (vendors.view, inside mayReadVendorProducts) exempt. The
+     * vendor-side check short-circuits; the SQL gate below applies
+     * the per-product section before LIMIT. */
     if (!privileged) {
       const cat = v.categoryId
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
       if (
-        (!isCategoryActive(cat) ||
-          // adv5-sections P1-3: directory sections publish no products.
-          isNoProductPublishCategorySlug(cat?.slug)) &&
-        !(
-          caller &&
-          (await scopedStaffMayAccessVendor(
-            this.ds,
-            caller,
-            v.id,
-            'vendors.view',
-          ))
+        !publicProductVisible(
+          { categoryId: v.categoryId },
+          v,
+          cat,
+          cat,
+          dayStr(new Date())!,
         )
       )
         return [];
     }
     const pg = parsePagination(page);
-    const rows = await this.products.find({
-      where: { vendorId },
-      order: {
-        menuSection: 'ASC',
-        sortOrder: 'ASC',
-        createdAt: 'DESC',
-        id: 'DESC',
-      },
-      take: pg.take,
-      skip: pg.skip,
-    });
+    const qb = this.products
+      .createQueryBuilder('p')
+      .leftJoin('p.vendor', 'v')
+      .where('p.vendorId = :vendorId', { vendorId });
+    if (!privileged) qb.andWhere(publicProductVisibilitySql());
+    const rows = await qb
+      .orderBy('p.menuSection', 'ASC')
+      .addOrderBy('p.sortOrder', 'ASC')
+      .addOrderBy('p.createdAt', 'DESC')
+      .addOrderBy('p.id', 'DESC')
+      .limit(pg.take)
+      .offset(pg.skip)
+      .getMany();
     return this.attachProductFlags(
       await this.presentProductRows(rows, privileged),
       caller,
@@ -9087,22 +9082,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
      * JS). The favorites partition is an EXISTS order in SQL and
      * LIMIT/OFFSET always apply; the category gate stays in SQL. */
     if (!ownVendor && !isAdmin) {
-      // adv5-sections P1-3: government/news publish no products —
-      // rows carried there by a transfer leave the public catalog.
-      qb.andWhere(`EXISTS (SELECT 1 FROM categories c
-        WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE
-          AND c.slug NOT IN ('government', 'news'))`);
-      // adv5 P2-14: frozen / non-activated vendors' products stayed
-      // public while their ads/jobs hid. SQL mirror of
-      // activationPowersOn's state/trial core (pending-terms fee
-      // pause is enforced exactly on getProduct).
-      qb.andWhere(
-        `COALESCE(v."activityFrozen", false) = false
-         AND (v."activationState" IS NULL OR v."activationState" = 'active'
-              OR (v."activationState" = 'trial'
-                  AND v."trialEndsAt" IS NOT NULL
-                  AND v."trialEndsAt" >= CURRENT_DATE))`,
-      );
+      // SFB P1-1: the one public product gate in SQL — sections
+      // (activity + product, non-directory), frozen, and the full
+      // activationPowersOn incl. due fee_change pause (the old SQL
+      // mirror skipped pendingTerms, so a fee-paused vendor's
+      // products listed here while getProduct 404'd them).
+      qb.andWhere(publicProductVisibilitySql());
     }
     if (opts?.favoritesFirst && caller) {
       qb.orderBy(
@@ -9145,25 +9130,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
      * the direct link 404s for everyone but the platform owner. */
     if (!v && caller?.role !== 'admin')
       throw new NotFoundException('المنتج غير موجود');
-    if (v && v.status !== 'approved' && !privileged)
-      throw new NotFoundException('المنتج غير موجود');
-    // بوابات الأقسام: منتج نشاط في قسم معطّل = 404 للعامة بالرابط المباشر.
+    // SFB P1-1: the one public product gate (incl. the product's
+    // own section, which this path never checked). Privileged
+    // owner/admin/scoped readers keep panel visibility.
     if (v && !privileged) {
       const cat = v.categoryId
         ? await this.cats.findOne({ where: { id: v.categoryId } })
         : null;
-      if (!isCategoryActive(cat) || isNoProductPublishCategorySlug(cat?.slug))
-        throw new NotFoundException('المنتج غير موجود');
-      if (
-        isActivityFrozen(v) ||
-        !activationPowersOn(
-          v.activationState,
-          v.trialEndsAt,
-          dayStr(new Date())!,
-          v.status,
-          normalizePendingTerms(v.pendingTerms),
-        )
-      )
+      const prodCat =
+        p.categoryId && p.categoryId !== v.categoryId
+          ? await this.cats.findOne({ where: { id: p.categoryId } })
+          : cat;
+      if (!publicProductVisible(p, v, cat, prodCat, dayStr(new Date())!))
         throw new NotFoundException('المنتج غير موجود');
     }
     const [flagged] = await this.attachProductFlags(
@@ -9459,7 +9437,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           rest.quantityType !== undefined
             ? rest.quantityType
             : locked.quantityType,
-          (rest.kind as Product['kind'] | undefined) ?? locked.kind,
+          rest.kind ?? locked.kind,
         );
       if (rest.menuSection === undefined && rest.menuSectionEn === undefined) {
         delete patch.menuSection;
@@ -9495,8 +9473,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         description: patch.description ?? locked.description,
         imageUrl: patch.imageUrl ?? locked.imageUrl ?? '',
       });
-      if (lockedContractErr)
-        throw new BadRequestException(lockedContractErr);
+      if (lockedContractErr) throw new BadRequestException(lockedContractErr);
       Object.assign(locked, patch);
       return tx.save(locked);
     });
@@ -9507,7 +9484,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // event); a >0 → 0 transition arms the next event. Best-effort:
     // a notification failure must never fail the product save itself.
     try {
-      await this.stockWatch.noteStockChange(saved.id, oldStock, lockedOldAvailable);
+      await this.stockWatch.noteStockChange(
+        saved.id,
+        oldStock,
+        lockedOldAvailable,
+      );
     } catch {
       /* best effort — the stock write already succeeded */
     }
@@ -9585,47 +9566,41 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // its reference is counted here) or waits and then 404s.
     // General-waitlist rows on the product are cancelled + their
     // owners notified, never orphaned.
-    const { watchers, waitlistRows } = await this.ds.transaction(
-      async (tx) => {
-        const locked = await tx.findOne(Product, {
-          where: { id },
-          lock: { mode: 'pessimistic_write' },
-        });
-        if (!locked) throw new NotFoundException('المنتج غير موجود');
-        const [itemRefs, bookingRefs] = await Promise.all([
-          tx.getRepository(OrderItem).count({ where: { productId: id } }),
-          tx.getRepository(Booking).count({ where: { productId: id } }),
-        ]);
-        if (itemRefs > 0 || bookingRefs > 0) {
-          throw new ConflictException(
-            'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
-          );
-        }
-        await tx.query(
-          `UPDATE service_request_quotes SET status = 'withdrawn'
-            WHERE "productId" = $1 AND status = 'open'`,
-          [id],
+    const { watchers, waitlistRows } = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(Product, {
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('المنتج غير موجود');
+      const [itemRefs, bookingRefs] = await Promise.all([
+        tx.getRepository(OrderItem).count({ where: { productId: id } }),
+        tx.getRepository(Booking).count({ where: { productId: id } }),
+      ]);
+      if (itemRefs > 0 || bookingRefs > 0) {
+        throw new ConflictException(
+          'المنتج ده مرتبط بطلبات أو حجوزات — لا يمكن حذفه، عطّله من اللوحة لو مش عاوزه يظهر',
         );
-        const waitRows = await tx.find(BookingWaitlist, {
-          where: { productId: id, status: In(['waiting', 'notified']) },
-        });
-        for (const w of waitRows)
-          await tx.update(
-            BookingWaitlist,
-            { id: w.id },
-            { status: 'cancelled' },
-          );
-        const watcherRows = await tx
-          .getRepository(StockWatcher)
-          .find({ where: { productId: id }, take: 5000 });
-        await tx.getRepository(StockWatcher).delete({ productId: id });
-        await tx
-          .getRepository(Favorite)
-          .delete({ targetType: 'product', targetId: id });
-        await tx.remove(locked);
-        return { watchers: watcherRows, waitlistRows: waitRows };
-      },
-    );
+      }
+      await tx.query(
+        `UPDATE service_request_quotes SET status = 'withdrawn'
+            WHERE "productId" = $1 AND status = 'open'`,
+        [id],
+      );
+      const waitRows = await tx.find(BookingWaitlist, {
+        where: { productId: id, status: In(['waiting', 'notified']) },
+      });
+      for (const w of waitRows)
+        await tx.update(BookingWaitlist, { id: w.id }, { status: 'cancelled' });
+      const watcherRows = await tx
+        .getRepository(StockWatcher)
+        .find({ where: { productId: id }, take: 5000 });
+      await tx.getRepository(StockWatcher).delete({ productId: id });
+      await tx
+        .getRepository(Favorite)
+        .delete({ targetType: 'product', targetId: id });
+      await tx.remove(locked);
+      return { watchers: watcherRows, waitlistRows: waitRows };
+    });
     for (const w of watchers) {
       const _prep = prepareNotification(
         w.userId,
@@ -9730,19 +9705,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .andWhere('(p."quantityType" = :openQty OR p.stock > 0)', {
         openQty: 'open',
       })
-      // Fix round 21, pass 2 (D1): no price comparison against a
-      // vendor the public cannot buy from yet — pending vendors stay
-      // out of public product discovery until approved.
-      .andWhere('v.status = :approved', { approved: 'approved' })
-      // بوابات الأقسام: مقارنة الأسعار لا تشمل قسمًا معطّلًا.
-      // team09-r1 (2026-12-12): categories.id is uuid while
-      // vendors."categoryId" is varchar — the uncast comparison
-      // 500'd every compare call (uuid = character varying).
-      // Cast like admin/people do (c.id::text = v."categoryId"::text).
-      .andWhere(
-        // adv5-sections P1-3: directory sections publish no products.
-        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
-      )
+      // SFB P1-1: the one public product gate — comparison must
+      // not headline a frozen / non-activated / fee-paused vendor
+      // (or a disabled product section) the public cannot buy from.
+      .andWhere(publicProductVisibilitySql())
       .orderBy('p.price', 'ASC')
       .addOrderBy('p.id', 'ASC');
     // ADV5 catalog P2-6: real pagination + truncation signal
@@ -9805,7 +9771,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
       .where('v."categoryId" = :pharmCat', { pharmCat: pharmCat!.id })
-      .andWhere('v.status = :approved', { approved: 'approved' })
+      // SFB P1-1: frozen / non-activated / fee-paused pharmacies
+      // leave drug search too (same gate as the catalog).
+      .andWhere(publicProductVisibilitySql())
       .andWhere(
         like
           ? `(${fold('p."nameAr"')} OR ${fold('p."nameEn"')} OR ${fold('p.description')} OR ${fold('p."descriptionEn"')} OR ${fold('p."descriptionAr"')})`
