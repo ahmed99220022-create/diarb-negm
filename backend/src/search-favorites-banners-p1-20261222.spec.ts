@@ -148,14 +148,10 @@ describe('SFB P1-1 unified public product/vendor gate', () => {
     expect(vis(vendor({ activationState: 'pending_payment' }), cat())).toBe(
       false,
     );
+    // SFB oracle: pending is never public, no opt-in surface.
     expect(vis(vendor({ status: 'pending' }), cat())).toBe(false);
     expect(
-      vis(vendor({ status: 'pending' }), cat(), { allowPending: true }),
-    ).toBe(true);
-    expect(
-      vis(vendor({ status: 'pending', activityFrozen: true }), cat(), {
-        allowPending: true,
-      }),
+      vis(vendor({ status: 'pending', activityFrozen: true }), cat()),
     ).toBe(false);
     expect(vis(vendor(), null)).toBe(false);
   });
@@ -170,8 +166,11 @@ describe('SFB P1-1 unified public product/vendor gate', () => {
       'fee_change',
       "'government', 'news'",
       'pc.id::text = p."categoryId"::text',
+      // Day boundary is Cairo (JS dayStr), not the DB session TZ.
+      "AT TIME ZONE 'Africa/Cairo'",
     ])
       expect(sql).toContain(frag);
+    expect(sql).not.toContain('>= CURRENT_DATE');
   });
   it('catalog paths all route through the one gate', () => {
     const slice = (from: string, to: string) => {
@@ -214,8 +213,9 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
     });
   return {
     store,
-    findOne: jest.fn(({ where }: { where: Where }): Promise<T | null> =>
-      Promise.resolve(store.find((r) => match(r, where)) ?? null),
+    findOne: jest.fn(
+      ({ where }: { where: Where }): Promise<T | null> =>
+        Promise.resolve(store.find((r) => match(r, where)) ?? null),
     ),
     find: jest.fn(
       ({ where }: { where?: Where | Where[] } = {}): Promise<T[]> => {
@@ -237,8 +237,9 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
       else store.push(row);
       return Promise.resolve(row);
     }),
-    count: jest.fn(({ where }: { where?: Where } = {}): Promise<number> =>
-      Promise.resolve(store.filter((r) => match(r, where)).length),
+    count: jest.fn(
+      ({ where }: { where?: Where } = {}): Promise<number> =>
+        Promise.resolve(store.filter((r) => match(r, where)).length),
     ),
     delete: jest.fn((where: Where): Promise<{ affected: number }> => {
       const before = store.length;

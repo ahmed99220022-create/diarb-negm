@@ -33,19 +33,17 @@ function categoryPublishesProducts(
 
 /** نشاط ظاهر للعامة كنشاط (هدف مفضلة/دليل): قسم نشط (الحكومي
  *  والأخبار دليل مشروع هنا)، غير مجمّد، وتفعيله شغال. المعلّق
- *  يُسمح به فقط حيث يطلبه المستدعي صراحة (pin-before-approval
- *  الموثق في F32) وبلا فحص تفعيل — صاحب النشاط يجهّز قبل
- *  الاعتماد، لكن التجميد يوقفه حتى وهو معلّق. */
+ *  غير ظاهر للعامة إطلاقًا (SFB oracle 2026-12-22): تثبيته من
+ *  غريب كان يميّز وجوده (نجاح) عن الموقوف/غير الموجود (404)؛
+ *  صاحبه والمالك يصلانه بامتيازهما في المستدعي لا من هنا. */
 export function publicVendorVisible(
   vendor: PublicVendorGateRow | null | undefined,
   vendorCategory: CategoryGateRow | null | undefined,
   today: string,
-  opts?: { allowPending?: boolean },
 ): boolean {
   if (!vendor) return false;
   if (isActivityFrozen(vendor)) return false;
   if (!isCategoryActive(vendorCategory)) return false;
-  if (vendor.status === 'pending') return !!opts?.allowPending;
   if (vendor.status !== 'approved') return false;
   return activationPowersOn(
     vendor.activationState,

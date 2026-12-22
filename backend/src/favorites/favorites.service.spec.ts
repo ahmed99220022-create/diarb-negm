@@ -20,8 +20,9 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
     });
   return {
     store,
-    findOne: jest.fn(({ where }: { where: Where }): Promise<T | null> =>
-      Promise.resolve(store.find((r) => match(r, where)) ?? null),
+    findOne: jest.fn(
+      ({ where }: { where: Where }): Promise<T | null> =>
+        Promise.resolve(store.find((r) => match(r, where)) ?? null),
     ),
     find: jest.fn(({ where }: { where?: WhereClause } = {}): Promise<T[]> => {
       // TypeORM OR: where: [{id}, {id}] matches rows matching ANY clause.
@@ -42,8 +43,9 @@ function fakeRepo<T extends Record<string, unknown>>(initial: T[] = []) {
       else store.push(row);
       return Promise.resolve(row);
     }),
-    count: jest.fn(({ where }: { where?: Where } = {}): Promise<number> =>
-      Promise.resolve(store.filter((r) => match(r, where)).length),
+    count: jest.fn(
+      ({ where }: { where?: Where } = {}): Promise<number> =>
+        Promise.resolve(store.filter((r) => match(r, where)).length),
     ),
     delete: jest.fn((where: Where): Promise<{ affected: number }> => {
       const before = store.length;
@@ -202,19 +204,30 @@ describe('FavoritesService (F32 discovery)', () => {
     );
   });
 
-  it('a pending vendor CAN be pinned (surfaces once approved); its product cannot (404, same as getProduct)', async () => {
-    const r = await svc.pin(
-      'cust-1',
+  it('a pending vendor CANNOT be pinned by a stranger (oracle closed); its product cannot either (404, same as getProduct)', async () => {
+    // SFB oracle 2026-12-22: success here distinguished a pending
+    // business from a suspended/nonexistent one (both 404).
+    await expect(
+      svc.pin(
+        'cust-1',
+        {
+          targetType: 'vendor',
+          targetId: '22222222-2222-4222-8222-222222222222',
+        },
+        CALLER,
+      ),
+    ).rejects.toThrow('النشاط غير موجود');
+    expect((await svc.listMine('cust-1', CALLER)).vendors).toEqual([]);
+    // The platform owner still can pin it (panel visibility).
+    const adm = await svc.pin(
+      'admin-1',
       {
         targetType: 'vendor',
         targetId: '22222222-2222-4222-8222-222222222222',
       },
-      CALLER,
+      ADMIN,
     );
-    expect(r.pinned).toBe(true);
-    // Coverage1: pinned while pending, but hidden from listMine
-    // until the vendor is approved.
-    expect((await svc.listMine('cust-1', CALLER)).vendors).toEqual([]);
+    expect(adm.pinned).toBe(true);
     await expect(
       svc.pin(
         'cust-1',

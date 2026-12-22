@@ -119,9 +119,11 @@ export class FavoritesService {
    *  P1-1: the one public gate (public-product-visibility), so a
    *  frozen / non-activated / fee-paused vendor and a product in
    *  a disabled or directory (government/news) section 404 here
-   *  exactly as in the catalogue. Vendor pin-before-approval
-   *  (pending, documented F32) stays, unless frozen. The vendor
-   *  owner / platform admin keep their panel visibility. */
+   *  exactly as in the catalogue. A pending vendor is NOT
+   *  pin-able by strangers (SFB oracle 2026-12-22): success vs
+   *  404 distinguished a pending business from a suspended or
+   *  nonexistent one. The vendor owner / platform admin keep
+   *  their panel visibility (and can pin it). */
   private async assertVisibleTarget(
     targetType: FavoriteTargetType,
     targetId: string,
@@ -137,7 +139,6 @@ export class FavoritesService {
           v,
           await this.categoryRow(v.categoryId),
           cairoDayStr(new Date())!,
-          { allowPending: true },
         )
       )
         throw new NotFoundException('النشاط غير موجود');
