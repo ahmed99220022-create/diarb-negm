@@ -86,7 +86,7 @@ async function freshUser(name) {
   const r = await req('POST', '/auth/register', null, {
     phone,
     password: 'AdvPass12345',
-    fullName: name,
+    fullName: `${name} تجريبي صناعي`,
   });
   if (r.status !== 201)
     throw new Error(
