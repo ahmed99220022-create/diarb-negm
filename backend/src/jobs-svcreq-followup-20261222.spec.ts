@@ -146,7 +146,8 @@ describe('SR follow-up: offersFor starvation', () => {
         let rows = [...vendors];
         const where = (opts.where ?? {}) as Row;
         const idVal = opValue(where.id);
-        if (Array.isArray(idVal)) rows = rows.filter((v) => idVal.includes(v.id));
+        if (Array.isArray(idVal))
+          rows = rows.filter((v) => idVal.includes(v.id));
         else if (typeof where.id === 'string')
           rows = rows.filter((v) => v.id === where.id);
         if (typeof opts.take === 'number') rows = rows.slice(0, opts.take);
@@ -410,6 +411,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
     svc.mayActOnJobVendor = () => Promise.resolve(true);
     svc.log = jest.fn(() => Promise.resolve(undefined));
     svc.notify = jest.fn(() => Promise.resolve(undefined));
+    const frozenQb = qb(vendorRow({ activityFrozen: true }));
     const txDelete = jest.fn(() => Promise.resolve({ affected: 1 }));
     const txUpdate = jest.fn(() => Promise.resolve({ affected: 1 }));
     svc.ds = {
@@ -423,7 +425,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
                 update: txUpdate,
               };
             if (e.name === 'Vendor')
-              return { createQueryBuilder: qb(vendorRow({ activityFrozen: true })) };
+              return { createQueryBuilder: frozenQb };
             return { count: () => Promise.resolve(0) };
           },
         };
@@ -459,13 +461,14 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
     svc.presentApplications = (rows: Row[]) => Promise.resolve(rows);
     svc.log = jest.fn(() => Promise.resolve(undefined));
     svc.notify = jest.fn(() => Promise.resolve(undefined));
+    const frozenQb = qb(vendorRow({ activityFrozen: true }));
     const txUpdate = jest.fn(() => Promise.resolve({ affected: 1 }));
     svc.ds = {
       transaction: async (fn: (tx: Row) => Promise<unknown>) => {
         const tx: Row = {
           getRepository: (e: { name: string }) => {
             if (e.name === 'Vendor')
-              return { createQueryBuilder: qb(vendorRow({ activityFrozen: true })) };
+              return { createQueryBuilder: frozenQb };
             if (e.name === 'Job')
               return { createQueryBuilder: qb({ ...job }) };
             return {
