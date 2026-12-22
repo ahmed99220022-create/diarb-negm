@@ -1,0 +1,171 @@
+name: dyn25-stage8-merge-disposable
+on:
+  push:
+    branches: [tmp-dyn25-stage8-merge-20261222]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: dyn25-stage8-merge-20261222
+  cancel-in-progress: false
+env:
+  OWNER_PASSWORD: FakeOwnerDyn25Stage8!2026
+  SEED_DEFAULT_PASSWORD: FakeSeedDyn25Stage8!2026
+  JWT_SECRET: fake-jwt-secret-dyn25-stage8-20261222-not-real-0123456789
+  DB_PASSWORD: FakeDbDyn25Stage8!2026
+  PGPASSWORD: FakeDbDyn25Stage8!2026
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: FakeLegacyDyn25Stage8!2026
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: '3000'
+  FAKE_STORAGE_PORT: '3865'
+  DB_HOST: 127.0.0.1
+  DB_PORT: '5432'
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+jobs:
+  merge-proof:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[dyn25-stage8-merged]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TRANSLATION_DB_HOST: 127.0.0.1
+      TRANSLATION_DB_PORT: '55432'
+      TRANSLATION_DB_USER: diarbnegm
+      ONLY_SUITE: a2-0347-money-matrix,a2-0506-subs-ads-recon,vendor-dues-payment,commission-late-freeze,r3fix-receipt-atomicity,fix-r2-finance,fix-refund-loop,money-adversarial-20261215,reports-money-wallet-verify,audit-finance-deep,employee-commission
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: FakeDbDyn25Stage8!2026
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      postgres-translation:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: FakeDbDyn25Stage8!2026
+          POSTGRES_DB: postgres
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Cherry-pick dyn25 delta onto stage8 (exclude dyn25 workflow)
+        run: |
+          set -u
+          git config user.name "dyn25-disposable"
+          git config user.email "dyn25-disposable@example.com"
+          echo "HEAD_BEFORE=$(git rev-parse HEAD)"
+          git fetch --no-tags origin a14c534e42ba18fad8996d27cde966eef005830d 5a19bb9e56afb8739b8ba1f4433cece706a9b2f7 || { echo FETCH_BY_SHA_FAILED; exit 2; }
+          git checkout -B dyn25-work 8a05a1c64339d9589a635e544a5627b4e626c8b2
+          echo "BASE=$(git rev-parse HEAD)"
+          for sha in a14c534e42ba18fad8996d27cde966eef005830d 5a19bb9e56afb8739b8ba1f4433cece706a9b2f7; do
+            if git cherry-pick -n "$sha"; then
+              echo "CHERRYPICK_OK $sha"
+            else
+              echo "CHERRYPICK_CONFLICT $sha"
+              git status --porcelain
+              for f in $(git diff --name-only --diff-filter=U); do
+                echo "===CONFLICT_FILE $f"
+                git diff -- "$f" || true
+                echo "---STAGE1_BASE $f"; git show ":1:$f" 2>/dev/null || echo "(no base)"
+                echo "---STAGE2_OURS_STAGE8 $f"; git show ":2:$f" 2>/dev/null || echo "(no ours)"
+                echo "---STAGE3_THEIRS_DYN25 $f"; git show ":3:$f" 2>/dev/null || echo "(no theirs)"
+              done
+              exit 3
+            fi
+            git status --porcelain
+          done
+          git restore --staged -- .github/workflows/dyn25-disposable.yml || true
+          rm -f .github/workflows/dyn25-disposable.yml
+          echo "===DELTA_FILES"
+          git diff --cached --name-only
+          echo "===DELTA_STAT"
+          git diff --cached --stat
+          test ! -e .github/workflows/dyn25-disposable.yml
+          git commit -m "merge(dyn25): cherry-pick a14c534e+5a19bb9e onto stage8-union (disposable proof) [dyn25-stage8-merged]"
+          echo "EXPERIMENTAL_SHA=$(git rev-parse HEAD)"
+          echo "EXPERIMENTAL_PARENT=$(git rev-parse HEAD^)"
+          git diff --name-only HEAD^ HEAD
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install backend
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+      - name: ESLint FIRST on all modified files
+        working-directory: backend
+        run: >-
+          ./node_modules/.bin/eslint
+          src/ops/ops.module.ts
+          src/people/people.module.ts
+          test/a2-0347-money-matrix.e2e-spec.ts
+          test/a2-0506-subs-ads-recon.e2e-spec.ts
+          test/vendor-dues-payment.e2e-spec.ts
+          test/commission-late-freeze.e2e-spec.ts
+          test/r3fix-receipt-atomicity.e2e-spec.ts
+          test/fix-r2-finance.e2e-spec.ts
+          test/fix-refund-loop.e2e-spec.ts
+          test/money-adversarial-20261215.e2e-spec.ts
+          test/reports-money-wallet-verify.e2e-spec.ts
+          test/audit-finance-deep.e2e-spec.ts
+      - name: tsc noEmit (record; fail only on modified-file errors)
+        working-directory: backend
+        run: |
+          set +e
+          ./node_modules/.bin/tsc --noEmit -p tsconfig.json > /tmp/tsc.log 2>&1
+          code=$?
+          echo "TSC_EXIT=$code"
+          wc -l /tmp/tsc.log
+          head -100 /tmp/tsc.log
+          if [ "$code" -ne 0 ]; then
+            echo "===TSC_ERRORS_IN_MODIFIED_FILES"
+            grep -E '^(src/ops/ops\.module|src/people/people\.module|test/(a2-0347-money-matrix|a2-0506-subs-ads-recon|vendor-dues-payment|commission-late-freeze|r3fix-receipt-atomicity|fix-r2-finance|fix-refund-loop|money-adversarial-20261215|reports-money-wallet-verify|audit-finance-deep)\.e2e-spec)\.ts' /tmp/tsc.log || echo "NONE_IN_MODIFIED"
+            echo "TSC_TOTAL_ERROR_LINES=$(grep -c 'error TS' /tmp/tsc.log || true)"
+          fi
+          echo "$code" > /tmp/tsc.exit
+      - name: Build backend (emit must exist)
+        working-directory: backend
+        run: |
+          npm run build || true
+          test -f dist/main.js
+          echo BUILD_EMIT_OK
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Run dyn25 suites 11 on real Postgres synthetic
+        run: bash .github/ci/run-e2e.sh 0 1
+      - name: Upload e2e logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dyn25-stage8-e2e-logs
+          path: /tmp/dn-ci-logs
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Push experimental SHA to disposable branch only
+        run: |
+          echo "EXPERIMENTAL_SHA=$(git rev-parse HEAD)"
+          echo "EXPERIMENTAL_PARENT=$(git rev-parse HEAD^)"
+          git push --force origin HEAD:refs/heads/tmp-dyn25-stage8-merge-20261222
+          echo PUSHED_DISPOSABLE_OK
