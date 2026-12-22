@@ -21,7 +21,6 @@ import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
 import {
   AppConfig,
-  Product,
   User,
   Vendor,
   VendorTeamMember,
@@ -364,6 +363,17 @@ function makeService(
       return Promise.resolve(x);
     },
   };
+  type FakeTxRepo = {
+    create(x: Record<string, unknown>): Record<string, unknown>;
+    save(x: never): Promise<unknown>;
+    findOne?(arg: unknown): Promise<unknown>;
+    find?(arg?: unknown): Promise<unknown>;
+    remove?(row: unknown): Promise<unknown>;
+  };
+  type FakeTx = {
+    query(sql: string, params?: unknown[]): Promise<unknown>;
+    getRepository(entity?: unknown): FakeTxRepo;
+  };
   const ds = {
     getRepository: (entity: unknown) => {
       if (entity === AppConfig) return appConfigRepo;
@@ -456,17 +466,7 @@ function makeService(
           .map((folded) => ({ folded })),
       );
     },
-    transaction: (
-      cb: (tx: {
-        query: () => Promise<unknown[]>;
-        getRepository: () => {
-          create: (x: Record<string, unknown>) => Record<string, unknown>;
-          save: (
-            rows: Array<Record<string, unknown>>,
-          ) => Promise<Array<Record<string, unknown>>>;
-        };
-      }) => Promise<unknown>,
-    ) =>
+    transaction: (cb: (tx: FakeTx) => Promise<unknown>) =>
       Promise.resolve(
         cb({
           query: (sql: string, params?: unknown[]) =>
@@ -607,15 +607,66 @@ async function confirmOpts(
   };
 }
 
+type ImportOk = {
+  batchId: string;
+  totalRows: number;
+  createdCount: number;
+  failedCount: number;
+  skippedCount: number;
+  created: Array<{ row: number; id: string; name: string }>;
+};
+/** importProducts' inferred return is a union with the stored replay
+ *  record (Record<string, unknown>), so createdCount/created/batchId
+ *  were error-typed in this spec (tsc + unsafe eslint). Narrow at
+ *  runtime with assertions instead of casting: a malformed success
+ *  shape fails the test here, loudly. */
+async function importOk(
+  svc: CatalogService,
+  ownerId: string,
+  file: { buffer: Buffer; originalname: string; size: number },
+  opts: Awaited<ReturnType<typeof confirmOpts>>,
+): Promise<ImportOk> {
+  const raw: unknown = await svc.importProducts(
+    VENDOR_ID,
+    ownerId,
+    file,
+    false,
+    false,
+    opts as never,
+  );
+  expect(typeof raw).toBe('object');
+  const r = raw as Record<string, unknown>;
+  for (const k of ['totalRows', 'createdCount', 'failedCount', 'skippedCount'])
+    expect(typeof r[k]).toBe('number');
+  expect(typeof r.batchId).toBe('string');
+  expect(Array.isArray(r.created)).toBe(true);
+  const created = (r.created as unknown[]).map((c) => {
+    const row = c as Record<string, unknown>;
+    expect(typeof row.id).toBe('string');
+    return {
+      row: row.row as number,
+      id: row.id as string,
+      name: row.name as string,
+    };
+  });
+  expect(created).toHaveLength(r.createdCount as number);
+  return {
+    batchId: r.batchId as string,
+    totalRows: r.totalRows as number,
+    createdCount: r.createdCount as number,
+    failedCount: r.failedCount as number,
+    skippedCount: r.skippedCount as number,
+    created,
+  };
+}
+
 describe('خدمة الاستيراد', () => {
   it('صاحب النشاط: السليم يدخل في قسم نشاطه والفاشل يرجع', async () => {
     const { svc, saved, auditRows } = makeService();
-    const out = await svc.importProducts(
-      VENDOR_ID,
+    const out = await importOk(
+      svc,
       'owner-1',
       FILE(GOOD),
-      false,
-      false,
       await confirmOpts(svc, 'owner-1', FILE(GOOD)),
     );
     expect(out).toMatchObject({
@@ -646,12 +697,10 @@ describe('خدمة الاستيراد', () => {
     ).rejects.toMatchObject({ status: 403 });
     expect(no.auditRows).toEqual([]);
     const yes = makeService({ teamPerms: ['products.create'] });
-    const out = await yes.svc.importProducts(
-      VENDOR_ID,
+    const out = await importOk(
+      yes.svc,
       'emp-1',
       FILE(GOOD),
-      false,
-      false,
       await confirmOpts(yes.svc, 'emp-1', FILE(GOOD)),
     );
     expect(out.createdCount).toBe(1);
@@ -846,12 +895,10 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
   it('مطابقة يدوية تربط عناوين غريبة، ونفس العمود لحقلين يترفض', async () => {
     const { svc, saved } = makeService();
     const csv = 'item,cost\nكفتة,320';
-    const out = await svc.importProducts(
-      VENDOR_ID,
+    const out = await importOk(
+      svc,
       'owner-1',
       FILE(csv),
-      false,
-      false,
       await confirmOpts(svc, 'owner-1', FILE(csv), {
         mapping: { nameAr: 0, price: 1 },
       }),
@@ -868,12 +915,10 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
   it('اختيار تخطي الموجود + اختيار صفوف بعينها', async () => {
     const { svc, saved } = makeService({ existing: [{ nameAr: 'كفتة' }] });
     const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,\nشاي,30,,,,,,,,,,`;
-    const out = await svc.importProducts(
-      VENDOR_ID,
+    const out = await importOk(
+      svc,
       'owner-1',
       FILE(csv),
-      false,
-      false,
       await confirmOpts(svc, 'owner-1', FILE(csv), {
         duplicateStrategy: 'skip_existing',
         onlyRows: [2, 3],
@@ -886,15 +931,14 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
     const existing: ExistingRow[] = [];
     const { svc, auditRows } = makeService({ existing });
-    const out = await svc.importProducts(
-      VENDOR_ID,
+    const out = await importOk(
+      svc,
       'owner-1',
       FILE(csv),
-      false,
-      false,
       await confirmOpts(svc, 'owner-1', FILE(csv)),
     );
     expect(out.createdCount).toBe(2);
+    expect(out.created).toHaveLength(2);
     // معرّفات حرة من العميل لا تُقبل (coverage EX-P1-3).
     await expect(
       svc.undoImportProducts(
