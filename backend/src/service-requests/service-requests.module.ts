@@ -61,6 +61,7 @@ import {
   LessThan,
   LessThanOrEqual,
   MoreThanOrEqual,
+  ILike,
 } from 'typeorm';
 import {
   IsString,
@@ -543,7 +544,11 @@ export class ServiceRequestsService {
    *  whose name/description names the type (P2-1). Cheapest first,
    *  capped. Queries are scoped by category/vendor ids (P1-10) —
    *  never "every vendor / every service product in the platform". */
-  async offersFor(type: string, vendorId?: string | null) {
+  async offersFor(
+    type: string,
+    vendorId?: string | null,
+    viewerVendorIds?: string[] | null,
+  ) {
     const cats = (
       await this.categories.find({
         where: this.categorySlugsForType(type).map((slug) => ({ slug })),
@@ -551,47 +556,112 @@ export class ServiceRequestsService {
     ).filter((c) => c.isActive);
     if (!cats.length) return [];
     const catIds = cats.map((c) => c.id);
-    let vendors = await this.vendors.find({
-      where: { status: 'approved', categoryId: In(catIds) },
-      // Coverage P2-3: bounded scan — cheapest offers win below.
-      take: 1000,
-    });
-    vendors = vendors.filter(
-      (v) =>
-        !isActivityFrozen(v) &&
-        this.vendorPowersOn(v) &&
-        (!vendorId || v.id === vendorId),
-    );
-    if (!vendors.length) return [];
-    const vById = new Map(vendors.map((v) => [v.id, v]));
-    const products = await this.products.find({
-      where: {
-        kind: 'service',
-        isAvailable: true,
-        vendorId: In(vendors.map((v) => v.id)),
-      },
-      order: { price: 'ASC' },
-      take: 1000,
-    });
-    const out: Array<{
+    // ADV9-JS-FU offers-fair: the old scan took 1000 UNORDERED
+    // vendors then the 1000 cheapest products of those, so a
+    // targeted vendor past row 1000 (or a matching product past
+    // 1000 cheaper non-matching ones, or the viewer's own offer
+    // past a one-vendor top50 flood) silently vanished. Now the
+    // product scan itself is name-matched in the DB, cheapest
+    // first, paged until 50 fair offers are collected (scan cap
+    // 5000), vendors are resolved by the products' own ids, a
+    // targeted request scopes the scan to that vendor, one vendor
+    // contributes at most 3 offers, and the viewer's own offers
+    // are reserved before the top50 fill.
+    const like = `%${type.trim().replace(/[%_\\]/g, '\\$&')}%`;
+    const base = {
+      kind: 'service',
+      isAvailable: true,
+      ...(vendorId ? { vendorId } : {}),
+    };
+    const viewerSet = new Set(viewerVendorIds ?? []);
+    const vById = new Map<string, Vendor | null>();
+    const collected: Array<{
       name: string;
       price: number;
       vendorId: string;
       vendorName: string;
       productId: string;
     }> = [];
-    for (const p of products) {
-      const v = vById.get(p.vendorId);
-      if (!v || !this.productNamesType(p, type)) continue;
-      out.push({
-        name: p.nameAr,
-        price: Number(p.price),
-        vendorId: v.id,
-        vendorName: v.nameAr,
-        productId: p.id,
+    const seenProducts = new Set<string>();
+    const fairCount = () => {
+      const perVendor = new Map<string, number>();
+      let n = 0;
+      for (const o of collected) {
+        const c = perVendor.get(o.vendorId) ?? 0;
+        if (c >= 3) continue;
+        perVendor.set(o.vendorId, c + 1);
+        n++;
+      }
+      return n;
+    };
+    for (let skip = 0; skip < 5000; skip += 500) {
+      const products = await this.products.find({
+        where: [
+          { ...base, nameAr: ILike(like) },
+          { ...base, description: ILike(like) },
+        ],
+        order: { price: 'ASC', id: 'ASC' },
+        skip,
+        take: 500,
       });
+      if (!products.length) break;
+      const fresh = products.filter((p) => !seenProducts.has(p.id));
+      for (const p of fresh) seenProducts.add(p.id);
+      const needVendorIds = [
+        ...new Set(
+          fresh.map((p) => p.vendorId).filter((id) => !vById.has(id)),
+        ),
+      ];
+      if (needVendorIds.length) {
+        const vendors = await this.vendors.find({
+          where: {
+            id: In(needVendorIds),
+            status: 'approved',
+            categoryId: In(catIds),
+          },
+        });
+        for (const id of needVendorIds) vById.set(id, null);
+        for (const v of vendors) vById.set(v.id, v);
+      }
+      for (const p of fresh) {
+        const v = vById.get(p.vendorId);
+        if (
+          !v ||
+          isActivityFrozen(v) ||
+          !this.vendorPowersOn(v) ||
+          (vendorId && v.id !== vendorId) ||
+          !this.productNamesType(p, type)
+        )
+          continue;
+        collected.push({
+          name: p.nameAr,
+          price: Number(p.price),
+          vendorId: v.id,
+          vendorName: v.nameAr,
+          productId: p.id,
+        });
+      }
+      if (products.length < 500 || fairCount() >= 50) break;
     }
-    return out.sort((a, b) => a.price - b.price).slice(0, 50);
+    collected.sort((a, b) => a.price - b.price);
+    const perVendor = new Map<string, number>();
+    const reserved = collected.filter((o) => {
+      if (!viewerSet.has(o.vendorId)) return false;
+      const c = perVendor.get(o.vendorId) ?? 0;
+      if (c >= 3) return false;
+      perVendor.set(o.vendorId, c + 1);
+      return true;
+    });
+    const out = [...reserved];
+    for (const o of collected) {
+      if (out.length >= 50) break;
+      if (reserved.includes(o)) continue;
+      const c = perVendor.get(o.vendorId) ?? 0;
+      if (c >= 3) continue;
+      perVendor.set(o.vendorId, c + 1);
+      out.push(o);
+    }
+    return out.sort((a, b) => a.price - b.price);
   }
 
   /** Does this service product name the request type? «كهرباء
@@ -663,10 +733,83 @@ export class ServiceRequestsService {
       ? await this.vendors.find({ where: targetIds.map((id) => ({ id })) })
       : [];
     const targetById = new Map(targets.map((v) => [v.id, v]));
-    const quoteRows = await this.quotes.find({
-      where: { requestId: In(rows.map((r) => r.id)) },
-      order: { createdAt: 'ASC' },
-    });
+    // ADV9-JS-FU quotes-cap: quote history (withdraw/resubmit) was
+    // loaded unbounded for the whole page — payload/DoS as it
+    // accumulates, and one request's history could crowd out the
+    // rest. Cap 100 per request in the DB (open first, viewer's
+    // own first, newest first); bounded find fallback for fakes /
+    // a failed window query. quotesTruncated flags the cap.
+    const QUOTE_CAP = 100;
+    let quoteRows: ServiceRequestQuote[] | null = null;
+    if (typeof this.ds?.query === 'function') {
+      try {
+        const viewerIds =
+          viewer.kind === 'vendor' ? [...viewer.vendorIds] : [];
+        const raw = await this.ds.query(
+          `SELECT id, "requestId", "vendorId", "productId", price, note,
+                  status, "createdAt"
+             FROM (
+               SELECT q.*,
+                      ROW_NUMBER() OVER (
+                        PARTITION BY q."requestId"
+                        ORDER BY (q."vendorId" = ANY($2::uuid[])) DESC,
+                                 (q.status = 'open') DESC,
+                                 q."createdAt" DESC
+                      ) AS rn
+                 FROM service_request_quotes q
+                WHERE q."requestId" = ANY($1::uuid[])
+             ) capped
+            WHERE rn <= $3
+            ORDER BY "createdAt" ASC`,
+          [rows.map((r) => r.id), viewerIds, QUOTE_CAP],
+        );
+        if (Array.isArray(raw))
+          quoteRows = raw as ServiceRequestQuote[];
+      } catch {
+        quoteRows = null;
+      }
+    }
+    if (!quoteRows) {
+      const found = await this.quotes.find({
+        where: { requestId: In(rows.map((r) => r.id)) },
+        order: { createdAt: 'DESC' },
+        take: rows.length * QUOTE_CAP,
+      });
+      const perRequest = new Map<string, ServiceRequestQuote[]>();
+      for (const q of found) {
+        const list = perRequest.get(q.requestId) ?? [];
+        list.push(q);
+        perRequest.set(q.requestId, list);
+      }
+      quoteRows = [];
+      for (const list of perRequest.values()) {
+        list.sort((a, b) => {
+          const own = (q: ServiceRequestQuote) =>
+            viewer.kind === 'vendor' && viewer.vendorIds.has(q.vendorId)
+              ? 0
+              : 1;
+          const open = (q: ServiceRequestQuote) =>
+            q.status === 'open' ? 0 : 1;
+          return (
+            own(a) - own(b) ||
+            open(a) - open(b) ||
+            new Date(b.createdAt).getTime() -
+              new Date(a.createdAt).getTime()
+          );
+        });
+        quoteRows.push(...list.slice(0, QUOTE_CAP));
+      }
+      quoteRows.sort(
+        (a, b) =>
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+      );
+    }
+    const quoteCountByRequest = new Map<string, number>();
+    for (const q of quoteRows)
+      quoteCountByRequest.set(
+        q.requestId,
+        (quoteCountByRequest.get(q.requestId) ?? 0) + 1,
+      );
     const qVendorIds = [...new Set(quoteRows.map((q) => q.vendorId))];
     const qProductIds = [...new Set(quoteRows.map((q) => q.productId))];
     const [qVendors, qProducts] = await Promise.all([
@@ -707,7 +850,14 @@ export class ServiceRequestsService {
     const offersOf = (r: ServiceRequest) => {
       const key = `${r.type}|${r.vendorId ?? ''}`;
       if (!offerKeys.has(key))
-        offerKeys.set(key, this.offersFor(r.type, r.vendorId ?? null));
+        offerKeys.set(
+          key,
+          this.offersFor(
+            r.type,
+            r.vendorId ?? null,
+            viewer.kind === 'vendor' ? [...viewer.vendorIds] : null,
+          ),
+        );
       return offerKeys.get(key)!;
     };
     const out: Array<Record<string, unknown>> = [];
@@ -784,6 +934,8 @@ export class ServiceRequestsService {
         providerTitle: titleOf(target),
         offers,
         quotes,
+        quotesTruncated:
+          (quoteCountByRequest.get(r.id) ?? 0) >= QUOTE_CAP,
       });
     }
     return out;
@@ -1760,12 +1912,32 @@ export class ServiceRequestsService {
 
   async withdrawQuote(user: AuthedUser, requestId: string, quoteId: string) {
     const { quote, r } = await this.myOpenQuote(user, requestId, quoteId);
-    const claim = await this.quotes.update(
-      { id: quote.id, status: 'open' },
-      { status: 'withdrawn' },
-    );
-    if (!claim.affected)
-      throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
+    // ADV9-JS-FU update-quote-tx: withdraw takes the same request
+    // row lock as confirm/updateQuote, so a chosen quote cannot be
+    // withdrawn between confirm's price check and its claim — the
+    // confirm tx re-proves the quote under that lock.
+    if (typeof this.ds?.transaction === 'function') {
+      await this.ds.transaction(async (tx) => {
+        await tx.findOne(ServiceRequest, {
+          where: { id: requestId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        const claim = await tx.update(
+          ServiceRequestQuote,
+          { id: quote.id, status: 'open' },
+          { status: 'withdrawn' },
+        );
+        if (!claim.affected)
+          throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
+      });
+    } else {
+      const claim = await this.quotes.update(
+        { id: quote.id, status: 'open' },
+        { status: 'withdrawn' },
+      );
+      if (!claim.affected)
+        throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
+    }
     await this.auditEvent(user, 'service_request.quote_withdrawn', r, {
       quoteId: quote.id,
       vendorId: quote.vendorId,
@@ -1784,6 +1956,38 @@ export class ServiceRequestsService {
       },
     ).catch(() => undefined);
     return { withdrawn: true, quoteId: quote.id };
+  }
+
+  /** ADV9-JS-FU dead-quote: only a LIVE quote (open + unexpired, or
+   *  already chosen) is a price authority at confirm. A withdrawn /
+   *  expired quote's price must not confirm a booking — after a
+   *  withdrawal the catalog price is the authority. No quote at
+   *  all keeps the old behaviour (booking creation priced it). */
+  assertConfirmQuotePrice(
+    chosenQuote:
+      | { status: string; price: number | string; createdAt: Date | string }
+      | null
+      | undefined,
+    bookingPrice: number | null | undefined,
+    productPrice: number | string,
+  ): void {
+    if (!chosenQuote || bookingPrice == null) return;
+    const live =
+      chosenQuote.status === 'chosen' ||
+      (chosenQuote.status === 'open' && !serviceQuoteExpired(chosenQuote));
+    if (live) {
+      if (Number(bookingPrice) !== Number(chosenQuote.price)) {
+        throw new BadRequestException(
+          'سعر الحجز لازم يكون سعر عرض السعر المختار بالظبط',
+        );
+      }
+      return;
+    }
+    if (Number(bookingPrice) !== Number(productPrice)) {
+      throw new BadRequestException(
+        'عرض السعر ده اتسحب أو انتهت صلاحيته — سعر الحجز لازم يكون سعر الخدمة المعلن، أو اطلب عرض سعر جديد',
+      );
+    }
   }
 
   async updateQuote(
@@ -1844,17 +2048,109 @@ export class ServiceRequestsService {
         Number(patch.price) !== Number(quote.price)) ||
       (dto.note !== undefined && (patch.note ?? null) !== (quote.note ?? null));
     if (!_changed) throw new BadRequestException('مفيش تعديل تبعته');
-    const claim = await this.quotes.update(
-      { id: quote.id, status: 'open' },
-      patch,
-    );
-    if (!claim.affected)
-      throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
-    await this.auditEvent(user, 'service_request.quote_updated', r, {
-      quoteId: quote.id,
-      vendorId: quote.vendorId,
-      price: patch.price ?? Number(quote.price),
-    });
+    // ADV9-JS-FU update-quote-tx: the old CAS (id + open) raced
+    // confirm — a price edit could land between confirm's price
+    // check and its quote-withdraw, so the customer confirmed one
+    // price while the vendor's live offer said another; and price
+    // oscillation flooded the customer bell with no ledger. Now
+    // the request row is locked first (confirm's claim tx and
+    // submit/withdraw take the same lock), quotability + quote
+    // state are re-proven on locked rows, edits are capped at
+    // 5/quote/day by the audit ledger written in the SAME tx.
+    let auditedInTx = false;
+    if (typeof this.ds?.transaction === 'function') {
+      await this.ds.transaction(async (tx) => {
+        const freshReq = await tx.findOne(ServiceRequest, {
+          where: { id: requestId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (
+          !freshReq ||
+          !(
+            freshReq.status === 'open' ||
+            ((freshReq.status === 'accepted' ||
+              freshReq.status === 'assigned') &&
+              !freshReq.vendorId)
+          ) ||
+          (freshReq.vendorId && freshReq.vendorId !== quote.vendorId) ||
+          serviceRequestExpired(freshReq)
+        ) {
+          throw new ConflictException(
+            'طلب الخدمة ده لم يعد بيستقبل تعديل عروض — حدّث الصفحة',
+          );
+        }
+        const freshQuote = await tx.findOne(ServiceRequestQuote, {
+          where: { id: quote.id, requestId },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (
+          !freshQuote ||
+          freshQuote.status !== 'open' ||
+          serviceQuoteExpired(freshQuote)
+        ) {
+          throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
+        }
+        const stillChanged =
+          (patch.price !== undefined &&
+            Number(patch.price) !== Number(freshQuote.price)) ||
+          (dto.note !== undefined &&
+            (patch.note ?? null) !== (freshQuote.note ?? null));
+        if (!stillChanged) throw new BadRequestException('مفيش تعديل تبعته');
+        if (typeof tx.query === 'function') {
+          const rows = (await tx.query(
+            `SELECT count(*)::int AS n FROM audit_log
+              WHERE action = 'service_request.quote_updated'
+                AND "resourceId" = $1
+                AND details->>'quoteId' = $2
+                AND "createdAt" >= now() - interval '24 hours'`,
+            [requestId, quote.id],
+          )) as Array<{ n: number }>;
+          if (Number(rows?.[0]?.n ?? 0) >= 5) {
+            throw new HttpException(
+              'عدّلت عرض السعر ده كتير النهاردة — حاول مرة أخرى بكرة',
+              429,
+            );
+          }
+        }
+        const claim = await tx.update(
+          ServiceRequestQuote,
+          { id: quote.id, status: 'open' },
+          patch,
+        );
+        if (!claim.affected)
+          throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: user.id,
+            action: 'service_request.quote_updated',
+            resourceType: 'service_request',
+            resourceId: r.id,
+            resourceName: r.requestNumber,
+            details: {
+              requestNumber: r.requestNumber,
+              type: r.type,
+              quoteId: quote.id,
+              vendorId: quote.vendorId,
+              price: patch.price ?? Number(freshQuote.price),
+            },
+          }),
+        );
+        auditedInTx = true;
+      });
+    } else {
+      const claim = await this.quotes.update(
+        { id: quote.id, status: 'open' },
+        patch,
+      );
+      if (!claim.affected)
+        throw new ConflictException('عرض السعر ده اتغيّر — حدّث الصفحة');
+    }
+    if (!auditedInTx)
+      await this.auditEvent(user, 'service_request.quote_updated', r, {
+        quoteId: quote.id,
+        vendorId: quote.vendorId,
+        price: patch.price ?? Number(quote.price),
+      });
     await this.notify(
       r.userId,
       'service_request',
@@ -2108,6 +2404,12 @@ export class ServiceRequestsService {
         throw new BadRequestException('ربط الحجز بيتم عند تأكيد الطلب بس');
       }
     }
+    let confirmQuoteCheck: {
+      vendorId: string;
+      productId: string;
+      bookingPrice: number | null;
+      productPrice: number;
+    } | null = null;
     let linkedBooking: {
       userId: string;
       vendorId: string | null;
@@ -2217,15 +2519,21 @@ export class ServiceRequestsService {
             },
             order: { createdAt: 'DESC' },
           });
-          if (
-            chosenQuote &&
-            bk.totalPrice != null &&
-            Number(bk.totalPrice) !== Number(chosenQuote.price)
-          ) {
-            throw new BadRequestException(
-              'سعر الحجز لازم يكون سعر عرض السعر المختار بالظبط',
-            );
-          }
+          // ADV9-JS-FU dead-quote: withdrawn/expired quote is not
+          // a price authority (catalog price is); live quote must
+          // match exactly. Re-proven in the claim tx below.
+          this.assertConfirmQuotePrice(
+            chosenQuote,
+            bk.totalPrice != null ? Number(bk.totalPrice) : null,
+            Number(prod.price),
+          );
+          confirmQuoteCheck = {
+            vendorId: bk.vendorId,
+            productId: bk.productId,
+            bookingPrice:
+              bk.totalPrice != null ? Number(bk.totalPrice) : null,
+            productPrice: Number(prod.price),
+          };
         }
         confirmVendorId = bk.vendorId;
         const linked = await this.requests.findOne({
@@ -2307,24 +2615,78 @@ export class ServiceRequestsService {
     }
     const statusBefore = r.status;
     let claim: { affected?: number | null };
+    const claimPatch = {
+      status: dto.status,
+      ...(pinVendorId
+        ? { vendorId: pinVendorId }
+        : confirmVendorId && !r.vendorId
+          ? { vendorId: confirmVendorId }
+          : {}),
+      ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
+    };
+    const claimCriteria = pinVendorId
+      ? { id: r.id, status: statusBefore, vendorId: IsNull() }
+      : { id: r.id, status: statusBefore };
     try {
-      claim = await this.requests.update(
+      if (typeof this.ds?.transaction === 'function') {
+        // ADV9-JS-FU confirm-tx: lock the request row (the lock
+        // submit/updateQuote/withdraw already take), re-prove the
+        // chosen quote's liveness + price on locked state, then
+        // claim + withdraw competing quotes in ONE transaction —
+        // no price edit or withdrawal can slip between the price
+        // check and the claim any more.
+        claim = await this.ds.transaction(async (tx) => {
+          const lockedReq = await tx.findOne(ServiceRequest, {
+            where: { id: r.id },
+            lock: { mode: 'pessimistic_write' },
+          });
+          if (
+            !lockedReq ||
+            lockedReq.status !== statusBefore ||
+            (pinVendorId && lockedReq.vendorId)
+          ) {
+            return { affected: 0 };
+          }
+          if (confirmQuoteCheck) {
+            const freshQuote = await tx.findOne(ServiceRequestQuote, {
+              where: {
+                requestId: r.id,
+                vendorId: confirmQuoteCheck.vendorId,
+                productId: confirmQuoteCheck.productId,
+              },
+              order: { createdAt: 'DESC' },
+              lock: { mode: 'pessimistic_write' },
+            });
+            this.assertConfirmQuotePrice(
+              freshQuote,
+              confirmQuoteCheck.bookingPrice,
+              confirmQuoteCheck.productPrice,
+            );
+          }
+          const inner = await tx.update(
+            ServiceRequest,
+            claimCriteria,
+            claimPatch,
+          );
+          if (
+            inner.affected &&
+            (pinVendorId ||
+              ['confirmed', 'done', 'cancelled'].includes(dto.status))
+          ) {
+            await tx.update(
+              ServiceRequestQuote,
+              { requestId: r.id, status: 'open' },
+              { status: 'withdrawn' },
+            );
+          }
+          return inner;
+        });
+      } else {
         // Pinning claims the still-unpinned row too: two vendors
         // racing to accept/assign an owner-moved (accepted, unpinned)
         // request — exactly one pins it, the loser 409s.
-        pinVendorId
-          ? { id: r.id, status: statusBefore, vendorId: IsNull() }
-          : { id: r.id, status: statusBefore },
-        {
-          status: dto.status,
-          ...(pinVendorId
-            ? { vendorId: pinVendorId }
-            : confirmVendorId && !r.vendorId
-              ? { vendorId: confirmVendorId }
-              : {}),
-          ...(dto.bookingId ? { bookingId: dto.bookingId } : {}),
-        },
-      );
+        claim = await this.requests.update(claimCriteria, claimPatch);
+      }
     } catch (e) {
       // Coverage P1-3: partial unique index on bookingId is the
       // concurrent-confirm backstop — surface it as a clean 409.
@@ -2358,8 +2720,8 @@ export class ServiceRequestsService {
     // re-check the pinned/closed shape, so a race cannot land a
     // quote or a choose in the window before this update.)
     if (
-      pinVendorId ||
-      ['confirmed', 'done', 'cancelled'].includes(dto.status)
+      typeof this.ds?.transaction !== 'function' &&
+      (pinVendorId || ['confirmed', 'done', 'cancelled'].includes(dto.status))
     ) {
       await this.quotes.update(
         { requestId: r.id, status: 'open' },
