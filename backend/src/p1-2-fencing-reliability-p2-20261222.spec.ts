@@ -48,7 +48,7 @@ describe('P1-2 fencing wiring (source pins)', () => {
   });
   it('loops assert fencing and never swallow lock loss', () => {
     const commerce = read('commerce/commerce.module.ts');
-    expect(commerce).toContain('ctx?: FencingGuard');
+    expect(commerce).toContain('ctx?: FencingContext');
     expect(
       commerce.match(/ctx\?\.assertCurrent\(\)/g)?.length,
     ).toBeGreaterThanOrEqual(5);
@@ -80,6 +80,34 @@ describe('P1-2 fencing wiring (source pins)', () => {
     expect(catalog).toContain('clearTimeout(this.aiSweepFirstTimer)');
     expect(catalog).toContain('IS NOT DISTINCT FROM');
     expect(catalog).not.toContain('await this.products.save(p)');
+  });
+  it('fencing union keeps the strongest protection from each side', () => {
+    const reliability = read('reliability.ts');
+    // FencingContext (verify round-trip + in-transaction) extends
+    // the minimal FencingGuard the assert-only loops accept.
+    expect(reliability).toContain(
+      'export interface FencingContext extends FencingGuard',
+    );
+    expect(reliability).toContain('verifyInTransaction');
+    expect(reliability).toContain('withLockQueryTimeout');
+    const finance = read('finance/finance.module.ts');
+    // F1: recipient ctx renamed, fencing ctx threaded to all 3.
+    expect(finance).toContain('const recipientCtx = {');
+    expect(finance).toContain('this.checkReceivables(actor, ctx)');
+    expect(finance).toContain('this.checkBudgetAlerts(actor, undefined, ctx)');
+    const mailer = read('mail/mailer.service.ts');
+    // Per-attempt durable quota + failure class + circuit/deadline.
+    expect(mailer).toContain('reserveAttempt');
+    expect(mailer).toContain('failureClass');
+    expect(mailer).toContain('mailFailureIsAmbiguous');
+    expect(mailer).toContain('circuit');
+    const leader = read('scale/leader-lock.ts');
+    expect(leader).toContain('attachLockClientErrorHandler');
+    expect(leader).toContain("'lock-error'");
+    const sched = read('people/subscription-scheduler.service.ts');
+    // Min-3 shared resolver AND FIFO no-jump, neither dropped.
+    expect(sched).toContain('resolveSchedulerLockSlots');
+    expect(sched).toContain('this.lockSlotWaiters.length > 0');
   });
   it('readiness ping is bounded including connect (P2-9)', () => {
     const app = read('app.module.ts');
