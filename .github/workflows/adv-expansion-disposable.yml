@@ -10,11 +10,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect expansion module structure
+      - name: Read expansion core
         run: |
-          set +e
-          echo "=== wc ==="; wc -l backend/src/expansion-center/*
-          echo "=== package scripts ==="; node -e "console.log(JSON.stringify(require('./backend/package.json').scripts,null,1))"
-          echo "=== routes/guards ==="; grep -nE "@(Controller|Get|Post|Put|Patch|Delete|UseGuards|Roles|RequirePermission)|class .*Controller|assertOwner|isOwner|PLATFORM_OWNER|owner" backend/src/expansion-center/expansion-center.module.ts | head -120
-          echo "=== methods ==="; grep -nE "^  (async |private |public )?[a-zA-Z]+\(" backend/src/expansion-center/expansion-center.module.ts | head -120
-          echo "=== spec harness 1-170 ==="; sed -n '1,170p' backend/src/expansion-center/expansion-center.spec.ts
+          echo "===MODULE 936-1836==="
+          sed -n '936,1836p' backend/src/expansion-center/expansion-center.module.ts
+          echo "===ENDMODULE==="
