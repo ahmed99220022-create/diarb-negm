@@ -140,8 +140,7 @@ export async function trySessionAdvisoryLock(
       },
     };
   }
-  const create = (ds as { createQueryRunner?: unknown })
-    ?.createQueryRunner;
+  const create = (ds as { createQueryRunner?: unknown })?.createQueryRunner;
   if (typeof create !== 'function') return undefined;
   const runner = (
     ds as { createQueryRunner: () => LockRunner }

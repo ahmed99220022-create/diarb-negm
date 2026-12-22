@@ -6,10 +6,7 @@
 // 503 + Retry-After overload contract.
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import {
-  isDbUnavailable,
-  isPoolCheckoutTimeout,
-} from './http-exception-filter';
+import { isDbUnavailable, isPoolCheckoutTimeout } from './http-exception-filter';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import { trySessionAdvisoryLock } from './session-advisory-lock';
 
@@ -33,7 +30,9 @@ describe('pgbouncer transaction-mode pool contract', () => {
 
   it('classifies pooler cap/startup errors as DB-unavailable 503', () => {
     expect(
-      isDbUnavailable(new Error('no more connections allowed (max_client_conn)')),
+      isDbUnavailable(
+        new Error('no more connections allowed (max_client_conn)'),
+      ),
     ).toBe(true);
     expect(
       isDbUnavailable(
@@ -47,7 +46,7 @@ describe('pgbouncer transaction-mode pool contract', () => {
     const cfg = resolveDbPoolConfig({
       DB_POOL_MODE: 'transaction',
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://u:p@db.internal:5432/app',
-    } as NodeJS.ProcessEnv);
+    });
     expect(
       cfg.warnings.some(
         (w) =>
@@ -57,7 +56,7 @@ describe('pgbouncer transaction-mode pool contract', () => {
           ) && w.includes('query_wait_timeout'),
       ),
     ).toBe(true);
-    const session = resolveDbPoolConfig({} as NodeJS.ProcessEnv);
+    const session = resolveDbPoolConfig({});
     expect(
       session.warnings.some((w) => w.includes('track_extra_parameters')),
     ).toBe(false);
@@ -94,11 +93,9 @@ describe('pgbouncer transaction-mode pool contract', () => {
 
   it('transaction mode without dedicated lock URL fails closed', async () => {
     await expect(
-      trySessionAdvisoryLock(
-        { createQueryRunner: () => ({}) },
-        'dn-test',
-        { env: { DB_POOL_MODE: 'transaction' } },
-      ),
+      trySessionAdvisoryLock({ createQueryRunner: () => ({}) }, 'dn-test', {
+        env: { DB_POOL_MODE: 'transaction' },
+      }),
     ).rejects.toThrow('SCHEDULER_LOCK_DATABASE_URL');
   });
 
@@ -158,9 +155,7 @@ describe('pgbouncer transaction-mode pool contract', () => {
     expect(handle?.locked).toBe(true);
     await handle?.release();
     expect(queries[0]).toContain('$1::bigint');
-    expect(queries.some((q) => q.includes('pg_terminate_backend'))).toBe(
-      true,
-    );
+    expect(queries.some((q) => q.includes('pg_terminate_backend'))).toBe(true);
     expect(released).toBe(true);
   });
 
