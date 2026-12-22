@@ -554,3 +554,31 @@ detector, never an auto-delete.
   matching `CK_cov_*` CHECK in `coverage-db-convergent.sql` in
   the same change (the `'expired'` lesson, adv8 P1-1), or
   writes fail closed after the first production run-all.
+
+## Early-REVOKE companions (2026-12-22, stage6 DB NOT-RUN closure)
+
+13 creating files carried RLS in-file but no REVOKE and are
+applied/checksum-immutable, so they were NOT edited (editing
+would fail run-all closed wherever their checksum is recorded);
+following the 57A ai-product-image pattern, each now has an
+early-REVOKE companion IMMEDIATELY after it in run-all +
+verify-chain (PUBLIC + anon/authenticated when present, RLS
+re-asserted, absent table = WARNING, idempotent, deletes
+nothing). RLS-with-no-policy already denied non-owners from
+creation; this closes the in-chain grant window before the
+deny-all sweep / boot sweep re-assert. Chain: run-all entries
+118 -> 131, unique/verify 116 -> 129.
+
+- `commission-statements-revoke-20261222.sql` — after `commission-statements.sql` (commission_statements).
+- `idea2-delivery-company-couriers-revoke-20261222.sql` — after `idea2-delivery-company-couriers.sql` (vendor_team_invitations).
+- `recurring-orders-revoke-20261222.sql` — after `recurring-orders.sql` (recurring_orders, recurring_order_drafts).
+- `platform-backup-revoke-20261222.sql` — after `platform-backup.sql` (platform_backups, platform_backup_chunks).
+- `auth-continuous-sessions-revoke-20261222.sql` — after `auth-continuous-sessions.sql` (auth_sessions, auth_refresh_tokens).
+- `offline-logout-nonce-registry-revoke-20261222.sql` — after `offline-logout-nonce-registry.sql` (logout_nonces).
+- `option-toggles-revoke-20261222.sql` — after `option-toggles.sql` (option_toggles).
+- `points-ledger-revoke-20261222.sql` — after `points-ledger.sql` (points_ledger_entries).
+- `card-gateway-off-revoke-20261222.sql` — after `card-gateway-off.sql` (card_gateway_checkout_sessions, card_gateway_webhook_events).
+- `card-gateway-transactions-revoke-20261222.sql` — after `card-gateway-transactions.sql` (card_gateway_refunds, card_gateway_disputes).
+- `translation-lifecycle-revoke-20261222.sql` — after `translation-lifecycle.sql` (content_translations).
+- `rc-f1-settlement-recalc-revoke-20261222.sql` — after `rc-f1-settlement-recalc.sql` (settlement_lines).
+- `action-idempotency-revoke-20261222.sql` — after `action-idempotency.sql` (action_idempotency_records).

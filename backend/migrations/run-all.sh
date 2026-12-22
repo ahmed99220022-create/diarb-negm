@@ -102,6 +102,10 @@ FILES=(
   cars-subtypes.sql
   pay-first-first-listing-allowed.sql
   commission-statements.sql
+  # Early REVOKE companion (2026-12-22): commission-statements.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  commission-statements-revoke-20261222.sql
   r2fix-order-idempotency.sql
   r3fix-order-idempotency-fingerprint.sql
   r3fix-commission-statement-last-reminded.sql
@@ -112,13 +116,25 @@ FILES=(
   audit-arch-indexes.sql
   ultimate-perf-indexes.sql
   idea2-delivery-company-couriers.sql
+  # Early REVOKE companion (2026-12-22): idea2-delivery-company-couriers.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  idea2-delivery-company-couriers-revoke-20261222.sql
   phasea-product-quantity-type.sql
   f32-discovery-favorites-stockwatch-rls.sql
   f32-delivery-review-prompt.sql
   stale-order-cancelled-by.sql
   stale-order-reminder-columns.sql
   recurring-orders.sql
+  # Early REVOKE companion (2026-12-22): recurring-orders.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  recurring-orders-revoke-20261222.sql
   platform-backup.sql
+  # Early REVOKE companion (2026-12-22): platform-backup.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  platform-backup-revoke-20261222.sql
   audit-arch2-indexes.sql
   ultimate-db-courier-unique.sql
   ultimate-db-hardening-indexes.sql
@@ -129,8 +145,16 @@ FILES=(
   audit-auth-pending-credential.sql
   phase2-track-c-data-finance.sql
   auth-continuous-sessions.sql
+  # Early REVOKE companion (2026-12-22): auth-continuous-sessions.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  auth-continuous-sessions-revoke-20261222.sql
   offline-logout-nonce.sql
   offline-logout-nonce-registry.sql
+  # Early REVOKE companion (2026-12-22): offline-logout-nonce-registry.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  offline-logout-nonce-registry-revoke-20261222.sql
   phase4-d3-ledger-sum-indexes.sql
   fk-support-indexes.sql
   taskd-legacy-tables-rls.sql
@@ -139,11 +163,19 @@ FILES=(
   prio-roles-grant-duration.sql
   global-money-wallet-ledger-immutable.sql
   option-toggles.sql
+  # Early REVOKE companion (2026-12-22): option-toggles.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  option-toggles-revoke-20261222.sql
   delivery-fee-place-name-en.sql
   design216-ease-order-extras-policy.sql
   content-i18n-columns.sql
   split-online-order-balance-paid.sql
   points-ledger.sql
+  # Early REVOKE companion (2026-12-22): points-ledger.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  points-ledger-revoke-20261222.sql
   ai-product-image-variants.sql
   # db8-residual P2-1 (57A): early REVOKE right after creation
   # (57 is applied/immutable; its REVOKE otherwise waited for 58V).
@@ -152,15 +184,31 @@ FILES=(
   content-i18n-ar-columns.sql
   clinic-emergency-scheduling.sql
   card-gateway-off.sql
+  # Early REVOKE companion (2026-12-22): card-gateway-off.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  card-gateway-off-revoke-20261222.sql
   card-gateway-transactions.sql
+  # Early REVOKE companion (2026-12-22): card-gateway-transactions.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  card-gateway-transactions-revoke-20261222.sql
   emergency-recovery.sql
   translation-lifecycle.sql
+  # Early REVOKE companion (2026-12-22): translation-lifecycle.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  translation-lifecycle-revoke-20261222.sql
   emergency-delegation.sql
   gap-ops-d-delivery-snapshots.sql
   gap-ops-e-past-booking-columns.sql
   gap-ops-f-escalation-stamps.sql
   gap-ops-g-pending-escalation.sql
   rc-f1-settlement-recalc.sql
+  # Early REVOKE companion (2026-12-22): rc-f1-settlement-recalc.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  rc-f1-settlement-recalc-revoke-20261222.sql
   # Money-adv3 P2-6: orders.courierCashSettledAt column (no new
   # table; orders RLS already enabled, deny-all sweep below).
   money-adv3-courier-cash-settled.sql
@@ -172,6 +220,10 @@ FILES=(
   # Durable action-registry idempotency table (own RLS in-file),
   # before the deny-all sweep so the sweep covers it too.
   action-idempotency.sql
+  # Early REVOKE companion (2026-12-22): action-idempotency.sql is
+  # checksum-immutable with RLS but no REVOKE; revoke
+  # PUBLIC/anon/authenticated immediately after creation.
+  action-idempotency-revoke-20261222.sql
   # Money-adv4 P2-5: audit marker expression indexes (no new
   # table; audit_log RLS already enabled).
   money-adv4-audit-marker-index.sql

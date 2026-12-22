@@ -118,4 +118,42 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
       expect(fix).toContain(`'${table}'`);
     }
   });
+
+  it('every CREATE TABLE is REVOKE-covered in its file or the immediate next chain file (legacy allowlist exempt)', () => {
+    // stage6 DB NOT-RUN closure (2026-12-22): 14 creating files had
+    // RLS in-file but no REVOKE (ai-product-image-variants + 13
+    // others); the creators are checksum-immutable, so each got an
+    // early-REVOKE companion immediately after it (57A pattern).
+    // This locks the posture: a future creator without an in-file
+    // REVOKE must add its companion as the very next chain entry,
+    // not rely on the chain-end sweep. Legacy allowlist tables are
+    // covered by the early dynamic sweep + taskd file instead.
+    const files = chainFiles();
+    const violations: string[] = [];
+    files.forEach((file, idx) => {
+      const sql = readFileSync(join(MIGRATIONS, file), 'utf8').replace(
+        /--.*$/gm,
+        '',
+      );
+      const next =
+        idx + 1 < files.length
+          ? readFileSync(join(MIGRATIONS, files[idx + 1]), 'utf8').replace(
+              /--.*$/gm,
+              '',
+            )
+          : '';
+      for (const m of sql.matchAll(
+        /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?([A-Za-z0-9_]+)"?/gi,
+      )) {
+        const table = m[1];
+        if (LEGACY_ALLOWLIST.has(`${file}:${table}`)) continue;
+        const inFile =
+          /\bREVOKE\b/i.test(sql) &&
+          (sql.includes(table) || /pg_tables|information_schema/i.test(sql));
+        const inNext = /\bREVOKE\b/i.test(next) && next.includes(table);
+        if (!inFile && !inNext) violations.push(`${file}:${table}`);
+      }
+    });
+    expect(violations).toEqual([]);
+  });
 });
