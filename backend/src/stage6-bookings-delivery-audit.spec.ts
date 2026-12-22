@@ -53,4 +53,15 @@ describe('stage6 audit P2 admin delete-user is not a cancel-after-receipt door',
     expect(s).toContain('SELECT id::text FROM orders');
     expect(s).toContain('المندوب استلم طلب من طلباته');
   });
+  it('carrying check runs under order->delivery locks (pickup race)', () => {
+    const s = seg(admin(), 'async deleteUser(', 30000);
+    const orderLock = s.indexOf(
+      'FROM orders WHERE "userId" = $1 ORDER BY id FOR UPDATE',
+    );
+    const jobLock = s.indexOf('ORDER BY d.id FOR UPDATE');
+    const carrying = s.indexOf("d.status IN ('picked_up', 'on_way')");
+    expect(orderLock).toBeGreaterThanOrEqual(0);
+    expect(jobLock).toBeGreaterThan(orderLock);
+    expect(carrying).toBeGreaterThan(jobLock);
+  });
 });
