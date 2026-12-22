@@ -7740,10 +7740,9 @@ export class OpsService {
           throw new BadRequestException(
             'المدير لازم يكون موظفًا نشطًا — الموظف الموقوف أو المنتهية خدمته ما يبقاش مدير',
           );
-        const e = await (tx
-          ? tx.getRepository(Employee)
-          : this.employees
-        ).save(create());
+        const e = await (tx ? tx.getRepository(Employee) : this.employees).save(
+          create(),
+        );
         await (tx
           ? tx.getRepository(EmployeeActivity)
           : this.empActivity
