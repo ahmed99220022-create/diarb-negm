@@ -44,9 +44,7 @@ function srSvc(): Svc {
 }
 /** TypeORM FindOperator internals, read defensively for DB fakes. */
 const opValue = (v: unknown): unknown =>
-  v && typeof v === 'object' && '_value' in (v as Row)
-    ? (v as Row)._value
-    : v;
+  v && typeof v === 'object' && '_value' in (v as Row) ? (v as Row)._value : v;
 
 describe('SR follow-up: presentMany quotes are capped per request', () => {
   it('300-quote history presents at most 100, keeping the viewer open quote', async () => {
@@ -148,7 +146,8 @@ describe('SR follow-up: offersFor starvation', () => {
         let rows = [...vendors];
         const where = (opts.where ?? {}) as Row;
         const idVal = opValue(where.id);
-        if (Array.isArray(idVal)) rows = rows.filter((v) => idVal.includes(v.id));
+        if (Array.isArray(idVal))
+          rows = rows.filter((v) => idVal.includes(v.id));
         else if (typeof where.id === 'string')
           rows = rows.filter((v) => v.id === where.id);
         if (typeof opts.take === 'number') rows = rows.slice(0, opts.take);
@@ -177,7 +176,9 @@ describe('SR follow-up: offersFor starvation', () => {
             const descVal = opValue(w.description);
             if (
               typeof descVal === 'string' &&
-              !String(p.description ?? '').includes(descVal.replace(/%/g, ''))
+              !(typeof p.description === 'string' ? p.description : '').includes(
+                descVal.replace(/%/g, ''),
+              )
             )
               return false;
             return true;
@@ -248,7 +249,9 @@ describe('SR follow-up: offersFor starvation', () => {
       VID,
     ]);
     expect(offers.length).toBeLessThanOrEqual(50);
-    expect(offers.filter((o) => o.vendorId === VID2).length).toBeLessThanOrEqual(3);
+    expect(
+      offers.filter((o) => o.vendorId === VID2).length,
+    ).toBeLessThanOrEqual(3);
     expect(offers.some((o) => o.vendorId === VID)).toBe(true);
   });
 });
@@ -286,8 +289,7 @@ describe('SR follow-up: updateQuote race + oscillation flood', () => {
       Promise.resolve(
         new Map([[CAT, { id: CAT, slug: 'home-services', isActive: true }]]),
       );
-    svc.presentQuotes = () =>
-      Promise.resolve([{ id: QID, price: 120 }]);
+    svc.presentQuotes = () => Promise.resolve([{ id: QID, price: 120 }]);
     const txUpdate = jest.fn(() => Promise.resolve({ affected: 1 }));
     svc.ds = {
       transaction: async (fn: (tx: Row) => Promise<unknown>) => {
@@ -350,15 +352,15 @@ describe('SR follow-up: updateQuote race + oscillation flood', () => {
 });
 
 describe('SR follow-up: dead chosenQuote is not a price authority', () => {
-  const check = () => {
-    const svc = srSvc() as never as {
-      assertConfirmQuotePrice: (
-        q: Row | null,
-        bookingPrice: number | null,
-        productPrice: number,
-      ) => void;
-    };
-    return svc.assertConfirmQuotePrice.bind(svc);
+  type CheckFn = (
+    q: Row | null,
+    bookingPrice: number | null,
+    productPrice: number,
+  ) => void;
+  const check = (): CheckFn => {
+    const svc = srSvc();
+    const fn = svc.assertConfirmQuotePrice as CheckFn;
+    return fn.bind(svc);
   };
   const live = {
     id: QID,
@@ -367,9 +369,7 @@ describe('SR follow-up: dead chosenQuote is not a price authority', () => {
     createdAt: new Date(),
   };
   it('withdrawn quote price cannot confirm a booking', () => {
-    expect(() =>
-      check()({ ...live, status: 'withdrawn' }, 100, 150),
-    ).toThrow();
+    expect(() => check()({ ...live, status: 'withdrawn' }, 100, 150)).toThrow();
   });
   it('expired open quote price cannot confirm a booking', () => {
     expect(() =>
@@ -451,7 +451,12 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
       name: 'متقدم',
       status: 'review',
     };
-    const job: Row = { id: JID, vendorId: VID, title: 'وظيفة', status: 'open' };
+    const job: Row = {
+      id: JID,
+      vendorId: VID,
+      title: 'وظيفة',
+      status: 'open',
+    };
     svc.apps = {
       findOne: () => Promise.resolve({ ...app }),
       update: jest.fn(() => Promise.resolve({ affected: 1 })),
@@ -506,9 +511,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
       upd(AID, { id: VOWNER, role: 'vendor' }, { status: 'accepted' }),
     ).rejects.toThrow();
     expect(txUpdate).not.toHaveBeenCalled();
-    expect(
-      (svc.apps as Row).update as jest.Mock,
-    ).not.toHaveBeenCalled();
+    expect((svc.apps as Row).update as jest.Mock).not.toHaveBeenCalled();
   });
 });
 
