@@ -4010,8 +4010,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (
       v.status === 'approved' &&
       hasReservedOfficialName(v.nameAr) &&
-      (v.nameAr !== _identityBefore.nameAr ||
-        v.categoryId !== _categoryBefore)
+      (v.nameAr !== _identityBefore.nameAr || v.categoryId !== _categoryBefore)
     ) {
       const finalCat = await this.cats.findOne({
         where: { id: v.categoryId },

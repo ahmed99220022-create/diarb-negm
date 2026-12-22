@@ -322,7 +322,7 @@ describe('P1-N2 public resource visibility is type-aware', () => {
     // sections7-proof live DB: quoted orderBy broke the distinct-
     // alias pagination subquery (500 on GET /resources).
     expect(commerce).toContain(".orderBy('r.createdAt', 'ASC')");
-    expect(commerce).not.toContain('.orderBy(\'r."createdAt"\', \'ASC\')');
+    expect(commerce).not.toContain(".orderBy('r.\"createdAt\"', 'ASC')");
   });
 });
 
