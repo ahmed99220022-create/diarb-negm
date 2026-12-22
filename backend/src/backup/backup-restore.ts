@@ -366,7 +366,7 @@ async function ensureActionIdempotencyTableInner(
     }>
   >(
     `SELECT c.relrowsecurity AS rls,
-            (SELECT array_agg(a.attname ORDER BY k.ord)
+            (SELECT array_agg(a.attname::text ORDER BY k.ord)
                FROM pg_constraint con
                JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                  ON true
