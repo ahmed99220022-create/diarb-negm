@@ -60,7 +60,10 @@ export async function withParentRowsAlive<T>(
     (ds as { isInitialized?: boolean }).isInitialized !== true ||
     typeof ds.transaction !== 'function'
   ) {
-    return fn(null, parents.map(() => null));
+    return fn(
+      null,
+      parents.map(() => null),
+    );
   }
   const order = [...refs].sort((a, b) => {
     const ka = `${(a.entity as { name?: string }).name ?? ''}:${a.id}`;
@@ -79,7 +82,7 @@ export async function withParentRowsAlive<T>(
       if (!row) throw p.missing();
       // Map back to the caller's original index (refs may be a
       // filtered subset of parents).
-      locked[parents.indexOf(p)] = row as Record<string, unknown>;
+      locked[parents.indexOf(p)] = row;
     }
     return fn(tx, locked);
   });

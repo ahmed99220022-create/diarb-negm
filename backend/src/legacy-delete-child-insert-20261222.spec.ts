@@ -173,8 +173,7 @@ describe('parent-row-lock helper', () => {
     const findOne = jest.fn(() => Promise.resolve(null));
     const ds = {
       isInitialized: true,
-      transaction: (cb: (tx: unknown) => Promise<unknown>) =>
-        cb({ findOne }),
+      transaction: (cb: (tx: unknown) => Promise<unknown>) => cb({ findOne }),
     };
     const insert = jest.fn(() => Promise.resolve('inserted'));
     await expect(
@@ -182,7 +181,7 @@ describe('parent-row-lock helper', () => {
         ds as never,
         [
           {
-            entity: Category as never,
+            entity: Category,
             id: TARGET,
             missing: () => new Error('gone'),
           },
@@ -208,13 +207,12 @@ describe('parent-row-lock helper', () => {
         ds as never,
         [
           {
-            entity: Category as never,
+            entity: Category,
             id: TARGET,
             missing: () => new Error('gone'),
           },
         ],
-        (tx, locked) =>
-          Promise.resolve({ inTx: !!tx, parent: locked[0]?.id }),
+        (tx, locked) => Promise.resolve({ inTx: !!tx, parent: locked[0]?.id }),
       ),
     ).resolves.toEqual({ inTx: true, parent: TARGET });
   });
@@ -235,31 +233,30 @@ describe('parent-row-lock helper', () => {
       ds as never,
       [
         {
-          entity: Employee as never,
+          entity: Employee,
           id: OTHER,
           missing: () => new Error('gone'),
         },
         {
-          entity: Department as never,
+          entity: Department,
           id: TARGET,
           missing: () => new Error('gone'),
         },
       ],
       () => Promise.resolve('ok'),
     );
-    expect(seen).toEqual([
-      `Department:${TARGET}`,
-      `Employee:${OTHER}`,
-    ]);
+    expect(seen).toEqual([`Department:${TARGET}`, `Employee:${OTHER}`]);
   });
 
   it('unit fake without initialized ds runs unlocked (legacy repos)', async () => {
     await expect(
       withParentRowsAlive(
-        { transaction: () => Promise.reject(new Error('must not open')) } as never,
+        {
+          transaction: () => Promise.reject(new Error('must not open')),
+        } as never,
         [
           {
-            entity: Category as never,
+            entity: Category,
             id: TARGET,
             missing: () => new Error('gone'),
           },
@@ -352,10 +349,7 @@ describe('legacy delete child-insert guards', () => {
     svc.ds = makeDs(t.tx);
     await expect(
       (
-        svc.deleteDeliveryCompany as (
-          a: string,
-          b: unknown,
-        ) => Promise<Row>
+        svc.deleteDeliveryCompany as (a: string, b: unknown) => Promise<Row>
       ).call(svc, TARGET, actor),
     ).rejects.toThrow();
     expect(t.deleted).toEqual([]);
@@ -371,23 +365,28 @@ describe('legacy delete child-insert guards', () => {
 
   it('applyJob: job deleted under the share lock -> refuse, no insert', async () => {
     const svc = baseSvc(JobsService.prototype);
-    const j = { id: TARGET, vendorId: VENDOR, title: 'وظيفة', companyName: 'x' };
+    const j = {
+      id: TARGET,
+      vendorId: VENDOR,
+      title: 'وظيفة',
+      companyName: 'x',
+    };
     svc.jobs = repo(j);
     svc.vendors = repo({ id: VENDOR, ownerId: OWNER, status: 'approved' });
     svc.vendorMayPublishJobs = () => true;
     svc.assertJobVendorEligible = () => Promise.resolve(undefined);
     const appsSave = jest.fn((x: Row) => Promise.resolve(x));
     svc.apps = repo(null, { save: appsSave });
-    svc.users = repo({ ...otherRow, phone: '01012345678', fullName: 'Synthetic' });
+    svc.users = repo({
+      ...otherRow,
+      phone: '01012345678',
+      fullName: 'Synthetic',
+    });
     const t = makeTx({ locked: new Map([[Job, null]]) });
     svc.ds = makeDs(t.tx, true);
     await expect(
       (
-        svc.applyJob as (
-          a: string,
-          b: unknown,
-          c: unknown,
-        ) => Promise<Row>
+        svc.applyJob as (a: string, b: unknown, c: unknown) => Promise<Row>
       ).call(
         svc,
         TARGET,
@@ -409,11 +408,7 @@ describe('legacy delete child-insert guards', () => {
     svc.ds = makeDs(t.tx, true);
     await expect(
       (
-        svc.assignRole as (
-          a: string,
-          b: unknown,
-          c: unknown,
-        ) => Promise<Row>
+        svc.assignRole as (a: string, b: unknown, c: unknown) => Promise<Row>
       ).call(svc, OTHER, { customRoleId: TARGET }, actor),
     ).rejects.toThrow();
     expect(userSave).not.toHaveBeenCalled();
