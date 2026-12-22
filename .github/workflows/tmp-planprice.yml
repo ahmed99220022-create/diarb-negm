@@ -12,9 +12,5 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: money lock impl
-        run: sed -n '1440,1560p' backend/src/people/people.module.ts
-      - name: subscription terms ensure pattern
-        run: sed -n '5590,5760p' backend/src/people/people.module.ts
-      - name: migrations dir
-        run: ls backend/migrations 2>/dev/null | tail -n 40; ls backend/src/migrations 2>/dev/null | tail -n 40; grep -rn 'plan_price_history' backend/migrations backend/src/migrations 2>/dev/null | head -n 40; true
+      - name: locate money lock helpers
+        run: grep -rn 'withAdvisoryMoneyLock\|joinMoneyTx\|currentMoneyEm' backend/src --include='*.ts' | grep -v spec | head -n 40; true
