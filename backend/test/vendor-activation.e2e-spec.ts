@@ -74,6 +74,37 @@ function mustRow<T>(row: T | undefined): T {
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
+// P2-2: run-daily-job / run-commission-reminders refuse FUTURE dates
+// by design (a future sweep suspended vendors before their time).
+// Time travel in this spec therefore backdates the synthetic rows in
+// the throwaway DB and runs the job for TODAY — the guard is never
+// relaxed. DATABASE_URL is jest-only (run-e2e.sh); missing = loud
+// failure, never a silent skip.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: ApiRow[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: { connectionString?: string }) => PgClient;
+async function dbUpdate(sql: string, params: unknown[]): Promise<void> {
+  if (!process.env.DATABASE_URL)
+    throw new Error('DATABASE_URL env var is required for backdating');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { Client } = require('pg') as { Client: PgClientCtor };
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    const r = await client.query(sql, params);
+    if (r.rowCount !== 1)
+      throw new Error(`backdating touched ${r.rowCount} rows: ${sql}`);
+  } finally {
+    await client.end();
+  }
+}
+
 async function get(path: string) {
   const res = await fetch(BASE + path);
   const body = (await res.json().catch(() => ({}))) as ApiRow;
@@ -779,7 +810,14 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmtId),
     ).toBe(false);
     // بعد 8 أيام: تصعيد واحد للمالك، والتاجر لسه معتمَد (بلا إيقاف).
-    const r8 = await runReminders(String(shiftDays(String(today), 8)));
+    // P2-2: الكشف يرجع 8 أيام في DB الـsynthetic والسويب لليوم.
+    await dbUpdate(
+      `UPDATE commission_statements
+          SET "createdAt" = now() - interval '8 days'
+        WHERE id = $1`,
+      [stmtId],
+    );
+    const r8 = await runReminders(String(today));
     expect(Number(r8.escalated)).toBeGreaterThanOrEqual(1);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmtId),
@@ -805,7 +843,13 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const stmts2 = await listStatements(v2.id);
     expect(stmts2).toHaveLength(1);
     const stmt2Id = stmts2[0].id;
-    await runReminders(String(shiftDays(String(today), 8)));
+    await dbUpdate(
+      `UPDATE commission_statements
+          SET "createdAt" = now() - interval '8 days'
+        WHERE id = $1`,
+      [stmt2Id],
+    );
+    await runReminders(String(today));
     expect(
       hasBell(
         await bells(delegate.token),
@@ -847,6 +891,24 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
       false,
     );
     expect(await vendorStatus(v.id)).toBe('approved');
+    // P2-2 pin: المستقبل مرفوض 400 في المهمة والسويب — الحارس مقصود
+    // والسفر بالزمن في الـspecs بالـbackdating بس.
+    const futureJob = await req(
+      'POST',
+      '/subscriptions/admin/run-daily-job',
+      admin,
+      { date: shiftDays(String(cairoToday()), 1) },
+    );
+    expect(futureJob.status).toBe(400);
+    expect(String(futureJob.body.message ?? '')).toContain('المستقبل');
+    const futureSweep = await req(
+      'POST',
+      '/subscriptions/admin/run-commission-reminders',
+      admin,
+      { date: shiftDays(String(cairoToday()), 1) },
+    );
+    expect(futureSweep.status).toBe(400);
+    expect(String(futureSweep.body.message ?? '')).toContain('المستقبل');
   });
 
   // ——— مصفوفة الدفع الكاملة أ/ب/ج (توضيح أحمد 2026-12-09) ———
@@ -979,10 +1041,14 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     ).toBe(true);
     const p = await tryProduct(ownerTok, pending.id, restCat.id);
     expect([200, 201]).toContain(p.status);
-    // انتهاء التجربة (المهمة اليومية بتاريخ بعد النهاية).
-    const after = shiftDays(String(cairoToday()), 4);
+    // انتهاء التجربة: نهاية التجربة ترجع لامبارح في DB الـsynthetic
+    // والمهمة اليومية تشتغل لليوم (P2-2: لا تاريخ مستقبلي).
+    await dbUpdate(
+      `UPDATE vendors SET "trialEndsAt" = $2::date WHERE id = $1`,
+      [pending.id, shiftDays(String(cairoToday()), -1)],
+    );
     const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: after,
+      date: cairoToday(),
     });
     expect([200, 201]).toContain(job.status);
     const a = await activationView(pending.id, ownerTok);
@@ -1034,8 +1100,12 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const ownerTok = await login(owner.phone);
     const p = await tryProduct(ownerTok, pending.id, restCat.id);
     expect([200, 201]).toContain(p.status);
+    await dbUpdate(
+      `UPDATE vendors SET "trialEndsAt" = $2::date WHERE id = $1`,
+      [pending.id, shiftDays(String(cairoToday()), -1)],
+    );
     const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: shiftDays(String(cairoToday()), 3),
+      date: cairoToday(),
     });
     expect([200, 201]).toContain(job.status);
     const a = await activationView(pending.id, ownerTok);
@@ -1076,8 +1146,17 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     expect(String(view.subscriptionPaidUntil || '')).toBe(
       addCalMonth(String(eff), 1),
     );
+    // P2-2: تاريخ التنفيذ يرجع لليوم في DB الـsynthetic بدل تشغيل
+    // المهمة بتاريخ مستقبلي؛ الدفع المبكر وpaidUntil كما هما.
+    await dbUpdate(
+      `UPDATE vendors
+          SET "pendingTerms" = jsonb_set(
+            "pendingTerms", '{effectiveDate}', to_jsonb($2::text))
+        WHERE id = $1 AND "pendingTerms" IS NOT NULL`,
+      [v.id, cairoToday()],
+    );
     const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: eff,
+      date: cairoToday(),
     });
     expect([200, 201]).toContain(job.status);
     const a = await activationView(v.id, v.ownerToken);
@@ -1102,8 +1181,15 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
       },
     );
     expect([200, 201]).toContain(ch.status);
+    await dbUpdate(
+      `UPDATE vendors
+          SET "pendingTerms" = jsonb_set(
+            "pendingTerms", '{effectiveDate}', to_jsonb($2::text))
+        WHERE id = $1 AND "pendingTerms" IS NOT NULL`,
+      [v.id, shiftDays(String(cairoToday()), -1)],
+    );
     const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: shiftDays(String(eff), 1),
+      date: cairoToday(),
     });
     expect([200, 201]).toContain(job.status);
     const a = await activationView(v.id, v.ownerToken);

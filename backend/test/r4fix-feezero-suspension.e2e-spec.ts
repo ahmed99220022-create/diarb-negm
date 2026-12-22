@@ -79,6 +79,34 @@ const dateArT = (iso: string) => {
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
+// P2-2: run-daily-job refuses FUTURE dates by design. Time travel
+// backdates the synthetic rows and runs the job for TODAY — the
+// guard is never relaxed. Missing DATABASE_URL = loud failure.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: ApiBody[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: { connectionString?: string }) => PgClient;
+async function dbUpdate(sql: string, params: unknown[]): Promise<void> {
+  if (!process.env.DATABASE_URL)
+    throw new Error('DATABASE_URL env var is required for backdating');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { Client } = require('pg') as { Client: PgClientCtor };
+  const client = new Client({ connectionString: process.env.DATABASE_URL });
+  await client.connect();
+  try {
+    const r = await client.query(sql, params);
+    if (r.rowCount !== 1)
+      throw new Error(`backdating touched ${r.rowCount} rows: ${sql}`);
+  } finally {
+    await client.end();
+  }
+}
+
 async function req(
   method: string,
   path: string,
@@ -387,8 +415,15 @@ describe('r4fix feezero + suspension D420/D421', () => {
     expect(fresh.owner).toHaveLength(1);
     expect(fresh.payEmp).toHaveLength(1);
 
+    await dbUpdate(
+      `UPDATE vendors
+          SET "pendingTerms" = jsonb_set(
+            "pendingTerms", '{effectiveDate}', to_jsonb($2::text))
+        WHERE id = $1 AND "pendingTerms" IS NOT NULL`,
+      [vendor.id, cairoToday()],
+    );
     const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: eff,
+      date: cairoToday(),
     });
     expect([200, 201]).toContain(job.status);
     view = await activation(vendor.id, owner.token);
@@ -547,8 +582,12 @@ describe('r4fix feezero + suspension D420/D421', () => {
     expect(
       (await activation(trialVendor.id, trialOwner.token)).activationState,
     ).toBe('trial');
+    await dbUpdate(
+      `UPDATE vendors SET "trialEndsAt" = $2::date WHERE id = $1`,
+      [trialVendor.id, shiftDays(cairoToday(), -1)],
+    );
     const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: shiftDays(cairoToday(), 3),
+      date: cairoToday(),
     });
     expect([200, 201]).toContain(job.status);
     const tView = await activation(trialVendor.id, trialOwner.token);
