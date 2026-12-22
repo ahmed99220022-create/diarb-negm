@@ -268,6 +268,20 @@ def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
     print(("PASS " if cond else "FAIL ") + name + ((" | " + str(detail)[:220]) if detail else ""))
 
+# psql helper, defined early: the F2 established-vendor fixture
+# (Python FULL P2) needs it before the Round-4 section, where the
+# identical definition below re-binds it. Same DB/port/host/env
+# resolution as that definition — keep the two in sync.
+import subprocess as _subprocess_early
+def psql(q):
+    db = os.environ.get("DB_NAME") or os.environ.get("E2E_DB", "diarbnegm")
+    port = os.environ.get("PGPORT") or os.environ.get("DB_PORT", "5432")
+    host = os.environ.get("PGHOST") or os.environ.get("DB_HOST", "localhost")
+    env = {"PGPASSWORD": os.environ.get("PGPASSWORD", "diarbnegm_dev"), "PATH": os.environ.get("PATH", "") + ":/var/tmp/pgw1-bin/bin:/usr/bin:/bin:/usr/local/bin"}
+    r = _subprocess_early.run(["psql", "-h", host, "-p", port, "-U", "diarbnegm", "-d", db, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
+    return r.stdout.strip()
+
 # Legacy destructive-confirm contract: DELETE /admin/users/:id (and
 # POST /admin/reset, see _r64_reset) require {confirmText: 'احذف',
 # previewHash} where previewHash comes from the matching preview GET
