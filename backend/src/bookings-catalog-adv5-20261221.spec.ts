@@ -142,8 +142,44 @@ describe('ADV5 bookings/orders source contracts', () => {
     expect(src).toContain('assertUserBookingCaps(user.id, tx)');
   });
   it('P2-5 single order read slims receipts, hides idempotency key', () => {
-    expect(src).toContain("receiptPhotoUrl: 'hasReceiptPhoto'");
-    expect(src).toContain('idempotencyKey: undefined');
+    // Stale literal: `idempotencyKey: undefined` was superseded by
+    // the depths presenter allowlist — presentOrder never spreads
+    // the entity, and the key/fingerprint are in NO viewer list
+    // (stronger: a new column leaks to nobody until listed). The
+    // single read additionally slims every heavy receipt photo.
+    const presentStart = src.indexOf('private presentOrder(');
+    const listStart = src.indexOf('private async presentOrders(');
+    const singleStart = src.indexOf('private async presentOrderLoaded(');
+    const singleEnd = src.indexOf(
+      '// ---------------- ORDERS ----------------',
+      singleStart,
+    );
+    expect(presentStart).toBeGreaterThan(-1);
+    expect(listStart).toBeGreaterThan(presentStart);
+    expect(singleStart).toBeGreaterThan(listStart);
+    expect(singleEnd).toBeGreaterThan(singleStart);
+    const present = src.slice(presentStart, listStart);
+    const single = src.slice(singleStart, singleEnd);
+    expect(present).toContain('...pickFields(o, ORDER_FIELDS[viewer]),');
+    expect(present).not.toContain('...o,');
+    expect(present).not.toContain('idempotencyKey:');
+    expect(present).not.toContain('idempotencyFingerprint:');
+    expect(single).toContain('return slimHeavyFields(');
+    expect(single).toContain("rxImageDataUrl: 'hasRxImage',");
+    expect(single).toContain("receiptPhotoUrl: 'hasReceiptPhoto',");
+    expect(single).toContain(
+      "purchaseReceiptPhotoUrl: 'hasPurchaseReceiptPhoto',",
+    );
+    const allow = read('presenter-allowlist.ts');
+    const commonStart = allow.indexOf('const ORDER_COMMON = [');
+    const fieldsEnd = allow.indexOf('export const ORDER_HISTORY_FIELDS');
+    expect(commonStart).toBeGreaterThan(-1);
+    expect(fieldsEnd).toBeGreaterThan(commonStart);
+    const orderLists = allow.slice(commonStart, fieldsEnd);
+    expect(orderLists).not.toContain("'idempotencyKey'");
+    expect(orderLists).not.toContain("'idempotencyFingerprint'");
+    expect(orderLists).not.toContain("'rxImageDataUrl'");
+    expect(orderLists).toContain('guest: [],');
   });
 });
 
@@ -178,9 +214,7 @@ describe('ADV5 catalog source contracts', () => {
     // recomputes it and requires that server record for this actor.
     const previewStart = src.indexOf('async previewImportProducts(');
     const confirmStart = src.indexOf('async importProducts(');
-    const confirmEnd = src.indexOf(
-      'private async storeImportPreviewRecord(',
-    );
+    const confirmEnd = src.indexOf('private async storeImportPreviewRecord(');
     expect(previewStart).toBeGreaterThan(-1);
     expect(confirmStart).toBeGreaterThan(previewStart);
     expect(confirmEnd).toBeGreaterThan(confirmStart);
@@ -198,13 +232,56 @@ describe('ADV5 catalog source contracts', () => {
     expect(confirm).toContain('await this.importPreviewRecord(');
     expect(confirm).toContain('previewRecord.actorId !== ownerId');
     expect(confirm).toContain(
-      'options.onlyRows !== undefined && options.onlyRows.length === 0',
+      'options?.onlyRows !== undefined && options.onlyRows.length === 0',
     );
     expect(confirm).toContain('الصفوف المختارة كلها فيها أخطاء');
   });
   it('P2-10 undo cleanup + audit', () => {
-    expect(src).toContain("action: 'product.import_undo'");
-    expect(src).toContain('cleanupProductPhoto(prodImage');
+    // Stale literals: the audit action is `product.import_undone`
+    // (past tense) and cleanup runs on the collected deleted-photo
+    // urls after the transaction, not `cleanupProductPhoto(prodImage`.
+    // Pin the whole undo contract, scoped to its own segment:
+    // permission + frozen gate, own recorded batch inside 30 days,
+    // advisory + row locks, edited/referenced rows skipped, audit
+    // fail-closed inside the tx, cleanup only for deleted photos.
+    const start = src.indexOf('async undoImportProducts(');
+    const end = src.indexOf('private async presentProductRows', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const undo = src.slice(start, end);
+    expect(undo).toContain(
+      "teamHasProductPerm(ownerId, vendorId, 'products.delete')",
+    );
+    expect(undo).toContain('if (!isAdmin && isActivityFrozen(v))');
+    expect(undo).toContain('rec.vendorId !== vendorId');
+    expect(undo).toContain('30 * 24 * 3600_000');
+    expect(undo).toContain('product-import:${vendorId}');
+    expect(undo).toContain('FOR UPDATE');
+    expect(undo).toContain('const edited = snap');
+    expect(undo).toContain(
+      'countRefs(OrderItem as never, { productId: prodId })',
+    );
+    expect(undo).toContain('countRefs(Favorite as never, {');
+    expect(undo).toContain('deleted.push(prodId);');
+    expect(undo).toContain('photos.push(prod.imageUrl);');
+    expect(undo).toContain("if (typeof auditRepo?.save !== 'function')");
+    expect(undo).toContain('actorId: ownerId,');
+    expect(undo).toContain("action: 'product.import_undone',");
+    expect(undo).not.toContain("action: 'product.import_undo',");
+    expect(undo).toContain(
+      'details: { batchId, deletedCount: deleted.length, skipped },',
+    );
+    expect(undo).toContain('undoneAt: new Date().toISOString(),');
+    expect(undo).toContain('for (const url of photos)');
+    expect(undo).toContain(
+      'await this.cleanupProductPhoto(url, [v.ownerId, ownerId]);',
+    );
+    expect(undo.indexOf('photos.push(prod.imageUrl);')).toBeLessThan(
+      undo.indexOf("action: 'product.import_undone',"),
+    );
+    expect(undo.indexOf("action: 'product.import_undone',")).toBeLessThan(
+      undo.indexOf('for (const url of photos)'),
+    );
   });
   it('P2-12 copy stock 0 + category lock + 23505 mapping', () => {
     expect(src).toContain('stock: 0,');
