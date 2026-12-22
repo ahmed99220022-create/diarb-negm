@@ -1506,7 +1506,7 @@ export class PushService {
   // and shed (reject) past the cap instead of stacking unbounded
   // pending promises in memory. FIFO: slots hand off in order.
   private directWaiters: Array<{
-    resolve: () => void;
+    resolve: (granted: boolean) => void;
     reject: (e: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
@@ -1938,7 +1938,15 @@ export class PushService {
       }
       void this.whatsapp
         .sendNotification(userId, whatsappJob.title, whatsappJob.body, waOpts)
-        .then(() => recordOpsOutcome('whatsapp', true))
+        .then((res) => {
+          // Stage5 reliability audit: sendNotification RESOLVES
+          // {ok:false, skipped|error} for disabled/muted/failed —
+          // recording success on any resolve made a disabled/
+          // failed WhatsApp channel look healthy. Skipped is
+          // neither success nor failure; a send error is failure.
+          if (res?.ok) recordOpsOutcome('whatsapp', true);
+          else if (res?.error) recordOpsOutcome('whatsapp', false);
+        })
         .catch((e: unknown) => {
           recordOpsOutcome('whatsapp', false);
           this.logger.warn(
@@ -2079,7 +2087,13 @@ export class PushService {
   }> {
     const cap = sanitizeBoundedInt(process.env.PUSH_DIRECT_CONCURRENCY, 16, 64);
     if (this.directClosed) throw new Error('push service shutting down');
-    if (this.directRunning >= cap || this.directWaiters.length > 0) {
+    // Union: reliability8 bounded waiters (cap + wait deadline,
+    // shed past either) with stage5-reliability slot TRANSFER —
+    // a granted waiter inherits the slot (directRunning
+    // unchanged), so a fresh caller can never steal the freed
+    // slot and push running past the cap; fresh callers queue
+    // behind existing waiters.
+    if (this.directWaiters.length > 0 || this.directRunning >= cap) {
       const waiterCap = sanitizeBoundedInt(
         process.env.PUSH_DIRECT_WAITER_CAP,
         256,
@@ -2094,7 +2108,7 @@ export class PushService {
         10_000,
         60_000,
       );
-      await new Promise<void>((resolve, reject) => {
+      const granted = await new Promise<boolean>((resolve, reject) => {
         const entry = {
           resolve,
           reject,
@@ -2107,9 +2121,13 @@ export class PushService {
         entry.timer.unref?.();
         this.directWaiters.push(entry);
       });
-      if (this.directClosed) throw new Error('push service shutting down');
+      if (!granted || this.directClosed) {
+        if (granted) this.releaseDirectSlot();
+        throw new Error('push service shutting down');
+      }
+    } else {
+      this.directRunning += 1;
     }
-    this.directRunning += 1;
     const work = this.sendToUserDirectInner(userId, payload, opts);
     this.directInFlight.add(work);
     try {
@@ -2129,13 +2147,16 @@ export class PushService {
       throw e;
     } finally {
       this.directInFlight.delete(work);
-      this.directRunning -= 1;
-      const next = this.directWaiters.shift();
-      if (next) {
-        clearTimeout(next.timer);
-        next.resolve();
-      }
+      this.releaseDirectSlot();
     }
+  }
+
+  private releaseDirectSlot(): void {
+    const next = this.directWaiters.shift();
+    if (next) {
+      clearTimeout(next.timer);
+      next.resolve(true); // slot transfers; count unchanged
+    } else this.directRunning -= 1;
   }
 
   /** Reliability7 P1-6: queue.close() finally has a caller, and

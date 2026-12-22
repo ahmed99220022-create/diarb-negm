@@ -761,7 +761,6 @@ export class MailerService {
       this.smtpPass ||
       'diarb-negm-mail-rate-v1';
     const addrKey = `mail-rate:distinct:${day}:${createHmac('sha256', hashKey).update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
-    const claimOwner = randomBytes(12).toString('hex');
     // Notify8 P2-4: opportunistic expiry — mail-rate rows (incl.
     // address fingerprints) must not accumulate forever.
     if (Math.random() < 0.01) {
@@ -796,47 +795,64 @@ export class MailerService {
         ),
       );
     };
-    // Notify8 P2-4: track every step actually taken; ANY failure
-    // mid-reservation releases exactly those steps (the old code
-    // burned the hour bump when the day/claim step threw), and
-    // the distinct-address claim carries an ownership token so
-    // releasing never deletes a concurrent send's claim.
+    // Stage5 reliability audit: every counter/claim taken is
+    // tracked and released on ANY failure path — the old shape
+    // only released on the cap-refusal branches, so a DB error
+    // mid-reserve (after the hour bump, say) leaked the counters
+    // and burned quota for a send that never happened; the
+    // notice-outbox retries then leaked again per attempt.
+    // The distinct-address claim is refcounted (value.n): two
+    // concurrent sends to one address share one distinct slot,
+    // and the slot is freed only when the last holder releases —
+    // the old delete-on-release let a concurrent success go
+    // uncounted when its twin failed first.
     let hourTaken = false;
     let dayTaken = false;
-    let distinctCreated = false;
-    let distinctCountTaken = false;
-    const releaseTaken = async () => {
-      if (distinctCreated) {
-        await q(
-          "DELETE FROM app_config WHERE key = $1 AND value->>'owner' = $2",
-          [addrKey, claimOwner],
-        ).catch(() => undefined);
-        if (distinctCountTaken) await dec(distinctKey);
+    let distinctTaken = false;
+    let addrClaimed = false;
+    let claimedRef = 0;
+    let released = false;
+    const releaseReservation = async (): Promise<void> => {
+      if (released) return;
+      released = true;
+      if (addrClaimed) {
+        const rows = (await q(
+          `UPDATE app_config
+              SET value = jsonb_build_object('n', GREATEST(COALESCE((value->>'n')::int,1)-1,0)),
+                  "updatedAt" = now()
+            WHERE key = $1
+            RETURNING (value->>'n')::int AS n`,
+          [addrKey],
+        ).catch(() => [])) as Array<{ n?: number }>;
+        if (Number(rows?.[0]?.n ?? 0) <= 0) {
+          await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
+            () => undefined,
+          );
+          // Whoever drops the refcount to zero frees the slot,
+          // even if a twin holder took the distinct bump.
+          if (distinctTaken || claimedRef > 1) await dec(distinctKey);
+        }
       }
       if (dayTaken) await dec(dayKey);
       if (hourTaken) await dec(hourKey);
     };
     try {
-      const hourN = await bump(hourKey);
-      hourTaken = true;
-      if (hourN > hourCap) throw capError();
-      const dayN = await bump(dayKey);
-      dayTaken = true;
-      if (dayN > dayCap) throw capError();
-      const claimed = (await q(
-        `INSERT INTO app_config (key, value, description)
-         VALUES ($1, jsonb_build_object('n', 1, 'owner', $2::text), 'mail distinct address')
-         ON CONFLICT (key) DO NOTHING RETURNING key`,
-        [addrKey, claimOwner],
-      )) as unknown[];
-      distinctCreated = claimed.length > 0;
-      if (distinctCreated) {
+         VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
+         ON CONFLICT (key) DO UPDATE
+           SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,1)+1),
+               "updatedAt" = now()
+         RETURNING (value->>'n')::int AS n`,
+        [addrKey],
+      )) as Array<{ n?: number }>;
+      addrClaimed = true;
+      claimedRef = Number(claimed?.[0]?.n ?? 1);
+      if (claimedRef === 1) {
         const distinctN = await bump(distinctKey);
-        distinctCountTaken = true;
+        distinctTaken = true;
         if (distinctN > dayCap) throw capError();
       }
     } catch (e) {
-      await releaseTaken();
+      await releaseReservation();
       if (e instanceof ServiceUnavailableException) throw e;
       // Cap store unreachable: fail closed for real transports —
       // an unbounded mail flood burns the owner's Gmail quota.
@@ -845,7 +861,7 @@ export class MailerService {
       );
       throw capError();
     }
-    return releaseTaken;
+    return releaseReservation;
   }
 
   /** Reliability7 P2-4: caps are bounded — negative/huge env can
