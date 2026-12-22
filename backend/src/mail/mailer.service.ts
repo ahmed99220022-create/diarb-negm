@@ -765,7 +765,7 @@ export class MailerService implements OnModuleDestroy {
       // halving the effective cap without a DataSource and leaving
       // an id-less entry quota release could not target. The
       // in-memory reservation is the count; nothing more to take.
-      return async () => undefined;
+      return () => Promise.resolve();
     }
     // bind()/call() return `any` in the TS lib; the guard above
     // proved ds.query is a function, so narrow it once here and

@@ -338,7 +338,9 @@ describe('final-security — distributed lock fails closed', () => {
     process.env.SCHEDULER_LOCK = 'off';
     const ds = fakeDs((sql) =>
       Promise.resolve(
-        sql.includes('unlock') ? [{ unlocked: true }] : [{ locked: true }],
+        sql.includes('unlock')
+          ? [{ unlocked: true }]
+          : [{ locked: true, token: 1 }], // token: fencing bump RETURNING
       ),
     );
     const withDs = new SubscriptionSchedulerService(
@@ -360,7 +362,9 @@ describe('final-security — distributed lock fails closed', () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const ds = fakeDs((sql) => {
       if (sql.includes('pg_try_advisory_lock'))
-        return Promise.resolve([{ locked: true }]);
+        return Promise.resolve([{ locked: true, token: 1 }]);
+      if (sql.includes('scheduler_fencing_tokens'))
+        return Promise.resolve([{ token: 1 }]);
       if (sql.includes('pg_advisory_unlock'))
         return Promise.resolve([{ unlocked: false }]);
       return Promise.resolve([]);

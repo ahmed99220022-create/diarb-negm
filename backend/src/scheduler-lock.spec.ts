@@ -11,7 +11,9 @@ function fakeDs(locked: boolean, fail = false) {
         fail ? Promise.reject(new Error('pooler down')) : Promise.resolve(),
       query: (sql: string): Promise<Array<{ locked: boolean }>> => {
         queries.push(sql);
-        return Promise.resolve([{ locked }]);
+        // token: fencing bump INSERT ... RETURNING token reads rows[0].token;
+        // without it the bump now fails closed (stage6 audit).
+        return Promise.resolve([{ locked, token: 1 }]);
       },
       release: (): Promise<undefined> => Promise.resolve(undefined),
     }),

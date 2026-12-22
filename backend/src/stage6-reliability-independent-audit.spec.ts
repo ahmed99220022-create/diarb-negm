@@ -25,19 +25,20 @@ function gmailMailer(sendStatus: number): MailerService {
   process.env.GMAIL_CLIENT_SECRET = 'synthetic-secret';
   process.env.GMAIL_REFRESH_TOKEN = 'synthetic-refresh';
   delete process.env.MAIL_HOST;
-  globalThis.fetch = jest.fn(async (url: string) => {
+  globalThis.fetch = jest.fn((url: string) => {
     if (String(url).includes('oauth2.googleapis.com')) {
-      return {
+      return Promise.resolve({
         ok: true,
         status: 200,
-        json: async () => ({ access_token: 'synthetic', expires_in: 3600 }),
-      } as Response;
+        json: () =>
+          Promise.resolve({ access_token: 'synthetic', expires_in: 3600 }),
+      } as Response);
     }
-    return {
+    return Promise.resolve({
       ok: sendStatus < 300,
       status: sendStatus,
-      json: async () => ({}),
-    } as Response;
+      json: () => Promise.resolve({}),
+    } as Response);
   }) as unknown as typeof fetch;
   return new MailerService(undefined);
 }
@@ -65,9 +66,9 @@ describe('mail quota / outbox (stage6 audit)', () => {
     expect(priv.sendLog.length).toBe(1); // reservation kept
     expect(mailer.noticeOutboxSize()).toBe(0); // no duplicate retry
     // token refresh + exactly ONE send attempt (no ambiguous retry)
-    const calls = (globalThis.fetch as jest.Mock).mock.calls.map((c) =>
-      String(c[0]),
-    );
+    const calls = (
+      globalThis.fetch as unknown as jest.Mock
+    ).mock.calls.map((c: unknown[]) => String(c[0]));
     expect(calls.filter((u) => u.includes('messages/send'))).toHaveLength(1);
   });
 
