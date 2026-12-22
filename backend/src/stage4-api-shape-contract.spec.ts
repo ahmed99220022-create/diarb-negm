@@ -40,7 +40,11 @@ describe('stage4 API shape contract', () => {
   it('listResources public gate mirrors resourcePubliclyVisible (gov/news hidden)', () => {
     const i = commerce.indexOf('async listResources(');
     const body = commerce.slice(i, i + 7000);
-    expect(body).toMatch(/c\.slug NOT IN \(\\'government\\', \\'news\\'\)/);
+    // Stage6 union: HEAD parameterises the directory slugs
+    // (c.slug NOT IN (:...dirSlugs) with government/news bound) —
+    // same exclusion, stricter than the literal form.
+    expect(body).toMatch(/c\.slug NOT IN \(:\.\.\.dirSlugs\)/);
+    expect(body).toContain("dirSlugs: ['government', 'news']");
     expect(body).toContain('v.status = :approved');
     expect(body).toContain('activityFrozen');
   });
