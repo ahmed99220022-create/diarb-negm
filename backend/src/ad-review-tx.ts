@@ -86,9 +86,14 @@ async function healLedger(
   let changed = false;
   if (LEDGER_BEARING.includes(status)) {
     const rows = await payments.find({ where: { adId: ad.id } });
+    // Stage5 money audit: heal must not be weaker than the
+    // approval gate (ops A2-05) — a partial payment (paidAmount
+    // below the package price) never books verified revenue via
+    // same-status re-review, which runs before that gate.
     const paid =
       ad.paidAmount != null &&
       Number(ad.paidAmount) > 0 &&
+      Number(ad.paidAmount) >= Number(ad.price ?? 0) &&
       (!!ad.receiptNumber ||
         (ad.paymentMethod === 'card_gateway' &&
           ad.paymentStatus === 'verified') ||
