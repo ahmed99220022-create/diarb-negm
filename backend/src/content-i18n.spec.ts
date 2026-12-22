@@ -104,7 +104,7 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     expect(detectContentLang('Kofta')).toBe('en');
   });
 
-  it('Notify7 P1-2: تعديل الأصل يجدّد التوأم ولا يعرض stale كحالي', () => {
+  it('تعديل الأصل: اليدوي يفضل stale (لا يُمسح) والمولد يتجدد', () => {
     const out = resolveBilingualUpdate(
       'كفتة',
       'My Special Kofta',
@@ -112,7 +112,9 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
       'My Special Kofta',
     );
     expect(out.ar).toBe('فراخ');
-    expect(out.en).not.toBe('My Special Kofta');
+    // Manual twin kept in storage; lifecycle marks it stale and
+    // the read path masks it to original + language label.
+    expect(out.en).toBe('My Special Kofta');
     // إنجليزي مولد: يتجدد مع الأصل.
     expect(
       resolveBilingualUpdate('كفتة', 'Kofta', 'فراخ مشوية', 'Kofta'),
@@ -169,6 +171,40 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
       ar: 'توصيل سريع 123',
       en: ensureLocalTranslation('توصيل سريع 123', 'en'),
     });
+  });
+
+  it('manual EN edit never back-translates over the Arabic original', () => {
+    // Regression (e2e-rest manual candidate): nameAr original whose
+    // generated English round-trips byte-identically was misread as
+    // a generated twin, so a manual nameEn edit overwrote nameAr
+    // with its back-translation and lifecycle recorded manual=false.
+    const product: Record<string, unknown> = {
+      nameAr: 'كفتة مشوية',
+      nameEn: 'House Grilled Kofta Special',
+    };
+    applyContentI18n(product, {
+      nameAr: 'كفتة مشوية',
+      nameEn: 'Grilled Kofta',
+    });
+    expect(product.nameAr).toBe('كفتة مشوية');
+    expect(product.nameEn).toBe('House Grilled Kofta Special');
+    // Source edit after the manual edit: manual text kept (stale),
+    // original is the new Arabic literal.
+    const edited: Record<string, unknown> = {
+      nameAr: 'كفتة على الفحم',
+      nameEn: 'House Grilled Kofta Special',
+    };
+    applyContentI18n(edited, {
+      nameAr: 'كفتة مشوية',
+      nameEn: 'House Grilled Kofta Special',
+    });
+    expect(edited.nameAr).toBe('كفتة على الفحم');
+    expect(edited.nameEn).toBe('House Grilled Kofta Special');
+    // Common expense/subscription vocabulary translates (must
+    // succeed; no failed/null twin for known-domain words).
+    expect(translateArToEn('مصروفات أكل')).toBe('Expenses Food');
+    expect(translateArToEn('اشتراك شهري')).toBe('Subscription Monthly');
+    expect(translateArToEn('اشتراك سنوي')).toBe('Subscription Annual');
   });
 
   it('applyContentI18n: كل أزواج المحتوى، وأسماء الأشخاص بره', () => {

@@ -389,8 +389,14 @@ export class ReviewsService {
     // review row hold the per-vendor advisory lock (submit/delete),
     // so the aggregate always settles on the final table state.
     if (typeof this.ds.query === 'function') {
-      const rows = await this.ds.query<
-        Array<{ ratingCount: number; ratingAvg: string }>
+      // TypeORM ds.query() for UPDATE..RETURNING returns
+      // [rows, affectedCount], NOT the rows array (same quirk
+      // commerce.module documents): reading rows[0].ratingAvg off
+      // the tuple yielded undefined -> 0/0 in every submit and
+      // owner-recompute response while the vendor row itself was
+      // updated correctly.
+      const [rows] = await this.ds.query<
+        [Array<{ ratingCount: number; ratingAvg: string }>, number]
       >(
         `UPDATE vendors v
             SET "ratingCount" = sub.c, "ratingAvg" = sub.a
@@ -433,8 +439,9 @@ export class ReviewsService {
     },
     vendorId: string,
   ) {
-    const rows = await tx.query<
-      Array<{ ratingCount: number; ratingAvg: string }>
+    // Same TypeORM UPDATE..RETURNING tuple as above: [rows, affected].
+    const [rows] = await tx.query<
+      [Array<{ ratingCount: number; ratingAvg: string }>, number]
     >(
       `UPDATE vendors v
           SET "ratingCount" = sub.c, "ratingAvg" = sub.a

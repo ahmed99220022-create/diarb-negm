@@ -667,6 +667,11 @@ const WORDS: Record<string, string> = {
   جنيه: 'EGP',
   عمولة: 'Commission',
   اشتراك: 'Subscription',
+  شهري: 'Monthly',
+  سنوي: 'Annual',
+  مصروفات: 'Expenses',
+  مصاريف: 'Expenses',
+  أكل: 'Food',
   مستحقات: 'Dues',
   مندوب_توصيل: 'Courier',
   مهمة: 'Task',
@@ -1074,7 +1079,7 @@ EN_PHRASES.push(
     .filter(([en]) => en.includes(' '))
     .sort((a, b) => b[0].length - a[0].length),
 );
-export const CONTENT_I18N_DICT_VERSION = '2026-12-21-coverage-2';
+export const CONTENT_I18N_DICT_VERSION = '2026-12-22-manual-rating-1';
 /** Coverage TR-P2-4: expansion-center translation freeze is real.
  *  The freeze service flips this cache (and the subscriber refreshes
  *  it from app_config on every save); while frozen, applyContentI18n
@@ -1735,6 +1740,7 @@ export function resolveBilingualUpdate(
   oldEn: string | null | undefined,
   newAr: string | null | undefined,
   newEn: string | null | undefined,
+  opts?: { arIsOriginal?: boolean },
 ): BilingualPair {
   const oAr = sanitizeContentText(oldAr).trim();
   const oEn = sanitizeContentText(oldEn).trim();
@@ -1777,14 +1783,18 @@ export function resolveBilingualUpdate(
     if (!nAr) return { ar: nEn ? arabicVersionOf(nEn) : '', en: nEn };
     if (detectContentLang(nAr) === 'en')
       return { ar: arabicVersionOf(nAr), en: nAr };
-    // Notify7 P1-2 (supersedes Coverage TR-P1-1 keep-manual): a
-    // kept manual twin was shown to the public as current with no
-    // stale banner — the frontend cannot know it is stale. The
-    // latest edit is the source of truth; the twin regenerates
-    // from it (empty when generation is incomplete, so the
-    // original shows WITH its language label). Editing both
-    // fields in one save still keeps both literals (above).
-    return { ar: nAr, en: englishVersionOf(nAr) };
+    // Manual twin (owner-written, not the generated form of the
+    // old source) is NEVER erased by a source edit: it stays in
+    // storage and the lifecycle marks it stale; the read path
+    // masks a stale twin to the original + its language label
+    // (i18n8), so it is never shown as current either. Only a
+    // GENERATED twin regenerates from the new source (empty when
+    // generation is incomplete -> original + label, never hidden).
+    const enWasManual =
+      !!oEn &&
+      detectContentLang(oEn) === 'en' &&
+      oEn !== englishVersionOf(oAr);
+    return { ar: nAr, en: enWasManual ? oEn : englishVersionOf(nAr) };
   }
   if (enProvided && nEn !== oEn) {
     if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
@@ -1797,11 +1807,18 @@ export function resolveBilingualUpdate(
     // from the new English (empty if incomplete -> original +
     // label). If Arabic is the manual original, an English-only
     // edit is a manual translation edit — the original stays.
-    // Declared tradeoff: a manual original byte-identical to the
-    // generated form is indistinguishable from a generated twin
-    // and regenerates; provenance is not stored on the pair.
+    // Round-trip alone cannot tell an Arabic ORIGINAL (whose
+    // generated English back-translates byte-identically) from a
+    // generated Arabic twin — regenerating then overwrites the
+    // owner's original with a back-translation of his manual
+    // English edit and the lifecycle misreads it as generated
+    // (manual=false). Callers that know the field provenance pass
+    // arIsOriginal (a *Ar field, or a generic primary holding the
+    // Arabic literal): an English-only edit is then a manual
+    // translation edit and the original stays byte-identical.
     const arWasGenerated =
-      !oAr || detectContentLang(oAr) === 'en' || oAr === arabicVersionOf(oEn);
+      !opts?.arIsOriginal &&
+      (!oAr || detectContentLang(oAr) === 'en' || oAr === arabicVersionOf(oEn));
     return { ar: arWasGenerated ? arabicVersionOf(nEn) : oAr, en: nEn };
   }
   return bilingualPair(nAr, nEn);
@@ -1953,6 +1970,20 @@ export function applyContentI18n(
               old[enKey] as string | null,
               arKey === primaryKey ? curPrimary : arIn || primary,
               curEn,
+              {
+                // Field provenance (see resolveBilingualUpdate):
+                // a *Ar field IS the Arabic original; a generic
+                // primary holding the Arabic literal (== its twin)
+                // or absent entirely means the Arabic side is the
+                // original, so an English-only edit is manual.
+                arIsOriginal:
+                  primaryKey.endsWith('Ar') ||
+                  (!(primaryKey in entity) && !(primaryKey in old)) ||
+                  (detectContentLang(primary) === 'ar' &&
+                    (primary === arIn ||
+                      primary ===
+                        scalarText(old[arKey] ?? old[primaryKey]).trim())),
+              },
             )
           : bilingualPair(
               arKey === primaryKey ? primary : arIn || primary,
@@ -1969,7 +2000,12 @@ export function applyContentI18n(
       arKey !== primaryKey &&
       primary &&
       primary !== scalarText(old[primaryKey]).trim() &&
-      arIn === scalarText(old[arKey]).trim()
+      arIn === scalarText(old[arKey]).trim() &&
+      // A manual Arabic twin (not generated from the old primary)
+      // is never overwritten by regeneration.
+      (!arIn ||
+        arIn === arabicVersionOf(scalarText(old[primaryKey]).trim()) ||
+        detectContentLang(arIn) !== 'ar')
     ) {
       arOut = arabicVersionOf(primary);
     }
@@ -2017,7 +2053,16 @@ export function applyContentI18n(
       old &&
       primary &&
       primary !== scalarText(old[primaryKey]).trim() &&
-      enIn === scalarText(old[enKey]).trim()
+      enIn === scalarText(old[enKey]).trim() &&
+      // A manual English twin stays (lifecycle marks it stale;
+      // read path masks it to original + label) — only a twin
+      // generated from the old source regenerates.
+      (!enIn ||
+        enIn ===
+          englishVersionOf(
+            scalarText(old[arKey] ?? old[primaryKey]).trim(),
+          ) ||
+        detectContentLang(enIn) !== 'en')
     ) {
       enOut = englishVersionOf(primary);
     }

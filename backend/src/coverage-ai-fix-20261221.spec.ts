@@ -244,17 +244,18 @@ describe('Excel P1/P2', () => {
 });
 
 describe('Translation P1/P2', () => {
-  it('Notify7 P1-2: Arabic edit regenerates twin, never stale-as-current', () => {
+  it('Arabic edit keeps manual twin stale, never stale-as-current', () => {
     const out = resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta');
     expect(out.ar).toBe('فراخ');
-    expect(out.en).not.toBe('My Kofta');
+    expect(out.en).toBe('My Kofta');
     const recs = describeContentTranslations(
       'products',
       { id: 'p1', nameAr: out.ar, nameEn: out.en },
       { id: 'p1', nameAr: 'كفتة', nameEn: 'My Kofta' },
     );
     const en = recs.find((r) => r.field === 'nameEn');
-    expect(en?.status).not.toBe('stale');
+    expect(en?.status).toBe('stale');
+    expect(en?.manual).toBe(true);
   });
   it('generated Arabic left by English edit is stale, not completed', () => {
     const recs = describeContentTranslations(

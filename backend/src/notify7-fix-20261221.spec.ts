@@ -79,7 +79,7 @@ describe('P1-1 AI image: blacklist + explicit moderation limit', () => {
 });
 
 describe('P1-2/P2-7/P2-8 translation stale + label + proper names', () => {
-  it('source edit regenerates twin (generated and manual)', () => {
+  it('source edit regenerates generated twin, keeps manual stale', () => {
     const a = resolveBilingualUpdate(
       'فراخ مشوية',
       'Grilled Chicken',
@@ -89,9 +89,9 @@ describe('P1-2/P2-7/P2-8 translation stale + label + proper names', () => {
     expect(a.en).toBe('Spicy Grilled Chicken');
     expect(a.ar).not.toBe('فراخ مشوية');
     const b = resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta');
-    expect(b.en).not.toBe('My Kofta');
-    // Notify8 P2-1: the erased manual twin is preserved
-    // recoverably in the translation lifecycle (see notify8 spec).
+    // Manual twin is never erased: kept in storage, lifecycle
+    // stale, masked to original + label on read (i18n8).
+    expect(b.en).toBe('My Kofta');
   });
   it('manual translation edit keeps manual original', () => {
     expect(
