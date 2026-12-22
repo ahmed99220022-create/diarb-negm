@@ -5487,6 +5487,19 @@ export class OpsService {
     // mirrors normalizeReceiptRef (Arabic-Indic/fullwidth digit
     // folding, separator stripping, upper-case) so only rows that
     // can match load; JS re-verifies the exact norm below.
+    // Stage5 independent audit P1: that mirror is NOT a superset
+    // of the JS norm — normalizeReceiptRef also NFKC-folds
+    // fullwidth/circled/math letters+digits and folds every Nd
+    // digit block (Devanagari, Bengali, …), all of which the SQL
+    // regexp silently strips. A stored exotic-script reference
+    // (valid per isValidReceiptRef) therefore never loaded as a
+    // candidate, and its owner could pay for a second campaign
+    // with the ASCII spelling of the same transfer (the claim row
+    // is own-held, so this check is the only guard there). The OR
+    // branch loads every row whose raw reference contains ANY
+    // character outside the alphabet the SQL fold handles exactly
+    // (ASCII alnum, the three translated digit blocks, JS
+    // separators); JS re-verification below stays exact.
     const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
     const rows =
       typeof repo.createQueryBuilder === 'function'
@@ -5501,7 +5514,8 @@ export class OpsService {
             ])
             .where('a."receiptNumber" IS NOT NULL')
             .andWhere(
-              `upper(regexp_replace(translate(a."receiptNumber", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹０１２３４５６７８９', '012345678901234567890123456789'), '[^A-Za-z0-9]', '', 'g')) = :norm`,
+              `(upper(regexp_replace(translate(a."receiptNumber", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹０１２３４５６７８９', '012345678901234567890123456789'), '[^A-Za-z0-9]', '', 'g')) = :norm
+                OR a."receiptNumber" !~ '^[A-Za-z0-9٠-٩۰-۹０-９[:space:]\\-–—_.#/:;،٬'']+$')`,
               { norm },
             )
             .getMany()

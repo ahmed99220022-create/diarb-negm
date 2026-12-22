@@ -8961,6 +8961,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       price: p.price,
       oldPrice: p.oldPrice,
       imageUrl: p.imageUrl,
+      // Stage5 independent audit P2: the AI label recomputed above
+      // (image changed to/from an approved AI URL) must ride the
+      // patch — without it the locked row kept the stale flag, so
+      // an AI image could lose its label (or an own photo keep a
+      // false one) on every image-changing edit.
+      imageAiGenerated: p.imageAiGenerated,
       quantityType: p.quantityType,
       menuSection: p.menuSection,
       menuSectionEn: p.menuSectionEn,
@@ -8980,6 +8986,32 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       });
       if (!locked) throw new NotFoundException('المنتج غير موجود');
       oldStock = Number(locked.stock);
+      // Stage5 independent audit P2 (sections7 × locked patch):
+      // when only ONE of sizes/sizePrices was sent, the patch pair
+      // was built from the pre-lock snapshot, so it rewrote the
+      // OTHER field with its stale value and silently clobbered a
+      // concurrent edit to it. Re-derive the union from the locked
+      // row's untouched field; both-sent keeps the sent pair.
+      if ((sizes !== undefined) !== (sizePrices !== undefined)) {
+        const baseSizes =
+          sizes !== undefined
+            ? Array.isArray(patch.sizes)
+              ? patch.sizes
+              : []
+            : Array.isArray(locked.sizes)
+              ? locked.sizes
+              : [];
+        const priced =
+          sizePrices !== undefined ? patch.sizePrices : locked.sizePrices;
+        const union = [
+          ...baseSizes,
+          ...(Array.isArray(priced) ? priced : [])
+            .map((x) => x.size)
+            .filter((x) => !baseSizes.includes(x)),
+        ];
+        patch.sizes = union.length ? union : null;
+        patch.sizePrices = Array.isArray(priced) ? priced : (priced ?? null);
+      }
       Object.assign(locked, patch);
       return tx.save(locked);
     });
