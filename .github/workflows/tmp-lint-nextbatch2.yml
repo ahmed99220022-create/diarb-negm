@@ -1,0 +1,45 @@
+name: tmp-lint-nextbatch2
+on:
+  push:
+    branches: [tmp/lint-nextbatch2-20261222]
+permissions:
+  contents: read
+jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: fa657ab9e8ae701c75cd2ebf379f434f503fcee4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: cd backend && npm ci --ignore-scripts
+      - name: eslint discovery
+        run: |
+          set +e
+          cd backend && ./node_modules/.bin/eslint "{src,test}/**/*.ts" "tools/**/*.{js,mjs}" eslint.config.mjs -f json > /tmp/eslint-backend.json; echo backend_exit=$?
+          cd .. && backend/node_modules/.bin/eslint eslint.config.mjs frontend/sw.js "tools/**/*.mjs" "load/**/*.{js,mjs}" "perf-evidence/**/*.{mjs,cjs}" -f json > /tmp/eslint-root.json; echo root_exit=$?
+          node tools/lint-frontend-inline.mjs; echo inline_exit=$?
+          python3 - << 'PY'
+          import json, collections, os
+          rows=[]
+          for f in ['/tmp/eslint-backend.json','/tmp/eslint-root.json']:
+              for e in json.load(open(f)):
+                  if e['messages']:
+                      rel=os.path.relpath(e['filePath'], os.getcwd())
+                      rows.append((len(e['messages']), rel, e['messages']))
+          rows.sort(reverse=True)
+          print('TOTAL', sum(r[0] for r in rows), 'FILES', len(rows))
+          print('ERRORS', sum(1 for _,_,ms in rows for m in ms if m['severity']==2), 'WARNINGS', sum(1 for _,_,ms in rows for m in ms if m['severity']==1))
+          rules=collections.Counter(m.get('ruleId') for _,_,ms in rows for m in ms)
+          print('RULES', rules.most_common())
+          for n,rel,ms in rows[:20]:
+              print(f'FILE {n} {rel}')
+              for m in ms:
+                  print(f"  {m['line']}:{m['column']} sev{m['severity']} {m.get('ruleId')} {m['message'][:220]}")
+          PY
