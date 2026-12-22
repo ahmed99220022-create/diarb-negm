@@ -18,7 +18,27 @@
 // multiset (rule + message + trimmed source line; line numbers are
 // excluded so unrelated shifts stay green), not bare per-rule
 // counts — fixing one violation and adding a different one of the
-// same rule no longer nets to PASS. This tool FAILS on: a new or
+// same rule no longer nets to PASS. Line numbers are NOT part of
+// the fingerprint: inserting lines above a baselined violation
+// (a merge helper shifting it +25 lines) does not re-fingerprint
+// it — regression tests in ui-ci-adv2-frontend.spec.ts pin that,
+// plus that a genuinely new unused var still fails. Diagnosis
+// (2026-12-22): the 779 -> 780 no-unused-vars growth on b240002b
+// was NOT a line-shift artifact; the fingerprint recomputes
+// identically at both line numbers (5c0af336591fbf66). 1ff06dd0
+// added a real unused catch(e) after the last baseline
+// regeneration, so the parent already carried 780 vs the 779
+// baseline; that catch is now `catch{}` and the count is back
+// to the documented 779 debt (not lowered, not absorbed).
+// Known remaining fragility: the fingerprint includes the whole
+// trimmed source line, so editing an unrelated part of a long
+// line that carries a baselined violation re-fingerprints it
+// (new+shrunk). A context-window fingerprint (function anchor +
+// statement-bounded window) is the fix, but it changes every
+// fingerprint and must land with a regenerated baseline in the
+// same commit; regenerating needs a full eslint verify of this
+// file (>384MB live heap), so it must be done where that fits,
+// never by hand-editing hashes. This tool FAILS on: a new or
 // grown fingerprint, a shrunk fingerprint/count (regenerate the
 // baseline in the same commit so the ratchet locks in — shrink is
 // a failure, not a note), a changed inline-block count, a rule

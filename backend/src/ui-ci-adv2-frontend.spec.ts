@@ -419,6 +419,47 @@ describe('inline-JS lint tool', () => {
     expect(r.out).toContain('block count changed');
   });
 
+  it('FP: pure line shift (+25 lines) of a baselined violation stays green', () => {
+    // Regression for the b240002b false alarm class: inserting
+    // lines above a documented debt violation (merge helper) must
+    // not re-fingerprint it. Fingerprint = rule+message+function
+    // message+trimmed line content; no line number.
+    const before =
+      '<html><body><script>\nfunction foo() { var unusedX = 1; return 2; }\nwindow.__f = foo;\n</script></body></html>';
+    const shifted =
+      '<html>\n' +
+      '<!-- filler -->\n'.repeat(25) +
+      '<body><script>\n' +
+      '// filler comment\n'.repeat(10) +
+      'function foo() { var unusedX = 1; return 2; }\nwindow.__f = foo;\n</script></body></html>';
+    const r = runTool(shifted, before);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('OK (within baseline)');
+  });
+
+  it('FP mutation: a genuinely new unused var still fails', () => {
+    const before =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } window.__f = foo;</script></body></html>';
+    const mutated =
+      '<html><body><script>function foo() { var unusedX = 1; var unusedY = 3; return 2; } window.__f = foo;</script></body></html>';
+    const r = runTool(mutated, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('no-unused-vars grew 1 -> 2');
+  });
+
+  it('FP mutation: same-name unused var in another function still fails', () => {
+    // Anti-hiding: a second copy of the same unused name in
+    // another function grows the count and re-fingerprints; it
+    // is not absorbed by the baselined copy.
+    const before =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } window.__f = foo;</script></body></html>';
+    const mutated =
+      '<html><body><script>function foo() { var unusedX = 1; return 2; } function bar() { var unusedX = 1; return 2; } window.__f = foo; window.__b = bar;</script></body></html>';
+    const r = runTool(mutated, before);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('new violation fingerprint');
+  });
+
   it('ADV4 P2-6: a fingerprints-only rule in the baseline is not ignored', () => {
     // Seed a baseline whose fingerprints carry a rule with no
     // counts entry: the tool must fail (inconsistent baseline /

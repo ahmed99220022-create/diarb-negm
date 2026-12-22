@@ -24647,7 +24647,7 @@ function adminTabVisible(tab){
      يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
   if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
   if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */
-  if(d === undefined){ try{ return !!(typeof S !== 'undefined' && S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)); }catch(e){ return false; } } /* Adv8 P2-1: unknown tab never leaks to an act-as/employee session */
+  if(d === undefined){ try{ return !!(typeof S !== 'undefined' && S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)); }catch{ return false; } } /* Adv8 P2-1: unknown tab never leaks to an act-as/employee session */
   if(d === null) return false; /* Adv8 P2-1 fail-closed: dash handled above; no tab is public by a null domain */
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
      rule as w7Impersonating(): a deliberate act-as session (actingAs /
