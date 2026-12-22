@@ -43,6 +43,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import {
   pickFields,
   SERVICE_REQUEST_PRE_ASSIGN_FIELDS,
@@ -542,6 +543,15 @@ export class ServiceRequestsService {
     viewer: ServiceRequestViewer = { kind: 'full' },
   ) {
     if (!rows.length) return [];
+    // i18n8 stale-rest: stale manual twins masked for the vendor
+    // counterpart; the customer author / owner full view keeps
+    // text + stale marker.
+    rows = (await fillRowsWithStaleMask(
+      this.ds,
+      'service_requests',
+      rows,
+      viewer.kind === 'full',
+    )) as ServiceRequest[];
     const customerIds = [...new Set(rows.map((r) => r.userId))];
     const customers = await this.users.find({
       where: customerIds.map((id) => ({ id })),
@@ -653,6 +663,14 @@ export class ServiceRequestsService {
       );
       out.push({
         ...rest,
+        ...((r as unknown as Record<string, unknown>)
+          .translationStaleFields
+          ? {
+              translationStaleFields: (
+                r as unknown as Record<string, unknown>
+              ).translationStaleFields,
+            }
+          : {}),
         ...(hideCustomer
           ? { description: null, pickup: null, destination: null }
           : {}),

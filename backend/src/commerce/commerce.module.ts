@@ -417,7 +417,14 @@ import {
   intervalsOverlapMin,
   packageCapLimit,
 } from '../salon-booking';
-import { bilingualPair } from '../content-i18n';
+import {
+  bilingualPair,
+  fetchStaleTranslationFields,
+  fillContentI18nOnRead,
+  fillRowsWithStaleMask,
+  maskStaleTranslationFields,
+  staleFieldsMatchingRow,
+} from '../content-i18n';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
@@ -1470,6 +1477,15 @@ export function presentResource(r: BookableResource): PresentedResource {
     r as unknown as Record<string, unknown>,
     RESOURCE_PUBLIC_FIELDS,
   ) as unknown as PresentedResource;
+  // i18n8 stale-rest: stale marker rides along (masked twin is
+  // already null in nameEn; privileged reader keeps text + marker).
+  const rec = r as unknown as Record<string, unknown>;
+  if (Array.isArray(rec.translationStaleFields)) {
+    const b = base as unknown as Record<string, unknown>;
+    b.translationStaleFields = rec.translationStaleFields;
+    for (const f of rec.translationStaleFields as string[])
+      b[`${f}TranslationStale`] = true;
+  }
   base.absenceWindows = normalizeAbsenceWindows(r.absenceWindows).map((w) => ({
     id: w.id,
     startsAt: w.startsAt,
@@ -3470,8 +3486,21 @@ export class CommerceService {
     // address fresh here so every listing carries the FULL address
     // (building/floor/apartment/phone) even for jobs created before
     // the fix, when only the truncated string was stored.
-    const addr = o?.addressId
+    const addrRow = o?.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
+      : null;
+    // i18n8 stale-rest: the customer's stale manual address label
+    // twin is masked for courier/vendor/pool readers (original +
+    // label); the customer's own delivery view keeps text + marker.
+    const addr = addrRow
+      ? ((
+          await fillRowsWithStaleMask(
+            this.ds,
+            'addresses',
+            [addrRow],
+            maskTerminalPersonal === 'customer' || revealDeliveryCode,
+          )
+        )[0] as unknown as Address)
       : null;
     const fullAddress =
       this.formatDeliveryAddress(addr) ?? d.deliveryAddress ?? null;
@@ -5118,10 +5147,16 @@ export class CommerceService {
    *  /quote (orders.create); the quote never charges anything. */
   async calculateDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
     const q = await this.quoteDeliveryFees(user, dto);
-    const fees = await this.fees.find({
+    const feeRows = await this.fees.find({
       where: { isActive: true },
       order: { fee: 'ASC' },
     });
+    // i18n8 stale-rest: stale manual placeNameEn masked at checkout.
+    const fees = await fillRowsWithStaleMask(
+      this.ds,
+      'delivery_fees',
+      feeRows,
+    );
     const matrix = await this.listFeeMatrix();
     return {
       ...q,
@@ -5138,6 +5173,12 @@ export class CommerceService {
       fees: fees.map((f) => ({
         placeName: f.placeName,
         placeNameEn: f.placeNameEn ?? null,
+        ...(Array.isArray(f.translationStaleFields)
+          ? {
+              translationStaleFields: f.translationStaleFields,
+              placeNameEnTranslationStale: true,
+            }
+          : {}),
         placeType: f.placeType,
         fee: Number(f.fee),
         zoneId: f.zoneId ?? null,
@@ -5422,6 +5463,15 @@ export class CommerceService {
             label: address.label,
             labelEn: address.labelEn ?? null,
             labelAr: address.labelAr ?? null,
+            ...((address as unknown as Record<string, unknown>)
+              .translationStaleFields
+              ? {
+                  translationStaleFields: (
+                    address as unknown as Record<string, unknown>
+                  ).translationStaleFields,
+                  labelEnTranslationStale: true,
+                }
+              : {}),
             governorate: address.governorate ?? null,
             city: address.city ?? null,
             area: address.area ?? null,
@@ -5479,6 +5529,15 @@ export class CommerceService {
             label: address.label ?? null,
             labelEn: address.labelEn ?? null,
             labelAr: address.labelAr ?? null,
+            ...((address as unknown as Record<string, unknown>)
+              .translationStaleFields
+              ? {
+                  translationStaleFields: (
+                    address as unknown as Record<string, unknown>
+                  ).translationStaleFields,
+                  labelEnTranslationStale: true,
+                }
+              : {}),
             street: address.street ?? null,
             building: address.building ?? null,
             floor: address.floor ?? null,
@@ -5648,6 +5707,34 @@ export class CommerceService {
       ? await this.addresses.find({ where: aIds.map((id) => ({ id })) })
       : [];
     const aById = new Map(addrs.map((a) => [a.id, a]));
+    // i18n8 stale-rest: stale address labelEn masked for
+    // vendor/courier/guest viewers; customer/owner keep + marker.
+    const staleAddrs = await fetchStaleTranslationFields(
+      this.ds,
+      'addresses',
+      addrs.map((a) => a.id),
+    );
+    const addrFor = (o: Order, v: PresenterViewer) => {
+      const a = o.addressId ? aById.get(o.addressId) : null;
+      if (!a) return null;
+      const stale = staleFieldsMatchingRow(
+        a as unknown as Record<string, unknown>,
+        staleAddrs.get(a.id),
+      );
+      if (!stale.length) return a;
+      if (v === 'customer' || v === 'owner') {
+        const filled = fillContentI18nOnRead(
+          a as unknown as Record<string, unknown>,
+        ) as Record<string, unknown>;
+        for (const f of stale) filled[`${f}TranslationStale`] = true;
+        filled.translationStaleFields = stale;
+        return filled as unknown as Address;
+      }
+      return maskStaleTranslationFields(
+        fillContentI18nOnRead(a as unknown as Record<string, unknown>),
+        stale,
+      ) as unknown as Address;
+    };
     const _mt = await this.vendorTitlesById(
       list.map((o) => o.vendorId).filter((x): x is string => !!x),
     );
@@ -5685,7 +5772,7 @@ export class CommerceService {
         this.presentOrder(
           o,
           _cu,
-          o.addressId ? (aById.get(o.addressId) ?? null) : null,
+          addrFor(o, typeof viewer === 'function' ? viewer(o) : viewer),
           {
             customerTitle: _cu
               ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName)
@@ -5709,8 +5796,18 @@ export class CommerceService {
     viewer: PresenterViewer = 'customer',
   ) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
-    const address = o.addressId
+    const addressRow = o.addressId
       ? await this.addresses.findOne({ where: { id: o.addressId } })
+      : null;
+    const address = addressRow
+      ? ((
+          await fillRowsWithStaleMask(
+            this.ds,
+            'addresses',
+            [addressRow],
+            viewer === 'customer' || viewer === 'owner',
+          )
+        )[0] as unknown as Address)
       : null;
     const _mt = await this.vendorTitlesById(o.vendorId ? [o.vendorId] : []);
     const vendor = await this.vendors.findOne({
@@ -20994,7 +21091,9 @@ export class CommerceService {
         take,
         skip,
       });
-      return rows.map((r) => presentResource(r));
+      return (
+        await fillRowsWithStaleMask(this.ds, 'bookable_resources', rows, true)
+      ).map((r) => presentResource(r));
     }
     if (requester) {
       const owned = await this.vendors.find({
@@ -21067,7 +21166,16 @@ export class CommerceService {
       qb.andWhere(_publicBranch, _publicParams);
     }
     const rows = await qb.getMany();
-    return rows.map((r) => presentResource(r));
+    // i18n8 stale-rest: stale resource name masked for customers;
+    // own vendor/team keeps text + marker.
+    return (
+      await fillRowsWithStaleMask(
+        this.ds,
+        'bookable_resources',
+        rows,
+        (r) => ownVendorIds.has(r.vendorId),
+      )
+    ).map((r) => presentResource(r));
   }
   /** Ungated read for INTERNAL flows (createBooking re-checks vendor
    *  status/category itself and must keep its precise Arabic errors;
@@ -21087,7 +21195,26 @@ export class CommerceService {
     if (!(await this.resourceVisibleTo(r, requester))) {
       throw new NotFoundException('المورد غير موجود');
     }
-    return r;
+    // i18n8 stale-rest: mask stale nameEn for customers; the owning
+    // vendor / his team / platform owner keep text + marker.
+    let own = requester?.role === 'admin';
+    if (!own && requester) {
+      const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+      own = !!v && v.ownerId === requester.id;
+      if (!own && v) {
+        const member = await this.ds
+          .getRepository(VendorTeamMember)
+          .findOne({ where: { vendorId: v.id, userId: requester.id } });
+        own = teamMembershipActive(member);
+      }
+    }
+    const [filled] = await fillRowsWithStaleMask(
+      this.ds,
+      'bookable_resources',
+      [r],
+      own,
+    );
+    return presentResource(filled);
   }
   /** Fix round 15 (R-07) — `GET /resources/:id/followups`: the
    *  doctor's follow-up configuration, in one call, under BOTH
@@ -36349,6 +36476,7 @@ export class PublicFeesController {
   constructor(
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
     private svc: CommerceService,
+    @InjectDataSource() private ds: DataSource,
   ) {}
   /** Public read of the fixed per-place fees (Phase 3): the checkout shows
    *  them and sends the chosen place name — the server charges the same
@@ -36356,8 +36484,14 @@ export class PublicFeesController {
    *  fees are public price-list data, not a secret. Fix round 14: this
    *  list IS the per-village table — one active row per village (exact
    *  name match wins over the grouped tier rows). */
-  @Get() list() {
-    return this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+  @Get() async list() {
+    const rows = await this.fees.find({
+      where: { isActive: true },
+      order: { fee: 'ASC' },
+    });
+    // i18n8 stale-rest: stale manual placeNameEn masked publicly
+    // (original place name + label); stored text untouched.
+    return fillRowsWithStaleMask(this.ds, 'delivery_fees', rows);
   }
   /** Zone-to-zone (2026-12-08): the active fee matrix + the same-zone
    *  rate + the four zone labels. Public for the same reason as the

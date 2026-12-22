@@ -104,6 +104,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { platformOwnerEmail } from '../platform-owner';
 import { orderCollectedAmount } from '../refund-rules';
 import { prepareNotification } from '../notification-copy';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import { isPlatformOwnerIdentity } from '../platform-owner';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
@@ -4898,9 +4899,21 @@ export class FinanceService {
   }
 
   // فئات المصروفات (مع عدّ المصروفات في كل فئة — لحجب مسح المستخدمة).
-  async listExpenseCategories() {
+  async listExpenseCategories(user?: AuthedUser) {
     await this.ensureDefaultCategories();
-    const cats = await this.expenseCats.find({ order: { createdAt: 'ASC' } });
+    const catRows = await this.expenseCats.find({
+      order: { createdAt: 'ASC' },
+    });
+    // i18n8 stale-rest: stale manual category nameEn masked for
+    // expenses.view readers; its creator / platform owner keeps
+    // text + stale marker.
+    const cats = await fillRowsWithStaleMask(
+      this.ds,
+      'expense_categories',
+      catRows,
+      (c) =>
+        user?.role === 'admin' || (!!user && c.createdById === user.id),
+    );
     const counts = new Map<string, number>();
     for (const c of await this.costs.find({ select: { categoryId: true } })) {
       if (c.categoryId)
@@ -4910,6 +4923,12 @@ export class FinanceService {
       id: c.id,
       name: c.name,
       nameEn: c.nameEn ?? null,
+      ...(Array.isArray(c.translationStaleFields)
+        ? {
+            translationStaleFields: c.translationStaleFields,
+            nameEnTranslationStale: true,
+          }
+        : {}),
       isDefault: c.isDefault,
       expenseCount: counts.get(c.id) ?? 0,
       createdAt: c.createdAt,
@@ -8518,8 +8537,7 @@ export class FinanceController {
   @RequirePermissions('expenses.view')
   @Get('expense-categories')
   expenseCategories(@CurrentUser() u: AuthedUser) {
-    void u; // permission guard already ran; list is platform-wide
-    return this.svc.listExpenseCategories();
+    return this.svc.listExpenseCategories(u);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)

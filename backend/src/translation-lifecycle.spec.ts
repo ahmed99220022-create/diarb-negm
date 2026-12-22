@@ -206,8 +206,13 @@ describe('translation-lifecycle — الحالات الأربع', () => {
     // Coverage TR-P1-3: two unknown words are proper names and
     // transliterate (translation succeeds); mostly-unknown longer
     // gibberish stays failed with original + label.
+    // i18n8 P2-8: Titlecase proper names («Xyzzy Plugh Brand
+    // Qwerty») are kept as written and complete; mostly-unknown
+    // Arabic gibberish and a lone hamza stay failed (original +
+    // label), never dressed as completed translations.
     expect(failed.map((r) => r.sourceText)).toEqual([
-      'Xyzzy Plugh Brand Qwerty 2025',
+      'اسم غريب جدًا زعبوطي فلنكاتي 123',
+      'ء',
     ]);
     for (const r of results.filter((x) => x.status !== 'failed')) {
       expect(r.status).toBe('completed');
@@ -220,7 +225,8 @@ describe('translation-lifecycle — الحالات الأربع', () => {
       path.join(__dirname, '..', '..', 'frontend', 'index.html'),
       'utf8',
     );
-    expect(html).toContain('dn-original-lang');
+    // i18n8 P2-1: single label inside the swap value, no second span.
+    expect(html).not.toContain('dn-original-lang');
     expect(html).toContain('(Original in Arabic)');
     expect(html).toContain('(الأصل بالإنجليزية)');
     // تنفيذ فعلي لدالة العرض المستخرجة من الواجهة (مش مجرد نص).
@@ -251,17 +257,20 @@ describe('translation-lifecycle — الحالات الأربع', () => {
     const enMissing = run('en')('كفتة مشوية', '');
     expect(enMissing).toContain('كفتة مشوية');
     expect(enMissing).toContain('(Original in Arabic)');
-    expect(enMissing).toContain('data-dn-ar=""');
+    expect(enMissing).toContain('data-dn-ar="كفتة مشوية"');
+    expect(enMissing).toContain(
+      'data-dn-en="كفتة مشوية (Original in Arabic)"',
+    );
     // ترجمة غايبة ومشاهد عربي: الأصل الإنجليزي + لافتة عربية.
     const arMissing = run('ar')('', 'Grilled Chicken');
     expect(arMissing).toContain('Grilled Chicken');
     expect(arMissing).toContain('(الأصل بالإنجليزية)');
     // ترجمة موجودة: بلا لافتة في الجهتين.
     expect(run('en')('كفتة مشوية', 'Grilled Kofta')).not.toContain(
-      'dn-original-lang',
+      '(Original in Arabic)',
     );
     expect(run('ar')('كفتة مشوية', 'Grilled Kofta')).not.toContain(
-      'dn-original-lang',
+      '(Original in Arabic)',
     );
     // ماركة لاتينية في الجهتين: مش أصل ناقص الترجمة.
     expect(run('en')('Samsung', 'Samsung')).not.toContain('dn-original-lang');

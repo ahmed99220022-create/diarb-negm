@@ -84,6 +84,7 @@ import {
   normalizePendingTerms,
 } from '../vendor-activation';
 import { dayStr } from '../common';
+import { fillRowsWithStaleMask } from '../content-i18n';
 import { HttpException } from '@nestjs/common';
 import { isCategoryActive } from '../category-gates';
 import { sniffImageType, sanitizeImageBytes } from '../image-sanitize';
@@ -364,10 +365,20 @@ export class CreateSeekerDto {
 }
 
 // شكل الوظيفة كما تُرسل للواجهة (بلا حقول داخلية).
+function staleMarkers(rec: Record<string, unknown>) {
+  if (!Array.isArray(rec.translationStaleFields)) return {};
+  const out: Record<string, unknown> = {
+    translationStaleFields: rec.translationStaleFields,
+  };
+  for (const f of rec.translationStaleFields as string[])
+    out[`${f}TranslationStale`] = true;
+  return out;
+}
 function presentJob(j: Job) {
   // الأصل حرفيًا في حقله والترجمة في حقلها المنفصل *En — اختيار
   // لغة المشاهد يعرض من الحقلين ولا يستبدل الأصل بترجمته.
   return {
+    ...staleMarkers(j as unknown as Record<string, unknown>),
     id: j.id,
     title: j.title,
     titleAr: j.titleAr ?? null,
@@ -407,6 +418,7 @@ function presentJob(j: Job) {
 // أبدًا — null + phoneVisible: false؛ أي مسجَّل يشوفه زي قبل كده.
 function presentSeeker(s: SeekerProfile, phoneVisible = false) {
   return {
+    ...staleMarkers(s as unknown as Record<string, unknown>),
     id: s.id,
     // adv5 jobs P2-12: userId was published to guests — an account
     // identifier nobody needs to contact a seeker (phone is the
@@ -857,15 +869,18 @@ export class JobsService {
         take: pg.take,
         skip: pg.skip,
       } as never);
-      const out: ReturnType<typeof presentJob>[] = [];
+      const eligible: Job[] = [];
       for (const j of rows as never[]) {
         const v = await this.vendors.findOne({
           where: { id: (j as { vendorId: string }).vendorId },
         });
         if (v && (await this.jobVendorEligible(v)) && this.jobIsOpen(j))
-          out.push(presentJob(j));
+          eligible.push(j);
       }
-      return out;
+      // i18n8 stale-rest: stale manual job twins masked publicly.
+      return (
+        await fillRowsWithStaleMask(this.ds, 'jobs', eligible)
+      ).map(presentJob);
     }
     const qb = this.jobs
       .createQueryBuilder('j')
@@ -948,7 +963,9 @@ export class JobsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return list.map(presentJob);
+    return (await fillRowsWithStaleMask(this.ds, 'jobs', list)).map(
+      presentJob,
+    );
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with
@@ -988,7 +1005,9 @@ export class JobsService {
       !(await this.jobVendorEligible(v))
     )
       throw new NotFoundException('الوظيفة غير موجودة');
-    return presentJob(j);
+    return presentJob(
+      (await fillRowsWithStaleMask(this.ds, 'jobs', [j]))[0],
+    );
   }
 
   /** R35 (S4-D04): a vendor edits ONE of his own jobs (admin: any).
@@ -1601,13 +1620,19 @@ export class JobsService {
         take: pg.take,
         skip: pg.skip,
       } as never);
-      return (rows as never[])
-        .filter(
+      const live = (rows as SeekerProfile[]).filter(
+        (x) => !x.expiresAt || new Date(x.expiresAt) > new Date(),
+      );
+      return (
+        await fillRowsWithStaleMask(
+          this.ds,
+          'seeker_profiles',
+          live,
           (x) =>
-            !(x as { expiresAt?: Date | null }).expiresAt ||
-            new Date((x as { expiresAt: Date }).expiresAt) > new Date(),
+            !!requester &&
+            (x.userId === requester.id || requester.role === 'admin'),
         )
-        .map((x) => presentSeeker(x, !!requester));
+      ).map((x) => presentSeeker(x, !!requester));
     }
     const qb = this.seekers
       .createQueryBuilder('s')
@@ -1622,7 +1647,18 @@ export class JobsService {
       .take(pg.take)
       .skip(pg.skip)
       .getMany();
-    return list.map((s) => presentSeeker(s, !!requester));
+    // i18n8 stale-rest: stale seeker twins masked for everyone but
+    // the seeker himself / platform owner (text + marker there).
+    return (
+      await fillRowsWithStaleMask(
+        this.ds,
+        'seeker_profiles',
+        list,
+        (x) =>
+          !!requester &&
+          (x.userId === requester.id || requester.role === 'admin'),
+      )
+    ).map((x) => presentSeeker(x, !!requester));
   }
 
   // أنشئ ملف باحث عن عمل.
