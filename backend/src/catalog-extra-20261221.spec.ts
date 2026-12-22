@@ -216,8 +216,37 @@ describe('catalog service contracts (source pins)', () => {
   });
   it('P1-3/P2-10/P2-11 import: empty onlyRows, fingerprint, in-tx skip', () => {
     expect(catalog).toContain('options.onlyRows.length === 0');
-    expect(catalog).toContain('importFingerprint');
-    expect(catalog).toContain('fingerprint: this.importFingerprint(');
+    // Residual fix 2026-12-22: spec stale, not a product defect.
+    // Notify7 (df3dd2a0) replaced the inline
+    // `fingerprint: this.importFingerprint(` return with a
+    // previewFingerprint variable so the same value is ALSO stored
+    // server-side and required at confirm — strictly stronger than
+    // the old literal. Pin the whole binding segment-scoped instead:
+    // preview computes, stores and returns one fingerprint; confirm
+    // requires it, recomputes/compares it, and demands the stored
+    // record from the same actor. Removing any leg fails this pin.
+    const preview = catalog.slice(
+      catalog.indexOf('async previewImportProducts('),
+      catalog.indexOf('async importProducts('),
+    );
+    expect(preview).toContain(
+      'const previewFingerprint = this.importFingerprint(',
+    );
+    expect(preview.replace(/\s+/g, ' ')).toContain(
+      'await this.storeImportPreviewRecord( vendorId, ownerId, previewFingerprint,',
+    );
+    expect(preview).toContain('fingerprint: previewFingerprint,');
+    const confirm = catalog.slice(
+      catalog.indexOf('async importProducts('),
+      catalog.indexOf('private async storeImportPreviewRecord('),
+    );
+    expect(confirm).toContain(
+      'options.fingerprint !== this.importFingerprint(file, effective)',
+    );
+    expect(confirm.replace(/\s+/g, ' ')).toContain(
+      'const previewRecord = await this.importPreviewRecord( vendorId, options.fingerprint, );',
+    );
+    expect(confirm).toContain('previewRecord.actorId !== ownerId');
     expect(catalog).toContain('product-import:${vendorId}');
     expect(catalog).toContain('ai-image:${dayKey}'); // assistant global day lock (activity+owner+global caps)
   });
