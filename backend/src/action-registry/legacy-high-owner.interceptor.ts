@@ -56,12 +56,22 @@ export const LEGACY_OWNER_ONLY_ROUTES: AdminRouteClassification[] =
  *  and let a delegate execute. Literal segments therefore
  *  compare case-insensitively (params stay opaque), and the
  *  method is upper-cased — matching must be at least as wide
- *  as the router that dispatched the request. */
+ *  as the router that dispatched the request.
+ *  Empty-wildcard gap (2026-12-22): the sole wildcard pattern is
+ *  DELETE /admin/storage/*path. Express 5.2.1 404s the empty and
+ *  single-trailing-slash forms before the handler, but dispatches
+ *  DELETE /admin/storage// to it (params ['', '']) — while
+ *  `got.length > i` claimed none of them, so the matcher was
+ *  narrower than the router there (the service's own owner check
+ *  still refused delegates before any effect). A wildcard whose
+ *  literal prefix matched therefore claims the empty rest too
+ *  (`>=`): fail-closed for empty/trailing-slash, never narrower
+ *  than the router, and no wider than the prefix. */
 export function legacyRouteMatches(pattern: string, path: string): boolean {
   const want = pattern.split('/').filter(Boolean);
   const got = path.split('/').filter(Boolean);
   for (let i = 0; i < want.length; i++) {
-    if (want[i].startsWith('*')) return got.length > i;
+    if (want[i].startsWith('*')) return got.length >= i;
     if (i >= got.length) return false;
     if (want[i].startsWith(':')) continue;
     if (want[i].toLowerCase() !== got[i].toLowerCase()) return false;

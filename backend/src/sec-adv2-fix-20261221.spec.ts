@@ -144,6 +144,35 @@ describe('P0 legacy-high case bypass', () => {
     // HEAD on a read route stays unclaimed (no owner-only widening).
     expect(legacyOwnerOnlyRouteFor('HEAD', '/admin/backups')).toBeUndefined();
   });
+
+  it('storage wildcard claims empty/trailing-slash paths owner-only', () => {
+    // Verified 2026-12-22 against express 5.2.1/router 2.3.0/
+    // path-to-regexp 8.4.2 (synthetic): DELETE /admin/storage and
+    // /admin/storage/ 404 before the handler, but
+    // DELETE /admin/storage// DOES dispatch to
+    // @Delete('storage/*path') with params ['', '']. The matcher
+    // must not be narrower than the router, and stays fail-closed
+    // for the empty forms too, so all of them are claimed
+    // destructive owner-only here (the service re-checks owner
+    // first, then rejects the empty path).
+    for (const p of [
+      '/admin/storage',
+      '/admin/storage/',
+      '/admin/storage//',
+      '/ADMIN/STORAGE/',
+      '/admin/storage/receipt/u1/a.jpg',
+    ]) {
+      const route = legacyOwnerOnlyRouteFor('DELETE', p);
+      expect(route?.path).toBe('/admin/storage/*path');
+      expect(route?.risk).toBe('destructive');
+    }
+    // No widening past the prefix or to other methods.
+    expect(legacyOwnerOnlyRouteFor('DELETE', '/admin')).toBeUndefined();
+    expect(
+      legacyOwnerOnlyRouteFor('DELETE', '/admin/storage-preview'),
+    ).toBeUndefined();
+    expect(legacyOwnerOnlyRouteFor('GET', '/admin/storage/')).toBeUndefined();
+  });
 });
 
 describe('P1 impersonation case bypass + any-admin', () => {
