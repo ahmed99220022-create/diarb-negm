@@ -96,10 +96,18 @@ describe('stage5 audit P2: product edit patch integrity', () => {
   });
 
   it('single-field sizes/sizePrices edit re-derives from locked row', () => {
+    // adv8 P2-5 superseded the XOR single-field re-derive: when
+    // EITHER field is sent, both are re-derived as a union from
+    // the locked row. Pin that stronger union.
     expect(catalog).toContain(
-      '(sizes !== undefined) !== (sizePrices !== undefined)',
+      'if (sizes !== undefined || sizePrices !== undefined) {',
     );
     expect(catalog).toContain('locked.sizePrices');
     expect(catalog).toContain('locked.sizes');
+    expect(catalog).toContain('const union = [');
+    expect(catalog).toContain('patch.sizes = union.length ? union : null;');
+    expect(catalog).toContain(
+      'patch.sizePrices = priced.length ? priced : null;',
+    );
   });
 });

@@ -342,8 +342,18 @@ describe('adv7 P2 pins', () => {
       "'adId' | 'vendorId' | 'amount' | 'paidAt' | 'source'",
     );
     const reports = src('reports/reports.module.ts');
-    expect(reports).toContain('report-open:${user.id}:${dto.kind}:${targetId}');
-    expect(reports).toContain('racedDup');
+    // adv8 P2-6 superseded the racedDup catch-return: dedupe is
+    // now an advisory lock + in-tx recheck with UQ backstop.
+    // Pin that stronger union, and that racedDup is gone.
+    expect(reports).toContain(
+      'user-report-open:${user.id}:${dto.kind}:${targetId}',
+    );
+    expect(reports).toContain('pg_advisory_xact_lock(hashtext($1))');
+    expect(reports).toContain(
+      'if (dup) return { report: dup, deduped: true };',
+    );
+    expect(reports).toContain('UQ_reports_open_dup');
+    expect(reports).not.toContain('racedDup');
   });
 
   it('entities referenced by the shared core exist', () => {

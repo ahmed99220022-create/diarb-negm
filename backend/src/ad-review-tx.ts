@@ -133,20 +133,39 @@ async function healLedger(
           .execute();
         rows.push({ adId: ad.id } as AdPayment);
         if (res.identifiers?.length) changed = true;
-      } else
+      } else {
+        // adv8 heal savepoint: this fallback save() path (no query
+        // builder) catching a 23505 inside a Postgres transaction
+        // leaves the tx ABORTED for every later statement unless
+        // the failed insert is rolled back to a savepoint first —
+        // same exactly-once outcome, tx stays usable.
+        const txQuery = mgr.queryRunner?.isTransactionActive
+          ? mgr.query
+          : undefined;
+        if (txQuery) await txQuery.call(mgr, 'SAVEPOINT ad_ledger_heal');
         try {
           await payments.save(payments.create(row));
           rows.push({ adId: ad.id } as AdPayment);
           changed = true;
+          if (txQuery)
+            await txQuery.call(mgr, 'RELEASE SAVEPOINT ad_ledger_heal');
         } catch (e) {
           // UQ_ad_payments_ad_id: a concurrent writer recorded the
           // row first — that IS the exactly-once outcome.
           const code =
             (e as { driverError?: { code?: string } }).driverError?.code ??
             (e as { code?: string }).code;
+          if (txQuery) {
+            await txQuery.call(
+              mgr,
+              'ROLLBACK TO SAVEPOINT ad_ledger_heal',
+            );
+            await txQuery.call(mgr, 'RELEASE SAVEPOINT ad_ledger_heal');
+          }
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
           rows.push({ adId: ad.id } as AdPayment);
         }
+      }
     }
     // adv8 P2-2(a): 'verified' must never claim confirmed payment
     // with no ledger row behind it (rejected→stopped used to set
