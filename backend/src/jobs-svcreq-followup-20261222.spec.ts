@@ -174,11 +174,11 @@ describe('SR follow-up: offersFor starvation', () => {
             )
               return false;
             const descVal = opValue(w.description);
+            const desc =
+              typeof p.description === 'string' ? p.description : '';
             if (
               typeof descVal === 'string' &&
-              !(typeof p.description === 'string' ? p.description : '').includes(
-                descVal.replace(/%/g, ''),
-              )
+              !desc.includes(descVal.replace(/%/g, ''))
             )
               return false;
             return true;
@@ -360,7 +360,8 @@ describe('SR follow-up: dead chosenQuote is not a price authority', () => {
   const check = (): CheckFn => {
     const svc = srSvc();
     const fn = svc.assertConfirmQuotePrice as CheckFn;
-    return fn.bind(svc);
+    const bound: CheckFn = fn.bind(svc) as CheckFn;
+    return bound;
   };
   const live = {
     id: QID,
@@ -451,12 +452,7 @@ describe('Jobs follow-up: frozen race in deleteJob/updateApplication', () => {
       name: 'متقدم',
       status: 'review',
     };
-    const job: Row = {
-      id: JID,
-      vendorId: VID,
-      title: 'وظيفة',
-      status: 'open',
-    };
+    const job: Row = { id: JID, vendorId: VID, title: 'وظيفة', status: 'open' };
     svc.apps = {
       findOne: () => Promise.resolve({ ...app }),
       update: jest.fn(() => Promise.resolve({ affected: 1 })),
