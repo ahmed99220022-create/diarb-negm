@@ -208,8 +208,57 @@ describe('i18n ar/en in-place switch', () => {
     // dnPick renders EN on a fresh EN load, but setLang never
     // re-renders: pairs must register and merge into DICT, or the
     // estate inquiry form stayed Arabic after toggling in place.
-    expect(html).toMatch(/window\.__dnPickPairs\[String\(ar\)\.trim\(\)\]/);
+    // Registration is now guarded (ADV2/depths P2-2): dnPick is for
+    // developer literals only, so the trimmed pair registers only
+    // when it cannot be user content — pin the guard, not the old
+    // unguarded `__dnPickPairs[String(ar).trim()]` assignment.
+    const dnPickSrc = html.slice(
+      html.indexOf('function dnPick(ar, en){'),
+      html.indexOf('function dnPickContent('),
+    );
+    expect(dnPickSrc).toContain("var _a = String(ar || '').trim()");
+    expect(dnPickSrc).toContain('window.__dnPickPairs[_a] = _e;');
+    expect(dnPickSrc).toContain('_a.length <= 120');
+    expect(dnPickSrc).toContain('_e.length <= 160');
+    expect(dnPickSrc).toContain(
+      'Object.keys(window.__dnPickPairs).length < 3000',
+    );
     expect(moduleSrc).toMatch(/mergePickPairs/);
+    // Behavioural: the extracted dnPick registers a UI literal
+    // (trimmed), refuses content-shaped pairs, and still returns the
+    // active language's side either way.
+    const pickSandbox: Record<string, unknown> = {
+      console,
+      window: { __dnPickPairs: {} as Record<string, string> },
+      document: {
+        documentElement: { getAttribute: () => 'ar' },
+      },
+      localStorage: { getItem: () => null },
+    };
+    vm.createContext(pickSandbox);
+    vm.runInContext(
+      'function dnLang(){ return document.documentElement.getAttribute("lang")==="en" ? "en" : "ar"; }\n' +
+        dnPickSrc,
+      pickSandbox,
+    );
+    const dnPick = (pickSandbox as { dnPick: (a: string, e: string) => string })
+      .dnPick;
+    const pairs = (
+      pickSandbox.window as { __dnPickPairs: Record<string, string> }
+    ).__dnPickPairs;
+    expect(dnPick('  ابعت الاستفسار للمعلن  ', 'Send inquiry')).toBe(
+      '  ابعت الاستفسار للمعلن  ',
+    );
+    expect(pairs).toEqual({ 'ابعت الاستفسار للمعلن': 'Send inquiry' });
+    // content-shaped pairs never enter the global dictionary:
+    // phone/digit runs, Arabic in the EN twin, no Arabic in the AR
+    // side, over-long strings, multi-line strings.
+    dnPick('اتصل 01001234567', 'Call us');
+    dnPick('اسم النشاط', 'اسم النشاط EN');
+    dnPick('No Arabic here', 'No Arabic here');
+    dnPick('س'.repeat(121), 'Long');
+    dnPick('سطر أول\nسطر تاني', 'Two lines');
+    expect(Object.keys(pairs)).toEqual(['ابعت الاستفسار للمعلن']);
     const { sandbox } = loadModule();
     sandbox.__dnPickPairs = {
       'ابعت الاستفسار للمعلن': 'Send inquiry to the advertiser',

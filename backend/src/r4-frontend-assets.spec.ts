@@ -1,7 +1,10 @@
 // R4-D427..D431 — frontend assets regression (static/unit, no e2e).
 //
 // D427 vendor verification document sent a fake example.invalid URL
-// with a false success toast; D428 dynamic URLs had no scheme
+// with a false success toast — superseded by the real private upload
+// (kind=document -> photos-private, server-validated reference), so
+// this spec now pins THAT path behaviourally instead of the interim
+// "upload unavailable" state; D428 dynamic URLs had no scheme
 // allowlist and some window.open calls lacked noopener; D429
 // tesseract.js floated on @5; D430 broken-image fallback existed only
 // in prodCard and seed photos were hotlinks; D431 PWA icons were
@@ -32,35 +35,155 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-describe('R4-D427 vendor document: no fake upload, no false success', () => {
+describe('R4-D427 vendor document: real private upload, no fake/false success', () => {
   it('frontend contains no example.invalid anywhere', () => {
     expect(HTML).not.toContain('example.invalid');
   });
-  it('submitVendorDoc (local + server override) posts nothing and says unavailable', () => {
-    const local = slice(
-      'function submitVendorDoc(){',
-      '/* الإدارة تراجع مستندًا',
+
+  // The interim "upload unavailable" state this spec used to pin is
+  // gone: submitVendorDoc now uploads the chosen file with
+  // kind='document' (private bucket, signed links only — backend
+  // SENSITIVE_PHOTO_KINDS) and only then posts the server-issued
+  // reference, which the badges endpoint re-validates as an
+  // app-issued photos-private/document/<uploader>/<uuid> ref
+  // (parseVerificationDocumentRef). Pin that whole path, plus every
+  // failure branch, so neither the fake URL nor a false success
+  // toast can return.
+  function loadSubmit(opts: {
+    file?: { size: number } | null;
+    docType?: string;
+    upload?: (f: unknown, kind: string) => Promise<string>;
+    post?: (url: string, body: unknown) => Promise<unknown>;
+  }) {
+    const calls: {
+      upload: unknown[][];
+      post: unknown[][];
+      toast: unknown[][];
+    } = { upload: [], post: [], toast: [] };
+    const sandbox: Record<string, unknown> = {
+      console,
+      document: {
+        getElementById: (id: string) =>
+          id.startsWith('vdoc-type-')
+            ? { value: opts.docType ?? 'national_id' }
+            : id.startsWith('vdoc-file-')
+              ? { files: opts.file ? [opts.file] : [] }
+              : null,
+      },
+      toast: (...a: unknown[]) => calls.toast.push(a),
+      uploadPhotoFile: (f: unknown, kind: string) => {
+        calls.upload.push([f, kind]);
+        return opts.upload
+          ? opts.upload(f, kind)
+          : Promise.resolve(
+              'https://x.supabase.co/storage/v1/object/photos-private/document/u1/abc.jpg',
+            );
+      },
+      apiPost: (url: string, body: unknown) => {
+        calls.post.push([url, body]);
+        return opts.post ? opts.post(url, body) : Promise.resolve({});
+      },
+      srvErrMsg: (e: unknown, fallback: string) =>
+        e instanceof Error ? e.message : fallback,
+      render: () => undefined,
+    };
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(
+      slice('function submitVendorDoc(bizId){', 'window.dnSweepMyPhotos'),
+      ctx,
     );
+    const submit = (ctx as { submitVendorDoc: (id: string) => void })
+      .submitVendorDoc;
+    return { calls, submit };
+  }
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  it('no file / oversize file: honest error, nothing uploaded or posted', async () => {
+    for (const file of [null, { size: 5 * 1024 * 1024 + 1 }]) {
+      const { calls, submit } = loadSubmit({ file });
+      submit('biz 1');
+      await flush();
+      expect(calls.upload).toHaveLength(0);
+      expect(calls.post).toHaveLength(0);
+      expect(calls.toast).toHaveLength(1);
+      expect(calls.toast[0][1]).toBe(true); // error toast, never success
+    }
+  });
+
+  it('valid file: private document upload first, then encoded post of the issued ref, success only after both', async () => {
+    const file = { size: 1024 };
+    const { calls, submit } = loadSubmit({ file, docType: 'tax_card' });
+    submit('biz/1 x');
+    await flush();
+    await flush();
+    expect(calls.upload).toEqual([[file, 'document']]);
+    expect(calls.post).toEqual([
+      [
+        '/badges/vendors/biz%2F1%20x/documents',
+        {
+          docType: 'tax_card',
+          fileUrl:
+            'https://x.supabase.co/storage/v1/object/photos-private/document/u1/abc.jpg',
+        },
+      ],
+    ]);
+    expect(calls.toast).toHaveLength(1);
+    expect(String(calls.toast[0][0])).toContain(
+      'اتبعت المستند للإدارة للمراجعة',
+    );
+    expect(calls.toast[0][1]).toBeUndefined();
+  });
+
+  it('upload or post failure: error toast, no false success, no post after failed upload', async () => {
+    const up = loadSubmit({
+      file: { size: 1 },
+      upload: () => Promise.reject(new Error('upload boom')),
+    });
+    up.submit('b1');
+    await flush();
+    await flush();
+    expect(up.calls.post).toHaveLength(0);
+    expect(up.calls.toast).toEqual([['upload boom', true]]);
+
+    const post = loadSubmit({
+      file: { size: 1 },
+      post: () => Promise.reject(new Error('post boom')),
+    });
+    post.submit('b1');
+    await flush();
+    await flush();
+    expect(post.calls.upload).toHaveLength(1);
+    expect(post.calls.toast).toEqual([['post boom', true]]);
+  });
+
+  it('server override delegates to the same implementation (no second path)', () => {
     const server = slice(
       'submitVendorDoc = function(){',
       'adminTrust = function(){',
     );
-    for (const src of [local, server]) {
-      expect(src).not.toContain('apiPost');
-      // The word fileUrl may appear in an explanatory comment («no fake
-      // fileUrl»); what must never return is code sending one. Strip
-      // block comments, then require zero fileUrl in the remaining code,
-      // and no fileUrl payload/assignment even inside comments' reach.
-      const code = src.replace(/\/\*[\s\S]*?\*\//g, '');
-      expect(code).not.toContain('fileUrl');
-      expect(src).not.toMatch(/fileUrl\s*[:=]/);
-      expect(src).toContain('رفع مستندات التوثيق غير متاح');
-    }
+    expect(server).toContain('return __w4orig_submitVendorDoc(arguments[0])');
+    expect(server).not.toContain('apiPost');
+    expect(server).not.toContain('example.invalid');
   });
-  it('vendor trust box has no document name field / send button, shows honest notice', () => {
-    expect(HTML).not.toContain('trust-doc-name');
-    expect(HTML).not.toContain('إرسال المستند للمراجعة');
-    expect(HTML).toContain('مش مطلوب منك تبعت أي مستند');
+
+  it('vendor trust box offers the real file picker + send button with the private-storage notice', () => {
+    const box = slice(
+      'function vendorTrustBoxHTML(b){',
+      '/* لوحة الإدارة: الأنشطة الموثوقة',
+    );
+    expect(box).not.toContain('trust-doc-name');
+    expect(box).toContain('id="vdoc-type-\'');
+    expect(box).toContain('id="vdoc-file-\'');
+    expect(box).toContain('type="file"');
+    expect(box).toContain('accept="image/jpeg,image/png,image/webp"');
+    expect(box).toContain('aria-label="صورة مستند التوثيق"');
+    expect(box).toContain("onclick=\"submitVendorDoc(\\''+escJs(b.id)+'\\')\"");
+    expect(box).toContain('إرسال المستند للمراجعة');
+    expect(box).toContain('حتى 5 ميجا');
+    expect(box).toContain('مخزن خاص وروابطها موقّعة، مش عامة');
+    // the stale interim notice must not be shown to vendors again
+    expect(box).not.toContain('مش مطلوب منك تبعت أي مستند');
+    expect(box).not.toContain('رفع مستندات التوثيق غير متاح');
   });
 });
 
