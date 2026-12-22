@@ -31,9 +31,9 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: install
         working-directory: backend
-        run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher
+        run: npm ci --ignore-scripts && npm rebuild bcrypt @parcel/watcher && npm run build
       - name: race spec (live PG synthetic)
         working-directory: backend
         env:
           PLANPRICE_LIVE_PG_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/synthetic
-        run: NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096' ./node_modules/.bin/jest plan-price-history-ensure-race --runInBand 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
+        run: NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096' ./node_modules/.bin/jest plan-price-history-ensure-race --maxWorkers=2 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
