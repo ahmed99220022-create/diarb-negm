@@ -109,6 +109,54 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
     await releaseB();
     expect(store.get(distinctKey)).toBe(0);
   });
+
+  // Stage7 union regression: the merge truncated the reserve try
+  // block (hour/day bumps and the claim INSERT head were lost,
+  // leaving raw SQL that broke the backend build). Pin that a
+  // reservation actually counts against every counter and that
+  // release frees every counter — a "fix" that merely deleted
+  // the SQL remnants would compile but never enforce the caps.
+  it('reserve bumps hour, day and distinct; release frees all', async () => {
+    const { ds, store } = fakeDs(() => false);
+    const svc = new MailerService(ds as never);
+    const svcTyped = svc as never as {
+      reserveMailQuota(e: string): Promise<() => Promise<void>>;
+    };
+    const get = (frag: string) =>
+      store.get(
+        [...store.keys()].find((k) => k.includes(frag)) as string,
+      );
+    const release = await svcTyped.reserveMailQuota('a@example.com');
+    expect(get('mail-rate:h:')).toBe(1);
+    expect(get('mail-rate:d:')).toBe(1);
+    expect(get('distinct-count')).toBe(1);
+    await release();
+    expect(get('mail-rate:h:')).toBe(0);
+    expect(get('mail-rate:d:')).toBe(0);
+    expect(get('distinct-count')).toBe(0);
+  });
+
+  it('hour-cap refusal releases its bump and touches nothing else', async () => {
+    process.env.MAIL_GLOBAL_HOUR_CAP = '1';
+    const { ds, store } = fakeDs(() => false);
+    const svc = new MailerService(ds as never);
+    const svcTyped = svc as never as {
+      reserveMailQuota(e: string): Promise<() => Promise<void>>;
+    };
+    const get = (frag: string) =>
+      store.get(
+        [...store.keys()].find((k) => k.includes(frag)) as string,
+      );
+    await svcTyped.reserveMailQuota('a@example.com');
+    await expect(
+      svcTyped.reserveMailQuota('b@example.com'),
+    ).rejects.toThrow();
+    // The refused send burned no quota: counters stay at the
+    // first reservation's values.
+    expect(get('mail-rate:h:')).toBe(1);
+    expect(get('mail-rate:d:')).toBe(1);
+    expect(get('distinct-count')).toBe(1);
+  });
 });
 
 describe('stage5 reliability audit: push/whatsapp union pins', () => {
