@@ -95,4 +95,39 @@ describe('stage4 API shape contract', () => {
     expect(html).not.toContain('catch(e){}');
     expect(html).toContain('function dnCatchLog(');
   });
+
+  it('vendor-delete cascade casts match the real column types', () => {
+    // Python FULL vendor-delete cluster (R31-R34/R11/F2/H6/I1, all
+    // 500): order_items."orderId" and order_status_history."orderId"
+    // are uuid columns (fresh-schema-convergence.sql; FK join
+    // columns), so comparing them to id::text is uuid = text and
+    // Postgres refuses the statement — every owner vendor delete
+    // 500s inside the cascade transaction and rolls back. The
+    // varchar columns (bookings."resourceId", deliveries."orderId",
+    // payment_confirmations."orderId") keep id::text.
+    const i = catalog.indexOf('private async deleteVendorCascade(');
+    expect(i).toBeGreaterThan(-1);
+    const body = catalog.slice(i, i + 12000);
+    expect(body).toContain(
+      '\'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)\'',
+    );
+    expect(body).toContain(
+      '\'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)\'',
+    );
+    expect(body).not.toContain(
+      'order_items WHERE "orderId" IN (SELECT id::text',
+    );
+    expect(body).not.toContain(
+      'order_status_history WHERE "orderId" IN (SELECT id::text',
+    );
+    expect(body).toContain(
+      '\'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)\'',
+    );
+    expect(body).toContain(
+      '\'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)\'',
+    );
+    expect(body).toContain(
+      '\'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)\'',
+    );
+  });
 });
