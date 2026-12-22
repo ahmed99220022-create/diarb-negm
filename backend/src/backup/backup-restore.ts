@@ -38,6 +38,10 @@ import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertExplicitPrepare } from '../rbac';
+import {
+  trySessionAdvisoryLock,
+  type SessionAdvisoryLockHandle,
+} from '../session-advisory-lock';
 import { effectiveAccountStatus } from '../grant-duration';
 import { BackupActor, BackupRow, BackupService } from './backup.service';
 import {
@@ -1744,30 +1748,25 @@ export class OwnerRestoreService {
   /** Claim the session execute lock on a dedicated connection held
    *  for the whole execution; null = another process holds it.
    *  Process death releases it in Postgres — no stuck lock. */
-  private async acquireExecuteLock(): Promise<QueryRunner | null> {
-    const runner = this.ds.createQueryRunner();
-    await runner.connect();
-    try {
-      const rows = (await runner.query(
-        'SELECT pg_try_advisory_lock($1) AS ok',
-        [RESTORE_EXECUTE_LOCK_KEY],
-      )) as Array<{ ok: boolean }>;
-      if (!rows[0]?.ok) {
-        await runner.release();
-        return null;
-      }
-      return runner;
-    } catch (e) {
-      await runner.release().catch(() => undefined);
-      throw e;
+  private async acquireExecuteLock(): Promise<SessionAdvisoryLockHandle | null> {
+    // PgBouncer transaction mode: dedicated direct lock connection
+    // via the helper — pooled session locks leak on the pooler.
+    const handle = await trySessionAdvisoryLock(
+      this.ds,
+      RESTORE_EXECUTE_LOCK_KEY,
+    );
+    if (!handle) throw new Error('no lock infra available');
+    if (!handle.locked) {
+      await handle.release();
+      return null;
     }
+    return handle;
   }
 
-  private async releaseExecuteLock(runner: QueryRunner): Promise<void> {
-    await runner
-      .query('SELECT pg_advisory_unlock($1)', [RESTORE_EXECUTE_LOCK_KEY])
-      .catch(() => undefined);
-    await runner.release().catch(() => undefined);
+  private async releaseExecuteLock(
+    handle: SessionAdvisoryLockHandle,
+  ): Promise<void> {
+    await handle.release();
   }
 
   private async loadVerifiedDoc(
@@ -2528,7 +2527,7 @@ export class OwnerRestoreService {
       throw new ConflictException('فيه استعادة شغالة دلوقتي — استنى لما تخلص');
     }
     this.running = true;
-    let lockRunner: QueryRunner | null = null;
+    let lockRunner: SessionAdvisoryLockHandle | null = null;
     try {
       // Owner + confirm phrase first (re-checked in executeClaimed):
       // a rejected attempt must not claim the cross-process lock.

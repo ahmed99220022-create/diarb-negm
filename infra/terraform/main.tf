@@ -73,7 +73,7 @@ resource "terraform_data" "postgres" {
   input = {
     primary   = 1
     replicas  = local.stage.db_replicas
-    pgbouncer = { pool_mode = "transaction", track_extra_parameters = "statement_timeout" }
+    pgbouncer = { pool_mode = "transaction", track_extra_parameters = "statement_timeout,lock_timeout,idle_in_transaction_session_timeout", query_wait_timeout = 5 }
     backups   = "PITR + nightly snapshot, restore-tested"
   }
 }

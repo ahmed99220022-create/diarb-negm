@@ -183,7 +183,13 @@ export function arabicDiagnosticError(contextAr: string): string {
 export function isPoolCheckoutTimeout(exception: unknown): boolean {
   return (
     exception instanceof Error &&
-    exception.message.includes('timeout exceeded when trying to connect')
+    (exception.message.includes('timeout exceeded when trying to connect') ||
+      // PgBouncer transaction mode: client connections succeed
+      // instantly and queue inside the pooler instead — with a
+      // bounded query_wait_timeout the shed surfaces as this
+      // pooler error, which is the same overload contract
+      // (503 + Retry-After), not a 500 (proven 2026-12-22).
+      exception.message.includes('query_wait_timeout'))
   );
 }
 
@@ -265,6 +271,10 @@ const DB_UNAVAILABLE_MESSAGES = [
   'the database system is shutting down',
   'EMAXCONNSESSION',
   'max client connections reached',
+  // PgBouncer max_client_conn / startup-parameter config errors:
+  // pooler-side unavailability, same 503 contract as EMAXCONNSESSION.
+  'no more connections allowed',
+  'unsupported startup parameter',
   'remaining connection slots are reserved',
   'sorry, too many clients already',
 ];

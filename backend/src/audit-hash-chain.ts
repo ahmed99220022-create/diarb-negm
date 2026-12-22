@@ -32,6 +32,7 @@
 // production-like envs). Migration mirror:
 // migrations/audit-hash-chain.sql. Idempotent.
 import type { DataSource } from 'typeorm';
+import { trySessionAdvisoryLock } from './session-advisory-lock';
 
 export const AUDIT_GENESIS_HASH = '0'.repeat(64);
 
@@ -856,17 +857,13 @@ export async function runAuditChainVerification(
   // scheduler task, replicas and scheduler zombies — a session
   // advisory lock; the loser skips explicitly instead of racing
   // verdict writes. Fake DS in unit tests (no runner) runs direct.
-  if (typeof ds.createQueryRunner === 'function') {
-    const runner = ds.createQueryRunner();
-    let locked = false;
+  // PgBouncer transaction mode: helper rides the dedicated direct
+  // lock connection — a pooled session lock leaks onto the pooler
+  // server session and unlock silently misses (proven 2026-12-22).
+  const handle = await trySessionAdvisoryLock(ds, 'dn-audit-chain-verify');
+  if (handle) {
     try {
-      await runner.connect();
-      const rows = (await runner.query(
-        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
-        ['dn-audit-chain-verify'],
-      )) as Array<{ locked?: unknown }>;
-      locked = rows?.[0]?.locked === true;
-      if (!locked) {
+      if (!handle.locked) {
         const st = await auditChainVerificationStatus(ds, now);
         // Adv4 P2-4: a skipped run over a stale/unknown stored
         // verdict must not read 'verified'.
@@ -899,29 +896,7 @@ export async function runAuditChainVerification(
       }
       return await runAuditChainVerificationLocked(ds, now, opts.forceFull);
     } finally {
-      if (locked) {
-        // Adv4 P2-4: failed unlock -> destroy the session, never
-        // return it to the pool still holding the verifier lock.
-        let unlocked = false;
-        try {
-          const rows = (await runner.query(
-            'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
-            ['dn-audit-chain-verify'],
-          )) as Array<{ unlocked?: unknown }>;
-          unlocked = rows?.[0]?.unlocked === true;
-        } catch {
-          unlocked = false;
-        }
-        if (!unlocked) {
-          console.error(
-            '[audit-chain] verifier unlock failed — terminating lock session',
-          );
-          await runner
-            .query('SELECT pg_terminate_backend(pg_backend_pid())')
-            .catch(() => undefined);
-        }
-      }
-      await runner.release().catch(() => undefined);
+      await handle.release();
     }
   }
   return runAuditChainVerificationLocked(ds, now, opts.forceFull);

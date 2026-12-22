@@ -51,6 +51,7 @@ import {
 import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
+import { transactionPoolMode } from '../session-advisory-lock';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { isLocalDevEnv } from '../prod-env';
 import { parseOpsBool } from '../env-bool';
@@ -516,6 +517,23 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       console.error(
         `[scheduler-lock ${name}] concurrent-safe task running unlocked`,
       );
+      return {
+        acquired: true,
+        reason: 'unlocked-concurrent-safe',
+        result: await fn(unlockedFencingContext()),
+      };
+    }
+    // PgBouncer transaction mode without the dedicated lock URL:
+    // the pooled session lock below leaks onto the pooler server
+    // session (proven 2026-12-22) — fail closed like a lock error
+    // instead of taking it through the pooler. Production boot
+    // already refuses this shape (boot-leader); this is defence
+    // in depth for non-boot paths.
+    if (transactionPoolMode() && !(lockOff && !lockRequired)) {
+      console.error(
+        `[scheduler-lock ${name}] DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL — pooled session lock unsafe, exclusive task skipped (fail closed)`,
+      );
+      if (exclusive) return { acquired: false, reason: 'lock-error' };
       return {
         acquired: true,
         reason: 'unlocked-concurrent-safe',

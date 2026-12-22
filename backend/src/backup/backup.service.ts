@@ -72,6 +72,10 @@ import type { BackupAlertEvent, RetentionRow } from './backup-automation';
 import { OffsiteUploader, parseOffsiteDestination } from './offsite-upload';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { auditChainVerificationStatus } from '../audit-hash-chain';
+import {
+  trySessionAdvisoryLock,
+  type SessionAdvisoryLockHandle,
+} from '../session-advisory-lock';
 import { PushService } from '../push/push.module';
 import {
   dispatchExternalAlert,
@@ -2675,16 +2679,13 @@ export class BackupService {
       }
       return 'disabled';
     }
-    const runner = this.ds.createQueryRunner();
-    let locked = false;
+    // PgBouncer transaction mode: dedicated direct lock connection
+    // via the helper — pooled session locks leak on the pooler.
+    let handle: SessionAdvisoryLockHandle | undefined;
     try {
-      await runner.connect();
-      const rows = (await runner.query(
-        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
-        ['dn-backup-watchdog'],
-      )) as Array<{ locked?: unknown }>;
-      locked = rows?.[0]?.locked === true;
-      if (!locked) return 'lock-held';
+      handle = await trySessionAdvisoryLock(this.ds, 'dn-backup-watchdog');
+      if (!handle) throw new Error('no lock infra available');
+      if (!handle.locked) return 'lock-held';
       await this.ensureSchema();
       const today = cairoParts(now);
       const cfg = parseBackupAutomationConfig(process.env);
@@ -2785,31 +2786,7 @@ export class BackupService {
       });
       return 'failed';
     } finally {
-      if (locked) {
-        // Adv4 P2-4: a failed unlock must not return the session
-        // to the pool with the lock still held (every later
-        // watchdog would skip lock-held until pool rotation).
-        // Destroy the session instead, like the scheduler lock.
-        let unlocked = false;
-        try {
-          const rows = (await runner.query(
-            'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
-            ['dn-backup-watchdog'],
-          )) as Array<{ unlocked?: unknown }>;
-          unlocked = rows?.[0]?.unlocked === true;
-        } catch {
-          unlocked = false;
-        }
-        if (!unlocked) {
-          console.error(
-            '[backup-watchdog] unlock failed — terminating lock session',
-          );
-          await runner
-            .query('SELECT pg_terminate_backend(pg_backend_pid())')
-            .catch(() => undefined);
-        }
-      }
-      await runner.release().catch(() => undefined);
+      await handle?.release();
     }
   }
 

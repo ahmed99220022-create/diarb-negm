@@ -185,10 +185,11 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
  *    SCHEDULER_LOCK_DATABASE_URL (a direct/session connection),
  *    see leader-lock.ts. resolveDbPoolConfig surfaces that as a
  *    warning instead of silently breaking leader election.
- *  - statement_timeout is sent as a startup parameter; PgBouncer
- *    >=1.21 tracks it in transaction mode (track_extra_parameters).
- *    Older PgBouncer: set it in pgbouncer.ini instead and set
- *    DB_STATEMENT_TIMEOUT_MS=0 here.
+ *  - statement_timeout/lock_timeout/idle-in-transaction are sent
+ *    as startup parameters; PgBouncer must list ALL THREE in
+ *    track_extra_parameters or it rejects every connection in
+ *    transaction mode (proven 2026-12-22, PgBouncer 1.26.2 —
+ *    tracking is opt-in, never a default).
  *
  *  Pool budget (D1): the shared ceiling is NOT just
  *  replicas x DB_POOL_MAX. Connections outside the TypeORM pool
@@ -363,6 +364,25 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
   const maxUses = intIn(env, 'DB_POOL_MAX_USES', 0, 0, 1000000, warnings);
   if (maxUses > 0) extra.maxUses = maxUses;
   const lockUrlSet = !!(env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+  if (mode === 'transaction') {
+    // Proven 2026-12-22 against real PgBouncer 1.26.2: the app
+    // sends statement_timeout, lock_timeout and
+    // idle_in_transaction_session_timeout as startup parameters
+    // and a vanilla transaction pooler REJECTS every connection
+    // ("unsupported startup parameter: statement_timeout").
+    // Tracking only statement_timeout (the old staging template)
+    // still rejects on the next parameter. The pooler must track
+    // all three, and query_wait_timeout must be bounded or
+    // overload queues inside the pooler instead of shedding
+    // 503 + Retry-After.
+    warnings.push(
+      'DB_POOL_MODE=transaction requires PgBouncer ' +
+        'track_extra_parameters=statement_timeout,lock_timeout,' +
+        'idle_in_transaction_session_timeout and a bounded ' +
+        'query_wait_timeout — otherwise connections are rejected ' +
+        'or overload queues in the pooler instead of shedding 503',
+    );
+  }
   if (mode === 'transaction' && !lockUrlSet) {
     warnings.push(
       'DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL: ' +

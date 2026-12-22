@@ -3215,10 +3215,18 @@ export class AuthService {
     const chained = prev.then(() => gate);
     this.emailCodeLocks.set(key, chained);
     await prev;
-    // Cross-instance half: session advisory lock held across the
-    // CLAIM only (capacity P1-6 — the send runs after release; the
-    // 30s lock_timeout bounds queueing behind another replica's
-    // claim, then the caller gets the cooldown 429).
+    // Cross-instance half: advisory lock held across the CLAIM
+    // only (capacity P1-6 — the send runs after release; the 30s
+    // lock_timeout bounds queueing behind another replica's
+    // claim, then the caller gets the cooldown 429). The lock is
+    // TRANSACTION-scoped inside an explicit transaction on the
+    // runner: a session lock through PgBouncer transaction
+    // pooling leaks onto the pooler server session and unlock
+    // silently misses (proven 2026-12-22 — many leaked
+    // dn-email-code locks on one server pid), and the session
+    // SET lock_timeout leaked with it. An explicit transaction
+    // pins the server for its whole duration in both pooling
+    // modes; commit/rollback is the release.
     const ds = (
       this.users as unknown as {
         manager?: { connection?: { createQueryRunner?: unknown } };
@@ -3227,18 +3235,23 @@ export class AuthService {
     let runner: {
       connect(): Promise<void>;
       query(sql: string, params?: unknown[]): Promise<unknown>;
+      startTransaction(): Promise<void>;
+      commitTransaction(): Promise<void>;
+      rollbackTransaction(): Promise<void>;
       release(): Promise<void>;
     } | null = null;
     try {
       if (typeof ds?.createQueryRunner === 'function') {
         runner = (ds.createQueryRunner as () => NonNullable<typeof runner>)();
         await runner.connect();
-        await runner.query("SET lock_timeout = '30s'");
-        await runner.query('SELECT pg_advisory_lock(hashtext($1))', [
+        await runner.startTransaction();
+        await runner.query("SET LOCAL lock_timeout = '30s'");
+        await runner.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `dn-email-code:${key}`,
         ]);
       }
     } catch (e) {
+      await runner?.rollbackTransaction?.().catch(() => undefined);
       await runner?.release().catch(() => undefined);
       release();
       if (this.emailCodeLocks.get(key) === chained)
@@ -3275,14 +3288,15 @@ export class AuthService {
       claimError = e;
     } finally {
       if (runner) {
-        try {
-          await runner.query('SELECT pg_advisory_unlock(hashtext($1))', [
-            `dn-email-code:${key}`,
-          ]);
-        } catch {
-          await runner
-            .query('SELECT pg_terminate_backend(pg_backend_pid())')
-            .catch(() => undefined);
+        // Commit/rollback releases the xact lock. The transaction
+        // holds nothing but the lock (claim rows commit on their
+        // own connections), so a commit failure here — connection
+        // died, lock already gone with it — must not lose the
+        // claimed result or block the send.
+        if (claimFailed) {
+          await runner.rollbackTransaction().catch(() => undefined);
+        } else {
+          await runner.commitTransaction().catch(() => undefined);
         }
         await runner.release().catch(() => undefined);
       }

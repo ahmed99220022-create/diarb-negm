@@ -61,19 +61,20 @@ services:
     <<: *hardening
     restart: unless-stopped
     image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:-diarbnegm}
-      POOL_MODE: transaction
-      MAX_CLIENT_CONN: '1000'
-      DEFAULT_POOL_SIZE: '20'
-      # statement_timeout is sent by the app as a startup param;
-      # PgBouncer >=1.21 must track it in transaction mode.
-      TRACK_EXTRA_PARAMETERS: statement_timeout
-      # Coverage-infra P2-2: scram by default (credentials come from
-      # DATABASE_URL); trust only via explicit local override
-      # PGBOUNCER_AUTH_TYPE=trust on a private rehearsal network —
-      # never copy trust to a public host.
-      AUTH_TYPE: ${PGBOUNCER_AUTH_TYPE:-scram-sha-256}
+    # Explicit ini, NOT edoburu env vars: proven 2026-12-22 the
+    # entrypoint silently ignores TRACK_EXTRA_PARAMETERS, so the
+    # old env-shaped template rejected every app connection
+    # ("unsupported startup parameter: statement_timeout"). The
+    # app sends statement_timeout, lock_timeout and
+    # idle_in_transaction_session_timeout as startup parameters;
+    # all three must be tracked. query_wait_timeout bounds pooler
+    # queueing so overload sheds 503 + Retry-After.
+    entrypoint: ['pgbouncer', '/etc/pgbouncer/pgbouncer.ini']
+    configs:
+      - source: pgbouncer_ini
+        target: /etc/pgbouncer/pgbouncer.ini
+      - source: pgbouncer_userlist
+        target: /etc/pgbouncer/userlist.txt
     depends_on:
       postgres: { condition: service_healthy }
     deploy:
@@ -129,6 +130,27 @@ services:
       replicas: 2
       resources:
         limits: { cpus: '1', memory: 1G }
+
+configs:
+  pgbouncer_ini:
+    content: |
+      [databases]
+      ${POSTGRES_DB:-diarbnegm} = host=postgres port=5432 auth_user=${POSTGRES_USER:-diarbnegm}
+      [pgbouncer]
+      listen_addr = 0.0.0.0
+      listen_port = 5432
+      unix_socket_dir =
+      auth_file = /etc/pgbouncer/userlist.txt
+      auth_type = ${PGBOUNCER_AUTH_TYPE:-scram-sha-256}
+      pool_mode = transaction
+      max_client_conn = 1000
+      default_pool_size = 20
+      query_wait_timeout = 5
+      ignore_startup_parameters = extra_float_digits
+      track_extra_parameters = statement_timeout, lock_timeout, idle_in_transaction_session_timeout
+  pgbouncer_userlist:
+    content: |
+      "${POSTGRES_USER:-diarbnegm}" "${POSTGRES_PASSWORD:?set in .env}"
 
 volumes:
   pgdata:

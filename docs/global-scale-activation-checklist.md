@@ -21,7 +21,10 @@ rollback ready before every production change.
 - [ ] Provision staging from `infra/` templates (replace
       Terraform placeholders with the chosen cloud's resources).
 - [ ] Managed Postgres + PgBouncer (transaction mode,
-      `track_extra_parameters=statement_timeout`) + Redis.
+      `track_extra_parameters=statement_timeout,lock_timeout,idle_in_transaction_session_timeout`,
+      bounded `query_wait_timeout` — proven required 2026-12-22:
+      a vanilla transaction pooler rejects the app's startup
+      parameters) + Redis.
 - [ ] Set env: `DB_POOL_MODE=transaction`, `DB_POOL_MAX` sized
       so replicas × max + boot reserve(1) + scheduler-lock
       reserve(1 when its URL is set) ≤ pooler ceiling
