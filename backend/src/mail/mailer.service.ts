@@ -184,6 +184,7 @@ export class MailerService {
   // flood burns Gmail quota/reputation; per-mailbox caps in auth
   // do not bound distinct real addresses). Env-tunable.
   private sendLog: Array<{ at: number; to: string; id?: number }> = [];
+  private sendSeq = 0;
   /** Reliability7 P1-5: bounded background outbox for NON-code
    *  notice mail only (activation/reset codes are never queued —
    *  they expire in 10m and the user is waiting; codes get
@@ -845,6 +846,14 @@ export class MailerService {
       if (hourTaken) await dec(hourKey);
     };
     try {
+      const hourN = await bump(hourKey);
+      hourTaken = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayTaken = true;
+      if (dayN > dayCap) throw capError();
+      const claimed = (await q(
+        `INSERT INTO app_config (key, value, description)
          VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
          ON CONFLICT (key) DO UPDATE
            SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,1)+1),
