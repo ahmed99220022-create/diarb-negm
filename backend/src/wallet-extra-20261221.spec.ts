@@ -174,8 +174,11 @@ describe('wallet-extra P1-5 points stay OFF hidden owner-only', () => {
 });
 
 describe('wallet-extra P2-3/P2-4/P2-5/P2-6 wallet', () => {
-  it('vendor delete blocks on approved refunds / wallet balances, deletes coupons', () => {
-    expect(catalog).toContain("status: In(['approved', 'disputed'])");
+  it('vendor delete blocks on disputed refunds / wallet balances, deletes coupons', () => {
+    // 2026-12-22: 'approved' alone (balance spent to zero) no
+    // longer blocks forever; the balance arm still does.
+    expect(catalog).toContain("status: In(['disputed'])");
+    expect(admin).toContain("status: In(['disputed'])");
     expect(catalog).toContain('DELETE FROM coupons WHERE');
     expect(admin).toContain('vendorWalletRows');
   });

@@ -5900,18 +5900,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           `ماينفعش تمسح النشاط «${nameAr}»: عنده ${unsettledOther} طلب استرداد لم يُحسم من عملاء تانيين — احسم الاستردادات دي الأول`,
         );
       }
-      // Wallet-extra P2-3: 'approved' is NOT settled money the
-      // customer can still use once the vendor is gone — the wallet
-      // balance stays visible but can never be spent (no vendor to
-      // order from) and never settles. Block the delete while other
-      // customers hold approved/disputed refunds or any non-zero
-      // per-customer wallet balance at this vendor; settle/cash-pay
-      // first. (Owner's own rows are his data, as above.)
+      // Wallet-extra P2-3, narrowed 2026-12-22 (Python FULL
+      // R19/R21): the wallet balance stays visible but can never
+      // be spent once the vendor is gone (no vendor to order
+      // from), so block while other customers hold any non-zero
+      // per-customer wallet balance at this vendor, and while a
+      // DISPUTED refund is unsettled; settle/cash-pay first. A
+      // merely 'approved' refund already spent/settled to zero
+      // is history and must not block forever. (Owner's own rows
+      // are his data, as above.)
       const approvedOther = await tx.getRepository(RefundRequest).count({
         where: {
           vendorId: id,
           userId: Not(ownerId),
-          status: In(['approved', 'disputed']),
+          status: In(['disputed']),
         },
       });
       const walletRows = await tx.query<Array<{ bal: string }>>(

@@ -2843,15 +2843,19 @@ export class AdminService {
               `ماينفعش تمسح المستخدم ده: نشاطه «${v.nameAr}» عنده ${unsettledOther} طلب استرداد لم يُحسم من عملاء تانيين — احسم الاستردادات دي الأول`,
             );
           }
-          // Wallet-extra P2-3 (mirror of vendor delete): approved/
-          // disputed refunds and non-zero wallet balances of OTHER
-          // customers at his vendor would be stranded unspendable
-          // by deleting the owner/vendor — settle first.
+          // Wallet-extra P2-3 (mirror of vendor delete), narrowed
+          // 2026-12-22 (Python FULL R19/R21): a non-zero wallet
+          // balance of OTHER customers at his vendor would be
+          // stranded unspendable by deleting the owner/vendor, and
+          // a DISPUTED refund is still unsettled money — settle
+          // first. A merely 'approved' refund whose balance was
+          // already spent/settled to zero is history: blocking on
+          // it made the merchant undeletable forever.
           const approvedOther = await tx.getRepository(RefundRequest).count({
             where: {
               vendorId: v.id,
               userId: Not(id),
-              status: In(['approved', 'disputed']),
+              status: In(['disputed']),
             },
           });
           const vendorWalletRows = await tx.query<Array<{ bal: string }>>(

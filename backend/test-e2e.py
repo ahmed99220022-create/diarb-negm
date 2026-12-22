@@ -8552,7 +8552,10 @@ check("R19 B-01 empty-string description clears (not a 400)",
 s, _r19_rst = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"description": "وصف النشاط R19"})
 check("R19 B-01 description restored after clear check", s == 200 and _r19_rst.get("description") == "وصف النشاط R19", _r19_rst)
 
-# B-02: approved refund no longer blocks the merchant delete; pending / cash_pending_admin still do.
+# B-02 (reconciled 2026-12-22 with wallet-extra P2-3): an approved refund's
+# UNSPENT per-vendor wallet balance blocks the merchant delete (it would be
+# stranded unspendable); once spent/settled to zero the historical approved
+# refund alone does not block. Pending / cash_pending_admin still do.
 _r19a_tok, _r19a_uid, _r19a_vid, _r19a_prod = _r19_mk_merchant("a")
 _r19a_cust, _r19a_cuid, _ = _mk_email_user("r19custA", "عميل R19 أ")
 _r19a_o = _r19_paid_order(_r19a_vid, _r19a_prod, _r19a_cust, _r19a_tok)
@@ -8562,10 +8565,17 @@ check("R19 B-02 setup: refund approved, wallet credited (+50)",
       s in (200, 201) and _r19a_ap.get("status") == "approved" and _r19_wallet_bal(_r19a_vid, _r19a_cust) == 50, _r19a_ap)
 _r19a_bal_before = _r19_wallet_bal(_r19a_vid, _r19a_cust)
 s, _r19a_del = delete_user_previewed(_r19a_uid, admin)
-check("R19 B-02 merchant with ONLY approved refunds deletes -> 200",
-      s == 200 and _r19a_del.get("deleted") is True, _r19a_del)
-check("R19 B-02 customer wallet balance unchanged by the merchant delete",
+check("R19 B-02 merchant with an UNSPENT approved-refund balance -> 409 (wallet guard)",
+      s == 409 and "برصيد محفظة" in str(_r19a_del.get("message", "")), _r19a_del)
+check("R19 B-02 customer wallet balance unchanged by the refused merchant delete",
       _r19_wallet_bal(_r19a_vid, _r19a_cust) == _r19a_bal_before == 50, _r19_wallet_bal(_r19a_vid, _r19a_cust))
+# Spend/settle the fixture balance to zero (same psql fixture as B-02e
+# below): the historical approved refund alone must not block forever.
+psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
+     f"VALUES (gen_random_uuid(), '{_r19a_cuid}', '{_r19a_vid}', 'wallet_spend', -50, 0, NOW());")
+s, _r19a_del = delete_user_previewed(_r19a_uid, admin)
+check("R19 B-02 merchant deletes once the approved-refund balance is zero -> 200",
+      s == 200 and _r19a_del.get("deleted") is True, _r19a_del)
 
 _r19b_tok, _r19b_uid, _r19b_vid, _r19b_prod = _r19_mk_merchant("b")
 _r19b_cust, _r19b_cuid, _ = _mk_email_user("r19custB", "عميل R19 ب")
@@ -8581,7 +8591,7 @@ _r19c_o = _r19_paid_order(_r19c_vid, _r19c_prod, _r19c_cust, _r19c_tok)
 _r19c_req = _r19_cancel_refund(_r19c_o["id"], _r19c_cust)
 s, _r19c_ap = call("POST", f"/refunds/{_r19c_req}/approve", admin)
 assert s in (200, 201) and _r19c_ap.get("status") == "approved", f"r19c approve -> {s} {_r19c_ap}"
-s, _r19c_cp = call("POST", f"/refunds/{_r19c_req}/cash-proof", _r19c_tok, {"proofImageUrl": _receipt_ref(_r19c_tok), "proofNote": "سلّمت العميل 50 جنيه نقدًا"})
+s, _r19c_cp = call("POST", f"/refunds/{_r19c_req}/cash-proof", _r19c_tok, {"proofImageUrl": _receipt_ref(_r19c_tok, "dddddddd-dddd-4ddd-8ddd-dddddddddddd.jpg"), "proofNote": "سلّمت العميل 50 جنيه نقدًا"})
 check("R19 B-02 setup: cash proof -> cash_pending_admin",
       s in (200, 201) and _r19c_cp.get("status") == "cash_pending_admin", _r19c_cp)
 s, _r19c_del = delete_user_previewed(_r19c_uid, admin)
@@ -8777,8 +8787,10 @@ _r21_stock10 = _r21_stock(_r21_vid, _r21_prod["id"], _r21_tok)
 check("R21 Z3 vendor PATCH to cancelled also restores stock (49 -> 50)",
       s == 200 and _r21_patch.get("status") == "cancelled" and _r21_stock10 == 50, (_r21_patch.get("status"), _r21_stock10))
 
-# Z4: approved refund credits the wallet; after the merchant is deleted
-# the entry must still carry his name (snapshot), balance unchanged.
+# Z4: approved refund credits the wallet; the unspent balance blocks
+# the merchant delete (wallet-extra P2-3), and after it is spent to
+# zero and the merchant is deleted the credit entry must still carry
+# his name (snapshot).
 _r21b_tok, _r21b_uid, _r21b_vid, _r21b_prod = _r19_mk_merchant("r21z4")
 _r21b_cust, _r21b_cuid, _ = _mk_email_user("r21custZ4", "عميل R21 Z4")
 _r21b_o = _r19_paid_order(_r21b_vid, _r21b_prod, _r21b_cust, _r21b_tok)
@@ -8789,10 +8801,16 @@ _r21b_w, _r21b_ents = _r21_wallet_entries(_r21b_vid, _r21b_cust)
 check("R21 Z4 wallet entry carries the vendor name before delete",
       len(_r21b_ents) == 1 and _r21b_ents[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w.get("totalBalance") == 50, _r21b_ents)
 s, _r21b_del = delete_user_previewed(_r21b_uid, admin)
+check("R21 Z4 merchant delete blocked while the refund balance is unspent -> 409",
+      s == 409 and "برصيد محفظة" in str(_r21b_del.get("message", "")), _r21b_del)
+psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
+     f"VALUES (gen_random_uuid(), '{_r21b_cuid}', '{_r21b_vid}', 'wallet_spend', -50, 0, NOW());")
+s, _r21b_del = delete_user_previewed(_r21b_uid, admin)
 assert s == 200 and _r21b_del.get("deleted") is True, f"r21b merchant delete -> {s} {_r21b_del}"
 _r21b_w2, _r21b_ents2 = _r21_wallet_entries(_r21b_vid, _r21b_cust)
+_r21b_credit = [e for e in _r21b_ents2 if float(e.get("amount") or 0) == 50]
 check("R21 Z4 wallet entry KEEPS the vendor name after the business is deleted (snapshot)",
-      len(_r21b_ents2) == 1 and _r21b_ents2[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w2.get("totalBalance") == 50, _r21b_ents2)
+      len(_r21b_credit) == 1 and _r21b_credit[0].get("vendorName") == "نشاط اختبار R19 r21z4" and _r21b_w2.get("totalBalance") == 0, _r21b_ents2)
 
 # --- Round 21, pass 2 (D1: unapproved-branch onboarding product lost) ---
 # Root cause: POST /vendors/:id/products required `products.create`,
