@@ -908,11 +908,9 @@ export class WhatsappService {
         // claim/quota for an immediate duplicate resend. Other
         // 4xx (incl. 429) are definitive non-acceptance.
         const ambiguous = res.status >= 500 || res.status === 408;
-        return {
-          ok: false,
-          error: 'meta-http-' + res.status,
-          ...(ambiguous ? { ambiguous: true } : {}),
-        };
+        // Union: ambiguous always present (notify8 shape) so
+        // callers/tests never guess from a missing field.
+        return { ok: false, error: 'meta-http-' + res.status, ambiguous };
       }
       this.metrics.sent++;
       this.recordMetric('sent');
