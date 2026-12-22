@@ -23,6 +23,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
@@ -58,6 +59,7 @@ import {
 import { envBool } from '../env-bool';
 import { isProductionLike } from '../prod-env';
 import { buildRlsDenyPostureSql } from '../rls';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import {
   backupAutomationStatus,
   dispatchBackupAlert,
@@ -596,31 +598,34 @@ export class BackupService {
    *  هجرات في مسار الإقلاع (درس rls.ts)، والهجرة SQL توثيق موازٍ. */
   ensureSchema(): Promise<void> {
     if (!this.schemaReady) {
-      this.schemaReady = (async () => {
-        const exists = await this.ds.query<RegclassRow[]>(
-          `SELECT to_regclass('public.platform_backups') AS b,
+      this.schemaReady = withEnsureAdvisoryLock(
+        this.ds,
+        'boot-ddl.ensure',
+        async () => {
+          const exists = await this.ds.query<RegclassRow[]>(
+            `SELECT to_regclass('public.platform_backups') AS b,
                   to_regclass('public.platform_backup_chunks') AS c`,
-        );
-        if (!exists[0]?.b || !exists[0]?.c) {
-          // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
-          // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
-          // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
-          console.error(
-            '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
           );
-          throw new Error('backup-tables-missing');
-        }
-        await this.ds.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
+          if (!exists[0]?.b || !exists[0]?.c) {
+            // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
+            // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
+            // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
+            console.error(
+              '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
+            );
+            throw new Error('backup-tables-missing');
+          }
+          await this.ds.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
              ON public.platform_backups ((1)) WHERE "status" = 'running'`,
-        );
-        await this.ds.query(
-          `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
+          );
+          await this.ds.query(
+            `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
              ON public.platform_backups ("nightlyDateCairo")
              WHERE "kind" = 'nightly' AND "status" IN ('running', 'ready')`,
-        );
-        await this.ds.query(
-          `DO $$ BEGIN
+          );
+          await this.ds.query(
+            `DO $$ BEGIN
              IF NOT EXISTS (SELECT 1 FROM pg_constraint
                             WHERE conname = 'FK_platform_backup_chunks_backup') THEN
                ALTER TABLE public.platform_backup_chunks
@@ -629,17 +634,18 @@ export class BackupService {
                  ON DELETE CASCADE;
              END IF;
            END $$`,
-        );
-        // Same explicit deny posture as boot (src/rls.ts): ENABLE +
-        // REVOKE PUBLIC/anon/authenticated + deny policy, via the
-        // shared builder so this path can never drift narrower.
-        await this.ds.query(
-          buildRlsDenyPostureSql([
-            'platform_backups',
-            'platform_backup_chunks',
-          ]),
-        );
-      })().catch((e) => {
+          );
+          // Same explicit deny posture as boot (src/rls.ts): ENABLE +
+          // REVOKE PUBLIC/anon/authenticated + deny policy, via the
+          // shared builder so this path can never drift narrower.
+          await this.ds.query(
+            buildRlsDenyPostureSql([
+              'platform_backups',
+              'platform_backup_chunks',
+            ]),
+          );
+        },
+      ).catch((e) => {
         this.schemaReady = null;
         throw e;
       });
@@ -777,7 +783,7 @@ export class BackupService {
             RETURNING id`,
           [row.id, String(STALE_RUNNING_MS)],
         );
-        if (!upd.length) return false;
+        if (!returningRows(upd).length) return false;
         await em.query(
           'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
           [row.id],
@@ -1117,7 +1123,7 @@ export class BackupService {
             : null,
         ],
       );
-      if (!upd.length) throw new Error('lease-lost');
+      if (!returningRows(upd).length) throw new Error('lease-lost');
       await this.audit(
         actor,
         'backup.created',
@@ -1209,7 +1215,7 @@ export class BackupService {
                 : 'فشل إنشاء النسخة',
             ],
           );
-          if (upd.length) {
+          if (returningRows(upd).length) {
             await em.query(
               'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
               [id],
@@ -1368,7 +1374,7 @@ export class BackupService {
            RETURNING seq`,
           [id, seq, buf, lease],
         );
-        if (!ins.length) {
+        if (!returningRows(ins).length) {
           cancel.aborted = true;
           cancel.reason = 'lease-lost';
           throw new Error('lease-lost');
@@ -1860,7 +1866,7 @@ export class BackupService {
         "DELETE FROM platform_backups WHERE id = $1 AND status <> 'running' RETURNING id",
         [id],
       );
-      return del.length > 0;
+      return returningRows(del).length > 0;
     });
     if (!deleted) return false;
     const offsite = await this.deleteOffsiteCopy(row, reason);

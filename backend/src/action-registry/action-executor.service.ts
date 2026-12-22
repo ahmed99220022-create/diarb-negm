@@ -18,6 +18,7 @@ import type { AuthedUser } from '../common';
 import { AuditLog, User } from '../entities';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertStepUpFor } from '../auth/session-revoke';
+import { returningRows } from '../returning-rows';
 import { effectivePermissions } from '../rbac';
 import { tryPlatformDestructiveLock } from '../single-flight';
 import { redactLogString } from '../observability';
@@ -499,7 +500,7 @@ export class ActionExecutorService {
         [actorId, def.id, key, fingerprint],
       );
     try {
-      if ((await insert()).length) return { claimed: true };
+      if (returningRows(await insert()).length) return { claimed: true };
       const rows = await q(
         `SELECT fingerprint, status, result,
                 (expires_at <= now()) AS expired,
@@ -512,7 +513,7 @@ export class ActionExecutorService {
       if (!row) {
         // Raced with an expiry delete between insert and select:
         // one more claim attempt, then fail closed.
-        if ((await insert()).length) return { claimed: true };
+        if (returningRows(await insert()).length) return { claimed: true };
         throw new ConflictException('مفتاح التكرار مشغول دلوقتي — حاول تاني');
       }
       if (row.expired === true) {
@@ -523,7 +524,7 @@ export class ActionExecutorService {
               AND expires_at <= now()`,
           [actorId, def.id, key],
         );
-        if ((await insert()).length) return { claimed: true };
+        if (returningRows(await insert()).length) return { claimed: true };
         throw new ConflictException('مفتاح التكرار مشغول دلوقتي — حاول تاني');
       }
       if (row.fingerprint !== fingerprint)
@@ -543,7 +544,7 @@ export class ActionExecutorService {
             RETURNING status`,
           [actorId, def.id, key, fingerprint],
         );
-        if (taken.length) return { claimed: true };
+        if (returningRows(taken).length) return { claimed: true };
       }
       throw new ConflictException(
         'نفس الطلب لسه شغال بمفتاح التكرار ده — استنى وحاول تاني',
@@ -679,7 +680,7 @@ export class ActionExecutorService {
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
-    if (!rows.length)
+    if (!returningRows(rows).length)
       throw new ConflictException(
         'المعاينة دي مستخدمة قبل كده أو منتهية أو مش بتاعتك — عاين من جديد الأول',
       );

@@ -23,6 +23,7 @@ import {
   assessTranslationQuality,
   bilingualPair,
   resolveBilingualUpdate,
+  staleFieldsMatchingRow,
 } from './content-i18n';
 import { describeContentTranslations } from './translation-lifecycle';
 
@@ -247,14 +248,37 @@ describe('Translation P1/P2', () => {
   it('Notify7 P1-2: Arabic edit regenerates twin, never stale-as-current', () => {
     const out = resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta');
     expect(out.ar).toBe('فراخ');
+    // Notify7 P1-2: the public twin is regenerated for the new
+    // Arabic source — the old manual text is never left standing
+    // as the current English value.
     expect(out.en).not.toBe('My Kofta');
+    expect(out.en.trim()).not.toBe('');
     const recs = describeContentTranslations(
       'products',
       { id: 'p1', nameAr: out.ar, nameEn: out.en },
       { id: 'p1', nameAr: 'كفتة', nameEn: 'My Kofta' },
     );
     const en = recs.find((r) => r.field === 'nameEn');
-    expect(en?.status).not.toBe('stale');
+    // Notify8 P2-1 (later, intentional): the owner's old MANUAL
+    // translation is preserved recoverably as a stale manual
+    // record with an explicit reason, instead of being silently
+    // erased by the regeneration. Pin the preservation exactly —
+    // a completed/generated record here would mean the manual
+    // text was destroyed.
+    expect(en?.status).toBe('stale');
+    expect(en?.manual).toBe(true);
+    expect(en?.translatedText).toBe('My Kofta');
+    expect(en?.failureReason).toBe('manual_translation_preserved_stale');
+    // No public leak / no masking of the fresh twin: the row
+    // carries the new generation, so the preserved stale record
+    // does not match the row and must not mask it.
+    const staleMap = new Map([['nameEn', en?.translatedText ?? '']]);
+    expect(staleFieldsMatchingRow({ nameEn: out.en }, staleMap)).toEqual([]);
+    // Counter-pin (guard is not vacuous): had the row still
+    // carried the old manual text, it WOULD be masked as stale.
+    expect(
+      staleFieldsMatchingRow({ nameEn: 'My Kofta' }, staleMap),
+    ).toEqual(['nameEn']);
   });
   it('generated Arabic left by English edit is stale, not completed', () => {
     const recs = describeContentTranslations(

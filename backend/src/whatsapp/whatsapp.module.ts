@@ -44,12 +44,14 @@ import {
   InjectDataSource,
 } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
+import { returningRows } from '../returning-rows';
 import { IsString, MaxLength } from 'class-validator';
 import { randomBytes, createHmac, createHash, timingSafeEqual } from 'crypto';
 import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
 import { maskPrivateForPush } from '../push/private-mask';
 import { redactLogString } from '../observability';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import { assessTranslationQuality, translateArToEn } from '../content-i18n';
 import { effectiveAccountStatus } from '../grant-duration';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -256,12 +258,22 @@ export class WhatsappService {
     s: WhatsappSettings,
   ): Promise<WhatsappSettings> {
     if (s.verifyToken && s.verifyToken.trim()) return s;
-    const next = {
-      ...s,
-      verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
-    };
-    await this.writeSettings(next);
-    return next;
+    // Sweep 2026-12-22: two first-uses each generated a token; the
+    // loser's returned token was already overwritten in settings.
+    return withEnsureAdvisoryLock(
+      this.ds,
+      'whatsapp-verify-token.ensure',
+      async () => {
+        const fresh = await this.readSettings();
+        if (fresh.verifyToken && fresh.verifyToken.trim()) return fresh;
+        const next = {
+          ...fresh,
+          verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
+        };
+        await this.writeSettings(next);
+        return next;
+      },
+    );
   }
 
   private async log(
@@ -557,7 +569,7 @@ export class WhatsappService {
          RETURNING (value->>'n')::int AS n`,
         [key],
       )) as Array<{ n?: number }>;
-      return Number(rows?.[0]?.n ?? 1);
+      return Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 1);
     }
     const n = (this.memCounters.get(key) ?? 0) + 1;
     this.memCounters.set(key, n);
@@ -626,7 +638,7 @@ export class WhatsappService {
           )
           .catch(() => undefined);
       }
-      return rows.length > 0 ? owner : null;
+      return returningRows(rows).length > 0 ? owner : null;
     }
     const now = Date.now();
     const prev = this.memSeen.get(key);

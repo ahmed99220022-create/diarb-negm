@@ -41,7 +41,9 @@ import {
   Res,
 } from '@nestjs/common';
 import { seedHealEnabled } from '../env-bool';
+import { withEnsureAdvisoryLock } from '../ensure-lock';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import {
   prepareNotification,
   paymentMethodAr,
@@ -2829,6 +2831,18 @@ export class PeopleService {
   }
 
   async ensureDeliveryCompanyForVendor(
+    vendor: Vendor,
+  ): Promise<DeliveryCompany> {
+    // Sweep 2026-12-22: unique vendorId/name made the racing loser
+    // die 23505 (500) instead of returning the winner's row.
+    return withEnsureAdvisoryLock(
+      this.ds,
+      `delivery-company.ensure:${vendor.id}`,
+      () => this.ensureDeliveryCompanyForVendorInner(vendor),
+    );
+  }
+
+  private async ensureDeliveryCompanyForVendorInner(
     vendor: Vendor,
   ): Promise<DeliveryCompany> {
     let row = await this.companies.findOne({ where: { vendorId: vendor.id } });
@@ -5715,6 +5729,15 @@ export class PeopleService {
    *  already have a subscription row, tier-0 categories, and
    *  non-approved vendors are skipped. */
   async ensureTermsForVendor(vendorId: string) {
+    // Sweep 2026-12-22: check-then-insert, subscriptions.vendorId
+    // has no unique — concurrent ensures duplicated active terms
+    // (double dues). Same lock key as ensureSubscriptionTerms.
+    return withEnsureAdvisoryLock(this.ds, 'subscription-terms.ensure', () =>
+      this.ensureTermsForVendorInner(vendorId),
+    );
+  }
+
+  private async ensureTermsForVendorInner(vendorId: string) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || v.status !== 'approved')
       return { created: false, reason: 'not approved' };
@@ -5790,6 +5813,12 @@ export class PeopleService {
    *  (vendors, existing subs, categories, plans) + one insert per
    *  vendor that actually needs terms. */
   async ensureSubscriptionTerms() {
+    return withEnsureAdvisoryLock(this.ds, 'subscription-terms.ensure', () =>
+      this.ensureSubscriptionTermsInner(),
+    );
+  }
+
+  private async ensureSubscriptionTermsInner() {
     const vendors = await this.vendors.find({ where: { status: 'approved' } });
     if (!vendors.length) return { checked: 0, created: 0 };
     const ids = vendors.map((v) => v.id);
@@ -17061,7 +17090,7 @@ export class PeopleService {
             RETURNING n.id`,
           [key, ownerEmail],
         );
-        const n = Array.isArray(rows) ? rows.length : 0;
+        const n = returningRows(rows).length;
         counts[countKey] += n;
         if (n < BATCH) break;
         if (batch === MAX_BATCHES - 1) truncated = true;
@@ -17093,7 +17122,7 @@ export class PeopleService {
            ) RETURNING n.id`,
           [isRead, days, ownerEmail],
         );
-        const n = Array.isArray(rows) ? rows.length : 0;
+        const n = returningRows(rows).length;
         deletedRetention += n;
         if (n < BATCH) break;
         if (batch === MAX_BATCHES - 1) truncated = true;

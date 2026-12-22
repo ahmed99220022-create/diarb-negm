@@ -38,6 +38,7 @@ import type { AuthedUser } from '../common';
 import { runSensitiveWithAudit } from '../audit-sensitive';
 import { platformOwnerEmail } from '../expansion-center/expansion-center.module';
 import { assertExplicitPrepare } from '../rbac';
+import { withEnsureAdvisoryLock, type EnsureQueryable } from '../ensure-lock';
 import { effectiveAccountStatus } from '../grant-duration';
 import {
   BackupActor,
@@ -235,7 +236,25 @@ BEGIN
 END $$;
 `;
 
+/** Stage5 P2 re-audit (2026-12-22): CREATE TABLE IF NOT EXISTS is
+ *  NOT concurrency-safe — 20 simultaneous ensures on a fresh DB
+ *  (replicas first-previewing after a synchronize boot, or two
+ *  restores self-healing at once) died with duplicate key on
+ *  pg_type_typname_nsp_index, failing the preview/restore closed
+ *  for no reason. Serialize the whole ensure (DDL + heal +
+ *  verify) under a session advisory lock on a dedicated
+ *  connection; unit fakes without a runner keep the direct path.
+ *  Stage8 union: stage7 lacked the 7b7c5218 wrapper entirely, so
+ *  the shared-lock wrapper is transplanted here, not assumed. */
 export async function ensurePhoneClaimsTable(
+  ds: EnsureQueryable,
+): Promise<void> {
+  return withEnsureAdvisoryLock(ds, 'phone_claims.ensure', (q) =>
+    ensurePhoneClaimsTableInner(q),
+  );
+}
+
+async function ensurePhoneClaimsTableInner(
   ds: Pick<DataSource, 'query'>,
 ): Promise<void> {
   await ds.query(PHONE_CLAIMS_DDL);
@@ -294,6 +313,16 @@ const ACTION_IDEMPOTENCY_ADDABLE: Record<string, string> = {
  *  explicitly naming every mismatch — never a silent "restored
  *  but idempotency broken" state. */
 export async function ensureActionIdempotencyTable(
+  ds: EnsureQueryable,
+): Promise<void> {
+  return withEnsureAdvisoryLock(
+    ds,
+    'action_idempotency_records.ensure',
+    (q) => ensureActionIdempotencyTableInner(q),
+  );
+}
+
+async function ensureActionIdempotencyTableInner(
   ds: Pick<DataSource, 'query'>,
 ): Promise<void> {
   await ds.query(ACTION_IDEMPOTENCY_DDL);
@@ -337,7 +366,7 @@ export async function ensureActionIdempotencyTable(
     }>
   >(
     `SELECT c.relrowsecurity AS rls,
-            (SELECT array_agg(a.attname ORDER BY k.ord)
+            (SELECT array_agg(a.attname::text ORDER BY k.ord)
                FROM pg_constraint con
                JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                  ON true
@@ -1491,7 +1520,7 @@ export function restoreOwnerLockoutProblem(
   const status = effectiveAccountStatus(
     typeof me.status === 'string' ? me.status : undefined,
     typeof me.statusExpiresAt === 'string' || me.statusExpiresAt instanceof Date
-      ? (me.statusExpiresAt as string | Date)
+      ? me.statusExpiresAt
       : null,
     now,
   );
@@ -2369,7 +2398,7 @@ export class OwnerRestoreService {
       doc,
       // Delegate-prepare: locate the owner by email, not by the
       // preparer's own id (false lockout / wrong account).
-      actor.role === 'preparer' ? null : (actor.id as string),
+      actor.role === 'preparer' ? null : actor.id,
       platformOwnerEmail(),
     );
     // Adv8-backup P2-5: forced password change on the restored
@@ -2875,7 +2904,7 @@ export class OwnerRestoreService {
     const fkCheck = restoreForeignKeyOrphans(doc, foreignKeys);
     const lockout = restoreOwnerLockoutProblem(
       doc,
-      actor.id as string,
+      actor.id,
       platformOwnerEmail(),
     );
     if (

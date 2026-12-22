@@ -7,6 +7,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 import { redactLogString } from '../observability';
+import { returningRows } from '../returning-rows';
 import * as nodemailer from 'nodemailer';
 import * as dns from 'dns';
 import * as net from 'net';
@@ -184,6 +185,7 @@ export class MailerService {
   // flood burns Gmail quota/reputation; per-mailbox caps in auth
   // do not bound distinct real addresses). Env-tunable.
   private sendLog: Array<{ at: number; to: string; id?: number }> = [];
+  private sendSeq = 0;
   /** Reliability7 P1-5: bounded background outbox for NON-code
    *  notice mail only (activation/reset codes are never queued —
    *  they expire in 10m and the user is waiting; codes get
@@ -788,7 +790,7 @@ export class MailerService {
          RETURNING (value->>'n')::int AS n`,
         [key],
       )) as Array<{ n?: number }>;
-      return Number(rows?.[0]?.n ?? 1);
+      return Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 1);
     };
     const dec = async (key: string): Promise<void> => {
       await q(
@@ -831,8 +833,8 @@ export class MailerService {
             WHERE key = $1
             RETURNING (value->>'n')::int AS n`,
           [addrKey],
-        ).catch(() => [])) as Array<{ n?: number }>;
-        if (Number(rows?.[0]?.n ?? 0) <= 0) {
+        ).catch(() => [])) as unknown[];
+        if (Number(returningRows<{ n?: number }>(rows)[0]?.n ?? 0) <= 0) {
           await q('DELETE FROM app_config WHERE key = $1', [addrKey]).catch(
             () => undefined,
           );
@@ -845,15 +847,28 @@ export class MailerService {
       if (hourTaken) await dec(hourKey);
     };
     try {
+      // Flags set only after the bump is known to have landed:
+      // decrementing on an ambiguous bump failure would refund
+      // another sender's quota (fail-open).
+      const hourN = await bump(hourKey);
+      hourTaken = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayTaken = true;
+      if (dayN > dayCap) throw capError();
+      const claimed = (await q(
+        `INSERT INTO app_config (key, value, description)
          VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
          ON CONFLICT (key) DO UPDATE
            SET value = jsonb_build_object('n', COALESCE((app_config.value->>'n')::int,1)+1),
                "updatedAt" = now()
          RETURNING (value->>'n')::int AS n`,
         [addrKey],
-      )) as Array<{ n?: number }>;
+      )) as unknown[];
       addrClaimed = true;
-      claimedRef = Number(claimed?.[0]?.n ?? 1);
+      claimedRef = Number(
+        returningRows<{ n?: number }>(claimed)[0]?.n ?? 1,
+      );
       if (claimedRef === 1) {
         const distinctN = await bump(distinctKey);
         distinctTaken = true;

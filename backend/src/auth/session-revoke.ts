@@ -9,6 +9,10 @@ import { redactLogString } from '../observability';
 import { ForbiddenException } from '@nestjs/common';
 import { stepUpSatisfied, sessionPolicyExpired } from './session-policy';
 
+// returningRows lives in ../returning-rows (neutral, no cycles);
+// re-exported here for the existing revoke-path imports.
+export { returningRows } from '../returning-rows';
+
 /** Tier-1 step-up gate for modules that only hold a DataSource
  *  (admin/ops) — same rule as AuthService.assertStepUp, fail-closed:
  *  no sid, unknown/revoked/expired/risky session, or stale password
