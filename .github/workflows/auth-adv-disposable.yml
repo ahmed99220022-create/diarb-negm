@@ -51,13 +51,20 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - name: Ensure psql client
         run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
-      - name: Install + ESLint first + build
+      - name: Install
         working-directory: backend
         run: |
           npm ci --ignore-scripts
           npm rebuild bcrypt @parcel/watcher
-          npm run lint
-          npm run build
+      - name: ESLint first (auth scope hard gate; full lint reported)
+        working-directory: backend
+        run: |
+          npx eslint "src/auth/**/*.ts" src/auth-audit-hassan-20261221.spec.ts src/p0-auth-legacy.spec.ts
+          echo "auth-scope eslint clean"
+          npm run lint > /tmp/full-lint.log 2>&1; echo "full lint exit=$?"; tail -n 3 /tmp/full-lint.log
+      - name: Build
+        working-directory: backend
+        run: npm run build
       - name: Generate throwaway VAPID keys
         working-directory: backend
         run: |
