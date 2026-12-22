@@ -369,16 +369,19 @@ describe('option-B boundaries 99/100/101 + prefix + IDOR 404', () => {
     [99, 99, false],
     [100, 100, false],
     [101, 100, true],
-  ])('%i quotes: shown %i, truncated=%s, total exact', async (n, shown, trunc) => {
-    const svc = srSvc(makeQuotes(n));
-    const out = await asSvc(svc).presentMany([svc.__request as Row]);
-    expect((out[0].quotes as Row[]).length).toBe(shown);
-    expect(out[0].quotesTotal).toBe(n);
-    expect(out[0].quotesTruncated).toBe(trunc);
-    expect(out[0].quotesTruncated).toBe(
-      (out[0].quotesTotal as number) > (out[0].quotes as Row[]).length,
-    );
-  });
+  ])(
+    '%i quotes: shown %i, truncated=%s, total exact',
+    async (n, shown, trunc) => {
+      const svc = srSvc(makeQuotes(n));
+      const out = await asSvc(svc).presentMany([svc.__request as Row]);
+      expect((out[0].quotes as Row[]).length).toBe(shown);
+      expect(out[0].quotesTotal).toBe(n);
+      expect(out[0].quotesTruncated).toBe(trunc);
+      expect(out[0].quotesTruncated).toBe(
+        (out[0].quotesTotal as number) > (out[0].quotes as Row[]).length,
+      );
+    },
+  );
   it('vendor with exactly 100 own of 250: no flag, total 100 only', async () => {
     const quotes = [
       ...makeQuotes(100, (i) => ({ id: `own-${i}`, vendorId: VID })),
