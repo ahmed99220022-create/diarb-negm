@@ -878,7 +878,7 @@ describe('R3 F1a receipt atomicity', () => {
     // button refuses future dates outright (400 Arabic); the
     // escalation itself fires from the daily sweep once the
     // statement is actually late. No early escalation is planted.
-    for (const r of asRows(escalations)) {
+    for (const r of escalations) {
       expect(r.status).toBe(400);
       expect(msgOf(r)).toMatch(ARABIC);
     }

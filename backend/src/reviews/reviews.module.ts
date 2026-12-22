@@ -140,9 +140,7 @@ export function ratingFromUpdateReturning(result: unknown): {
       ? result[0]
       : result
     : [];
-  const row = rows[0] as
-    | { ratingCount?: unknown; ratingAvg?: unknown }
-    | undefined;
+  const row = rows[0] as { ratingCount?: unknown; ratingAvg?: unknown } | undefined;
   if (!row || typeof row !== 'object') return null;
   return {
     ratingAvg: Number(row.ratingAvg) || 0,
@@ -457,9 +455,7 @@ export class ReviewsService {
                   v."ratingAvg" AS "ratingAvg"`,
       [vendorId],
     );
-    return (
-      ratingFromUpdateReturning(rows) ?? { ratingAvg: 0, ratingCount: 0 }
-    );
+    return ratingFromUpdateReturning(rows) ?? { ratingAvg: 0, ratingCount: 0 };
   }
 
   /** Final-audit W5 (§10 item 3 / 4.17) — owner-triggered recompute of

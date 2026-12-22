@@ -672,14 +672,19 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     // حجز خدمة + إيصال: e1 لا يؤكد، e2 يؤكد بالصلاحية الصريحة
     // E-cluster: bookings refuse physical products — create a
     // bookable service for this leg (the order product stays).
-    const svc = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
-      description: 'خدمة اختبار',
-      nameAr: 'خدمة جولة واحد',
-      categoryId: cats['pharmacies'],
-      price: 60,
-      stock: 50,
-      kind: 'service',
-    });
+    const svc = await req(
+      'POST',
+      `/vendors/${vendor.id}/products`,
+      owner.token,
+      {
+        description: 'خدمة اختبار',
+        nameAr: 'خدمة جولة واحد',
+        categoryId: cats['pharmacies'],
+        price: 60,
+        stock: 50,
+        kind: 'service',
+      },
+    );
     expect([200, 201]).toContain(svc.status);
     const bk = await req('POST', '/bookings/service', customer.token, {
       vendorId: vendor.id,

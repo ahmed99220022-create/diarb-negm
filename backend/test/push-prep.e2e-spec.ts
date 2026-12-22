@@ -313,7 +313,11 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     // deterministically with a fresh user who never test-pushed.
     const testAfter = await req('POST', '/push/test', a.token, {});
     if (testAfter.status === 429) {
-      expect(String(testAfter.body.message ?? '')).toContain('دقيقة');
+      expect(
+        typeof testAfter.body.message === 'string'
+          ? testAfter.body.message
+          : '',
+      ).toContain('دقيقة');
     } else {
       expect([200, 201]).toContain(testAfter.status);
       expect(testAfter.body).toEqual({

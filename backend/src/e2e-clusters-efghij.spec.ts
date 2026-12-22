@@ -80,9 +80,7 @@ describe('E-cluster: team permissions stay fail-closed', () => {
     expiresAt: null,
   };
   it('granted codes are effective for an active member', () => {
-    expect(effectiveTeamPermissions(base)).toContain(
-      'orders.confirm_payment',
-    );
+    expect(effectiveTeamPermissions(base)).toContain('orders.confirm_payment');
   });
   it('admin-only codes planted in the row never become effective', () => {
     expect(

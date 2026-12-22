@@ -5773,7 +5773,7 @@ export class PeopleService {
               s."startsAt" AS "oldStartsAt", v."nameAr" AS "vendorName"
          FROM subscriptions s
          JOIN vendors v ON v.id::text = s."vendorId"
-         JOIN users u ON u.id::text = v."ownerId"
+         JOIN users u ON u.id::text = v."ownerId"::text
         WHERE s."startsAt" < '2026-12-01'
           AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
           AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
@@ -7743,8 +7743,7 @@ export class PeopleService {
       if (
         v.activationState === 'pending_agreement' ||
         (v.activationState === 'paused_terms' &&
-          (pendingKind === 'initial' || pendingKind === 'trial'))
-      )
+          (pendingKind === 'initial' || pendingKind === 'trial')))
         return 0;
       // F-cluster: agreed-but-unpaid (pending_payment) owes the
       // CURRENT month's activation amount — visible as owed and
@@ -8249,7 +8248,7 @@ export class PeopleService {
           OR EXISTS (SELECT 1 FROM subscription_payments p WHERE p."subscriptionId" IS NOT NULL AND p."subscriptionId" NOT IN (SELECT id::text FROM subscriptions))) AS "needCleanup",
         (EXISTS (SELECT 1 FROM subscriptions s
                    JOIN vendors v ON v.id::text = s."vendorId"
-                   JOIN users u ON u.id::text = v."ownerId"
+                   JOIN users u ON u.id::text = v."ownerId"::text
                   WHERE s."startsAt" < '2026-12-01'
                     AND DATE(v."createdAt" AT TIME ZONE 'Africa/Cairo') < '2026-12-01'
                     AND u.phone ~ '^010000000(0[0-6]|1[0-2])$'
