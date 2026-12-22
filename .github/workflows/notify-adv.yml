@@ -10,13 +10,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: ranges
+      - name: idor-methods
         run: |
-          echo "===== whatsapp 760-1240 ====="; sed -n '760,1240p' backend/src/whatsapp/whatsapp.module.ts
-          echo "===== push send 1800-2150 ====="; sed -n '1800,2150p' backend/src/push/push.module.ts
-      - name: notif-controller
+          for m in listNotifications unreadCount markAllRead markRead deleteNotification clearAllNotifications; do echo "===== $m ====="; grep -n -A28 "async $m\| $m(" backend/src/people/people.module.ts | head -40; done
+      - name: ci-and-routes
         run: |
-          echo "===== people notifications controller ====="; sed -n '18303,18750p' backend/src/people/people.module.ts
-          echo "===== notification-copy exports ====="; grep -n "^export" backend/src/notification-copy.ts
-          echo "===== settingsCache uses ====="; grep -n "settingsCache" backend/src/whatsapp/whatsapp.module.ts
-          echo "===== mask call sites ====="; grep -rn "maskPrivateForPush\|maskPhonesForPush" backend/src --include='*.ts' | grep -v spec | grep -v private-mask
+          echo "===== ci.yml ====="; cat .github/workflows/ci.yml
+          echo "===== push controllers ====="; grep -n -B2 -A6 "@Controller" backend/src/push/push.module.ts | head -80
+          echo "===== notif-pref routes ====="; grep -rn "notif-pref" backend/src --include='*.ts' | grep -v spec | head -30
+          echo "===== company-notify exports ====="; grep -n "^export\|async " backend/src/company-notify.ts | head -40
