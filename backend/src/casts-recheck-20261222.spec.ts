@@ -16,8 +16,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const src = (rel: string) =>
-  fs.readFileSync(path.join(__dirname, rel), 'utf8');
+const src = (rel: string) => fs.readFileSync(path.join(__dirname, rel), 'utf8');
 const root = path.join(__dirname, '..', '..');
 
 describe('casts recheck: uuid=uuid direct, index-usable', () => {
@@ -59,9 +58,7 @@ describe('casts recheck: uuid=uuid direct, index-usable', () => {
     ).toHaveLength(2);
     expect(src('admin/admin.module.ts')).toContain('v."ownerId" = u.id');
     expect(src('catalog/catalog.module.ts')).toContain('u.id = v."ownerId"');
-    expect(src('commerce/commerce.module.ts')).toContain(
-      'i."orderId" = o.id',
-    );
+    expect(src('commerce/commerce.module.ts')).toContain('i."orderId" = o.id');
   });
 
   it('uuid=varchar symmetric form retained (varchar index survives ::text)', () => {

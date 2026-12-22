@@ -66,9 +66,7 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
     const admin = src('admin/admin.module.ts');
     expect(admin.match(/pv\.id = p\."vendorId"/g)).toHaveLength(5);
     expect(admin).not.toContain('pv.id::text = p."vendorId")');
-    expect(src('commerce/commerce.module.ts')).toContain(
-      'i."orderId" = o.id',
-    );
+    expect(src('commerce/commerce.module.ts')).toContain('i."orderId" = o.id');
     expect(src('people/people.module.ts')).toContain(
       'ou.id::text = n2."userId"::text',
     );
@@ -102,9 +100,7 @@ describe('casts sweep: symmetric ::text on column-column id comparisons', () => 
   it('ownerId direct form (uuid=uuid both schemas, index-usable)', () => {
     const people = src('people/people.module.ts');
     expect(people.match(/u\.id = v\."ownerId"/g)).toHaveLength(2);
-    expect(src('catalog/catalog.module.ts')).toContain(
-      'u.id = v."ownerId"',
-    );
+    expect(src('catalog/catalog.module.ts')).toContain('u.id = v."ownerId"');
   });
 });
 
