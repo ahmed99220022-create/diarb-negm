@@ -601,9 +601,9 @@ describe('TLS verification is not disabled', () => {
   it('production config refuses TLS-disabling env', () => {
     const valid = {
       NODE_ENV: 'production',
-    PLATFORM_BACKUP_ENABLED: 'true',
-    BACKUP_ENCRYPTION_REQUIRED: 'true',
-    BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
+      PLATFORM_BACKUP_ENABLED: 'true',
+      BACKUP_ENCRYPTION_REQUIRED: 'true',
+      BACKUP_ENCRYPTION_KEY: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=',
       JWT_SECRET: 'kX9mQ2vR8nL4pW7zY3bN6cF1hJ5sD0gA9eT2uI8',
       DATABASE_URL: 'postgresql://u:p@host.example.com:5432/db',
       GMAIL_CLIENT_ID: 'a',
