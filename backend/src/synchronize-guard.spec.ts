@@ -59,7 +59,12 @@ describe('classifySynchronizeTarget', () => {
   it('synchronize-built DB (entity baseline FK 5 / CHECK 17) stays bootable', () => {
     expect(
       classifySynchronizeTarget(
-        probe({ publicTables: 101, fkCount: 5, checkCount: 17, indexCount: 368 }),
+        probe({
+          publicTables: 101,
+          fkCount: 5,
+          checkCount: 17,
+          indexCount: 368,
+        }),
       ),
     ).toBe('sync-managed');
   });
@@ -67,14 +72,21 @@ describe('classifySynchronizeTarget', () => {
   it('registry present = migrated, even with 0 rows (interrupted chain)', () => {
     expect(classifySynchronizeTarget(migrated)).toBe('migrated');
     expect(
-      classifySynchronizeTarget(probe({ registryExists: true, publicTables: 1 })),
+      classifySynchronizeTarget(
+        probe({ registryExists: true, publicTables: 1 }),
+      ),
     ).toBe('migrated');
   });
 
   it('hardening fingerprint catches a migrated DB whose registry was dropped', () => {
     expect(
       classifySynchronizeTarget(
-        probe({ publicTables: 108, fkCount: 46, checkCount: 223, indexCount: 435 }),
+        probe({
+          publicTables: 108,
+          fkCount: 46,
+          checkCount: 223,
+          indexCount: 435,
+        }),
       ),
     ).toBe('migrated');
     expect(
@@ -109,8 +121,10 @@ describe('guardSynchronizeWithQuery', () => {
   it('empty DB boots with synchronize ON (explicit and default)', async () => {
     const logs: string[] = [];
     await expect(
-      guardSynchronizeWithQuery(fakeQuery(probe()), { DB_SYNCHRONIZE: 'true' }, (m) =>
-        logs.push(m),
+      guardSynchronizeWithQuery(
+        fakeQuery(probe()),
+        { DB_SYNCHRONIZE: 'true' },
+        (m) => logs.push(m),
       ),
     ).resolves.toBe(true);
     await expect(
@@ -121,13 +135,19 @@ describe('guardSynchronizeWithQuery', () => {
 
   it('migrated DB is REFUSED with counts and remedy, before any DDL', async () => {
     await expect(
-      guardSynchronizeWithQuery(fakeQuery(migrated), { DB_SYNCHRONIZE: 'true' }),
+      guardSynchronizeWithQuery(fakeQuery(migrated), {
+        DB_SYNCHRONIZE: 'true',
+      }),
     ).rejects.toThrow(/REFUSING to boot.*MIGRATED/);
     await expect(
-      guardSynchronizeWithQuery(fakeQuery(migrated), { DB_SYNCHRONIZE: 'true' }),
+      guardSynchronizeWithQuery(fakeQuery(migrated), {
+        DB_SYNCHRONIZE: 'true',
+      }),
     ).rejects.toThrow(/FK=46 CHECK=223 indexes=435/);
     await expect(
-      guardSynchronizeWithQuery(fakeQuery(migrated), { DB_SYNCHRONIZE: 'true' }),
+      guardSynchronizeWithQuery(fakeQuery(migrated), {
+        DB_SYNCHRONIZE: 'true',
+      }),
     ).rejects.toThrow(/DB_SYNCHRONIZE=false/);
   });
 

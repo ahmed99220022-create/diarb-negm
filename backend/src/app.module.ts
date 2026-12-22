@@ -306,69 +306,69 @@ export class HealthController {
     // synchronize OFF (production) never probes.
     TypeOrmModule.forRootAsync({
       useFactory: async () => ({
-      type: 'postgres',
-      // Hosted Postgres (e.g. Supabase): set DATABASE_URL (full URI, SSL on).
-      // Local dev: DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME as before.
-      ...(process.env.DATABASE_URL
-        ? { url: process.env.DATABASE_URL }
-        : {
-            host: process.env.DB_HOST ?? 'localhost',
-            port: Number(process.env.DB_PORT ?? 5432),
-            username: process.env.DB_USER ?? 'diarbnegm',
-            password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-            database: process.env.DB_NAME ?? 'diarbnegm',
-          }),
-      // TLS verification is never disabled for a remote DB
-      // (resolveDbSsl, db-config.ts); localhost stays plain.
-      ...(resolveDbSsl() ? { ssl: resolveDbSsl() } : {}),
-      entities: ALL_ENTITIES,
-      // ترجمة المحتوى عربي/إنجليزي على كل حفظ (أحمد 2026-12-15).
-      subscribers: [ContentI18nSubscriber],
-      // db-config.ts resolves the flag (prod defaults OFF, migrations
-      // own schema); synchronize-guard.ts additionally refuses ON
-      // against a migrated DB before any DDL can drop hardening.
-      synchronize: await assertSynchronizeTargetSafe(),
-      // Fix round 6, I8 — the Supabase pooler round-trip dominates every
-      // heavy read, so the API keeps a larger pool (default pg max is 10:
-      // parallel boot fetches queued behind one 25 s subscribers call).
-      // Session pooler, one Railway instance — 20 is well within limits.
-      // Fix round 8, D5 — the pool had NO timeouts at all: a stalled
-      // pooler connection could hold a request (and a pool slot) FOREVER
-      // — Nest has no default request timeout, so a slow/hung query
-      // surfaced as an intermittent «تعذّر الاتصال بالخادم» once enough
-      // slots were stuck. connectionTimeoutMillis fails a checkout after
-      // 5 s instead of queueing forever; statement_timeout kills any
-      // single query past 30 s (no legitimate query here runs that long
-      // after the round-6 batching); idleTimeoutMillis recycles idle
-      // connections so a dead pooler socket cannot linger.
-      // Fix round 10 (board D-01) — the round-6 comment above was
-      // WRONG: 20 is NOT within limits. The Supabase shared pooler in
-      // SESSION mode (port 5432, the URL this app uses) caps clients
-      // at pool_size = 15 on the free tier — the 16th client connection
-      // is refused outright (FATAL EMAXCONNSESSION). Measured live
-      // 2026-11-29: 20 parallel GET /subscriptions/vendor/:id ->
-      // exactly 15x200 + 5x500. max is now 10 — safely under the 15
-      // ceiling with headroom for the pooler's own use — and the
-      // per-vendor stampede itself is fixed at the source by the new
-      // batched GET /subscriptions/batch (one call, one connection).
-      // Do NOT raise this number without raising the pooler's
-      // pool_size first (Supabase dashboard -> Database -> Pooler).
-      // Env-tunable via resolveDbPoolConfig (scale/scale-config.ts):
-      // DB_POOL_MAX splits the pooler ceiling across replicas,
-      // DB_POOL_MODE=transaction is the PgBouncer activation switch.
-      // D1: budget = replicas x max + boot reserve(1) + dedicated
-      // scheduler-lock reserve(0|1); ceiling inferred as 15 for the
-      // Supabase session pooler, default max auto-sized to fit when
-      // DB_REPLICAS pushes it over (boot log line above).
-      extra: dbPool.extra,
-      // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
-      // counting / slow-endpoint diagnosis). Off by default; never on live.
-      // SQL logging never in production-like envs (assertProductionConfig
-      // also refuses DB_LOGGING=true there) — queries can carry PII.
-      logging:
-        process.env.DB_LOGGING === 'true' && !isProductionLike()
-          ? ['query', 'error']
-          : false,
+        type: 'postgres',
+        // Hosted Postgres (e.g. Supabase): set DATABASE_URL (full URI, SSL on).
+        // Local dev: DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME as before.
+        ...(process.env.DATABASE_URL
+          ? { url: process.env.DATABASE_URL }
+          : {
+              host: process.env.DB_HOST ?? 'localhost',
+              port: Number(process.env.DB_PORT ?? 5432),
+              username: process.env.DB_USER ?? 'diarbnegm',
+              password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+              database: process.env.DB_NAME ?? 'diarbnegm',
+            }),
+        // TLS verification is never disabled for a remote DB
+        // (resolveDbSsl, db-config.ts); localhost stays plain.
+        ...(resolveDbSsl() ? { ssl: resolveDbSsl() } : {}),
+        entities: ALL_ENTITIES,
+        // ترجمة المحتوى عربي/إنجليزي على كل حفظ (أحمد 2026-12-15).
+        subscribers: [ContentI18nSubscriber],
+        // db-config.ts resolves the flag (prod defaults OFF, migrations
+        // own schema); synchronize-guard.ts additionally refuses ON
+        // against a migrated DB before any DDL can drop hardening.
+        synchronize: await assertSynchronizeTargetSafe(),
+        // Fix round 6, I8 — the Supabase pooler round-trip dominates every
+        // heavy read, so the API keeps a larger pool (default pg max is 10:
+        // parallel boot fetches queued behind one 25 s subscribers call).
+        // Session pooler, one Railway instance — 20 is well within limits.
+        // Fix round 8, D5 — the pool had NO timeouts at all: a stalled
+        // pooler connection could hold a request (and a pool slot) FOREVER
+        // — Nest has no default request timeout, so a slow/hung query
+        // surfaced as an intermittent «تعذّر الاتصال بالخادم» once enough
+        // slots were stuck. connectionTimeoutMillis fails a checkout after
+        // 5 s instead of queueing forever; statement_timeout kills any
+        // single query past 30 s (no legitimate query here runs that long
+        // after the round-6 batching); idleTimeoutMillis recycles idle
+        // connections so a dead pooler socket cannot linger.
+        // Fix round 10 (board D-01) — the round-6 comment above was
+        // WRONG: 20 is NOT within limits. The Supabase shared pooler in
+        // SESSION mode (port 5432, the URL this app uses) caps clients
+        // at pool_size = 15 on the free tier — the 16th client connection
+        // is refused outright (FATAL EMAXCONNSESSION). Measured live
+        // 2026-11-29: 20 parallel GET /subscriptions/vendor/:id ->
+        // exactly 15x200 + 5x500. max is now 10 — safely under the 15
+        // ceiling with headroom for the pooler's own use — and the
+        // per-vendor stampede itself is fixed at the source by the new
+        // batched GET /subscriptions/batch (one call, one connection).
+        // Do NOT raise this number without raising the pooler's
+        // pool_size first (Supabase dashboard -> Database -> Pooler).
+        // Env-tunable via resolveDbPoolConfig (scale/scale-config.ts):
+        // DB_POOL_MAX splits the pooler ceiling across replicas,
+        // DB_POOL_MODE=transaction is the PgBouncer activation switch.
+        // D1: budget = replicas x max + boot reserve(1) + dedicated
+        // scheduler-lock reserve(0|1); ceiling inferred as 15 for the
+        // Supabase session pooler, default max auto-sized to fit when
+        // DB_REPLICAS pushes it over (boot log line above).
+        extra: dbPool.extra,
+        // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
+        // counting / slow-endpoint diagnosis). Off by default; never on live.
+        // SQL logging never in production-like envs (assertProductionConfig
+        // also refuses DB_LOGGING=true there) — queries can carry PII.
+        logging:
+          process.env.DB_LOGGING === 'true' && !isProductionLike()
+            ? ['query', 'error']
+            : false,
       }),
     }),
     AuthModule,
