@@ -186,6 +186,7 @@ export class MailerService {
   // do not bound distinct real addresses). Env-tunable.
   private sendLog: Array<{ at: number; to: string; id?: number }> = [];
   private sendSeq = 0;
+  private lastMailRateCleanupAt = 0;
   /** Reliability7 P1-5: bounded background outbox for NON-code
    *  notice mail only (activation/reset codes are never queued —
    *  they expire in 10m and the user is waiting; codes get
@@ -771,14 +772,22 @@ export class MailerService {
       this.smtpPass ||
       'diarb-negm-mail-rate-v1';
     const addrKey = `mail-rate:distinct:${day}:${createHmac('sha256', hashKey).update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
-    // Notify8 P2-4: opportunistic expiry — mail-rate rows (incl.
-    // address fingerprints) must not accumulate forever.
-    if (Math.random() < 0.01) {
+    // Notify8 P2-4 + retention proof 2026-12-22: expiry of
+    // mail-rate rows (incl. address fingerprints) is DETERMINISTIC,
+    // not 1%-probabilistic — at low mail volume the coin flip could
+    // skip cleanup for weeks. First eligible send per process per
+    // 6h runs it; a failed delete re-arms for the next send.
+    // Retention window (2 days) is a TEMPORARY decision pending
+    // Hassan/Ahmed retention-policy sign-off.
+    if (Date.now() - this.lastMailRateCleanupAt > 6 * 3600_000) {
+      this.lastMailRateCleanupAt = Date.now();
       void q(
         `DELETE FROM app_config WHERE key LIKE 'mail-rate:%'
           AND "updatedAt" < now() - interval '2 days'`,
         [],
-      ).catch(() => undefined);
+      ).catch(() => {
+        this.lastMailRateCleanupAt = 0;
+      });
     }
     const bump = async (key: string): Promise<number> => {
       const rows = (await q(

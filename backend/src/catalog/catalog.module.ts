@@ -8397,15 +8397,42 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       query?: (q: string, p?: unknown[]) => Promise<unknown>;
     };
     if (typeof dsAny.query === 'function') {
+      // AppConfig retention proof 2026-12-22: a bare
+      // (value->>'expiresAt')::timestamptz cast made ONE
+      // missing/malformed date poison the whole DELETE (error
+      // swallowed below), so no preview/batch/idem/latest row was
+      // ever cleaned again, and dateless rows leaked forever.
+      // Guard the cast with a strict ISO regex (valid month/day/
+      // hour ranges; Feb 29 deliberately excluded so the cast can
+      // never throw) and fall back to the updatedAt column age
+      // for rows without a usable stored date. Retention windows
+      // unchanged: preview at expiry (dateless: 1 day after last
+      // write, far past the 2h window), batch/idem/latest 31 days.
+      // Those windows are a TEMPORARY decision pending Hassan/Ahmed
+      // retention-policy sign-off (deleting latest/idem after 31d
+      // ends undo/idempotent-replay for that batch).
+      const isoDate =
+        "'^\\d{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])" +
+        '|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)' +
+        "T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?" +
+        "(Z|[+-][0-9]{2}:?[0-9]{2})?$'";
       await dsAny
         .query(
           `DELETE FROM app_config
             WHERE (key LIKE 'product-import-preview:%'
-                   AND (value->>'expiresAt')::timestamptz < now())
+                   AND ((value->>'expiresAt' ~ ${isoDate}
+                         AND (value->>'expiresAt')::timestamptz < now())
+                        OR (COALESCE(value->>'expiresAt', '') !~ ${isoDate}
+                            AND "updatedAt" < now() - interval '1 day')))
                OR ((key LIKE 'product-import-batch:%'
                     OR key LIKE 'product-import-idem:%'
                     OR key LIKE 'product-import-latest:%')
-                   AND (value->>'createdAt')::timestamptz < now() - interval '31 days')`,
+                   AND ((value->>'createdAt' ~ ${isoDate}
+                         AND (value->>'createdAt')::timestamptz
+                             < now() - interval '31 days')
+                        OR (COALESCE(value->>'createdAt', '') !~ ${isoDate}
+                            AND "updatedAt"
+                                < now() - interval '31 days')))`,
           [],
         )
         .catch(() => undefined);

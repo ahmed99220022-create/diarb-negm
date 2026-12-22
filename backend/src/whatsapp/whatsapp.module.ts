@@ -178,6 +178,7 @@ export class WhatsappService {
   // aggregate (every 20 events / 60s / status read) — never one
   // app_config write per notification on the same day row.
   private metricBuffer = { sent: 0, failed: 0, skipped: 0 };
+  private lastWaCleanupAt = 0;
   private metricTimer: ReturnType<typeof setTimeout> | null = null;
   // Notify8 P1-2: bounded dispatch queue (see enqueueNotification).
   private waQueue: Array<() => Promise<void>> = [];
@@ -628,7 +629,17 @@ export class WhatsappService {
          RETURNING key`,
         [key, Date.now(), windowMs, owner],
       )) as unknown[];
-      if (Math.random() < 0.01) {
+      // Retention proof 2026-12-22: DETERMINISTIC cleanup (was
+      // 1%-probabilistic — at low WhatsApp volume old wa-claim/
+      // wa-rate/wa-metrics rows could sit for weeks). First claim
+      // per process per 6h runs it; failure re-arms. claimOnce is
+      // only reached on the enabled+connected path, so WhatsApp
+      // OFF still means ZERO durable writes (no cleanup delete
+      // either; stale rows are swept on the next enabled claim).
+      // Retention window (35 days) is a TEMPORARY decision pending
+      // Hassan/Ahmed retention-policy sign-off.
+      if (Date.now() - this.lastWaCleanupAt > 6 * 3600_000) {
+        this.lastWaCleanupAt = Date.now();
         void ds
           .query(
             `DELETE FROM app_config
@@ -636,7 +647,9 @@ export class WhatsappService {
                 AND "updatedAt" < now() - interval '35 days'`,
             [],
           )
-          .catch(() => undefined);
+          .catch(() => {
+            this.lastWaCleanupAt = 0;
+          });
       }
       return returningRows(rows).length > 0 ? owner : null;
     }
