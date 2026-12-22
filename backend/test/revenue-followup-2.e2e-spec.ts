@@ -41,6 +41,7 @@ type ApiRow = {
   storageFailedPaths: string[];
   subscribers: ApiRow[];
   subscriptionId: string;
+  subscriptionPaidUntil: string;
   teamMemberships: ApiRow[];
   token: string;
   total: number;

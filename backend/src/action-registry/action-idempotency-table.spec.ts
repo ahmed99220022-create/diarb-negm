@@ -26,9 +26,7 @@ describe('ensureActionIdempotencyTable', () => {
       'CREATE INDEX IF NOT EXISTS idx_action_idempotency_expires',
     );
     // Idempotent and non-destructive: no DROP/DELETE/TRUNCATE.
-    expect(ACTION_IDEMPOTENCY_TABLE_DDL).not.toMatch(
-      /DROP|DELETE|TRUNCATE/i,
-    );
+    expect(ACTION_IDEMPOTENCY_TABLE_DDL).not.toMatch(/DROP|DELETE|TRUNCATE/i);
   });
 
   it('runs the DDL once through the DataSource', async () => {

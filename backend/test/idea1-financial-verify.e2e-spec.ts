@@ -443,14 +443,19 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     product = p.body;
     // P0-1: service bookings need a kind='service' row — the
     // physical product above is refused by design.
-    const sp = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
-      description: 'وصف خدمة اختبار',
-      nameAr: 'خدمة تحقق مالي',
-      categoryId: cats['pharmacies'],
-      price: 100,
-      stock: 50,
-      kind: 'service',
-    });
+    const sp = await req(
+      'POST',
+      `/vendors/${vendor.id}/products`,
+      owner.token,
+      {
+        description: 'وصف خدمة اختبار',
+        nameAr: 'خدمة تحقق مالي',
+        categoryId: cats['pharmacies'],
+        price: 100,
+        stock: 50,
+        kind: 'service',
+      },
+    );
     expect([200, 201]).toContain(sp.status);
     serviceProduct = sp.body;
     customer = await freshCustomer('زبون تحقق مالي فكرة واحد');
