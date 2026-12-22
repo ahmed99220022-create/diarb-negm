@@ -255,7 +255,8 @@ describe('W6 D-W4-1 — seeded bookable vendors accept a prepaid method', () => 
     await methodsIncludeInstapay(resources.lesson);
     // Lesson resource price is 0; price comes from the chosen course
     // (kind='service' product of the same vendor, seeded courses).
-    const prods = await get(
+    const prods = await req(
+      'GET',
       `/products?vendorId=${resources.lesson.vendorId}`,
       customer,
     );

@@ -298,7 +298,8 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
         stock: 100,
       },
     );
-    expect([200, 201]).toContain(svcProd.status);
+    if (![200, 201].includes(svcProd.status))
+      throw new Error(`service product create ${svcProd.status}: ${JSON.stringify(svcProd.body).slice(0, 400)}`);
     const { status: svcStatus, body: svcBooking } = await req(
       'POST',
       '/bookings/service',

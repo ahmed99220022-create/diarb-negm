@@ -300,7 +300,7 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     const out = asArray(r.body).find((c) => c.slug === 'outings')!;
     expect(out).toBeTruthy();
     expect(out.nameAr).toBe('الخروجات والألعاب');
-    expect(asArray(r.body)[18].slug).toBe('outings');
+    expect(asArray(r.body)[asArray(r.body).length - 1].slug).toBe('outings');
   });
 
   it('O2 — seeded outings resources carry type + subtype + day/night prices + hours', async () => {

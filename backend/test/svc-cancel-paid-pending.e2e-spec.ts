@@ -164,7 +164,8 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
       kind: 'service',
       stock: 100,
     });
-    expect([200, 201]).toContain(created.status);
+    if (![200, 201].includes(created.status))
+      throw new Error(`service product create ${created.status}: ${JSON.stringify(created.body).slice(0, 400)}`);
     product = created.body as ApiRow;
     expect(product.id).toBeTruthy();
   }, 120000);
