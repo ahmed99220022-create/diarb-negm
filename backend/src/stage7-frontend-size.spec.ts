@@ -23,7 +23,9 @@ describe('stage7 frontend size budget', () => {
     // Canonical measurement is frontend-size-check.sh: `gzip -9 -c`.
     // Node zlib level 9 is a different encoder (~9KB larger here)
     // and must not be substituted for the budget tool.
-    const gz = execFileSync('gzip', ['-9', '-c', indexPath]).length;
+    const gz = execFileSync('gzip', ['-9', '-c', indexPath], {
+      maxBuffer: 4 * 1024 * 1024,
+    }).length;
     expect(raw).toBeLessThanOrEqual(6300000);
     expect(gz).toBeLessThanOrEqual(1700000);
   });
