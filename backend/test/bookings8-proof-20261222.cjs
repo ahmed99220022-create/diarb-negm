@@ -164,7 +164,7 @@ function cairoDatePlus(days) {
          JOIN products p ON p."vendorId" = v.id
          JOIN categories c ON c.id::text = v."categoryId"
         WHERE v.status='approved' AND v.id <> $1
-          AND c.slug IN ('restaurants','fashion','mobiles','pharmacies','supermarkets')
+          AND c.slug IN ('restaurants','supermarkets','fashion','mobiles')
           AND u.phone LIKE '010000000%'
           AND COALESCE(p.kind,'product') <> 'service'
           AND p."isAvailable" = true
