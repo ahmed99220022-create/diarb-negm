@@ -613,9 +613,12 @@ describe('7) عمولة الموظفين بحدود القاهرة لا UTC', ()
     // Behavioural pin is the budget-receivables e2e profit test
     // (employeeCommission 4.8); this guards the exact projection
     // that dropped the column under Capacity P1-4 select narrowing.
-    const { readFileSync } = await import('fs');
-    const { join } = await import('path');
-    const src = readFileSync(join(__dirname, 'finance.module.ts'), 'utf8');
+    const fs = await import('fs');
+    const path = await import('path');
+    const src = fs.readFileSync(
+      path.join(__dirname, 'finance.module.ts'),
+      'utf8',
+    );
     const select = src.slice(
       src.indexOf('const vendorSelect = {'),
       src.indexOf('} as const;', src.indexOf('const vendorSelect = {')),
