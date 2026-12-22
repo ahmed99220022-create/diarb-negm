@@ -36,4 +36,4 @@ jobs:
         working-directory: backend
         env:
           PLANPRICE_LIVE_PG_URL: postgres://synthetic:synthetic-only@127.0.0.1:55432/synthetic
-        run: NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096' ./node_modules/.bin/jest plan-price-history-ensure-race --maxWorkers=2 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
+        run: NODE_OPTIONS='--max-old-space-size=4096' ./node_modules/.bin/jest plan-price-history-ensure-race --maxWorkers=2 2>&1 | tee /tmp/race.log; test ${PIPESTATUS[0]} -eq 0
