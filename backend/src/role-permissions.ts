@@ -170,6 +170,9 @@ const GRANTABLE_FULL_CODES: ReadonlySet<string> = new Set([
   // بذاته، وخانة قراءته في محرر الأدوار هي التي تمنحه.
   'hosting.view',
   'hosting.pay',
+  // Authz decisions 2+4 (2026-12-22): non-standard actions, full codes.
+  'employee_commissions.view_all',
+  'vendor_team.grant',
 ]);
 
 /** Is this code grantable to a custom role? (Exported for tests.) */
@@ -921,6 +924,8 @@ export const SENSITIVE_TEAM_PERMISSIONS: ReadonlySet<string> = new Set([
   // non-owner edit other members' scheduling grants inside scope —
   // sensitive, explicit owner grant only, never a template default.
   'vendor_team.manage',
+  'vendor_team.view',
+  'vendor_team.grant',
   // Own-activity delegation (Ahmed 2026-12-15: a vendor may grant ANY
   // permission to his own employees, scoped to his activity): these
   // destructive/money codes are team-grantable ONLY through an

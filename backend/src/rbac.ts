@@ -293,6 +293,12 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'tickets.create',
     'tickets.view',
     'vendor_team.manage',
+    // Authz decision 4 (2026-12-22): view = read-only team list
+    // (manage implies it); grant = explicit ceiling code that lets a
+    // delegated manager grant/revoke inside his own effective codes.
+    // Both sensitive, explicit owner grant only (role-permissions).
+    'vendor_team.view',
+    'vendor_team.grant',
     'ads.create',
     'ads.view',
     'myorders.view',
@@ -385,6 +391,9 @@ export const ADMIN_PERMISSIONS = [
   // وتغيير الجالب — الخدمة تعيد التحقق من دور المالك (assertOwner)
   // فالكود وحده لا يمنح موظفًا هذه الأفعال (نفس نمط عائلة F6).
   'employee_commissions.view',
+  // Authz decision 2 (2026-12-22): view = own report only;
+  // view_all = separate whole-team read grant (accountant/supervisor).
+  'employee_commissions.view_all',
   'employee_commissions.manage',
   // Fix round 14 — refund review (approve/reject/cash) + wallet read.
   'refunds.view',
@@ -915,6 +924,7 @@ export const PLATFORM_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
   'user_reports.view',
   'user_reports.manage',
   'employee_commissions.manage',
+  'employee_commissions.view_all',
   'hosting.view',
   'hosting.pay',
   'ops.view',
@@ -1202,7 +1212,67 @@ export function effectiveTeamPermissions(
     if (w.code !== null && w.effect === 'deny' && windowActiveAt(w, nowMs))
       out.delete(w.code);
   }
+  // Authz decision 4 (2026-12-22): vendor_team.manage INCLUDES
+  // reading his vendor's team — the implied view is part of the
+  // effective set unless a deny window on view itself kills it.
+  if (
+    out.has('vendor_team.manage') &&
+    !windows.some(
+      (w) =>
+        w.code === 'vendor_team.view' &&
+        w.effect === 'deny' &&
+        windowActiveAt(w, nowMs),
+    )
+  )
+    out.add('vendor_team.view');
   return [...out].sort();
+}
+
+/** Permission implications (authz decisions 2+4, 2026-12-22):
+ *  holding the left code satisfies a route requiring the right one.
+ *  manage includes team read; view_all includes the self report
+ *  read. Nothing else implies anything — in particular manage does
+ *  NOT imply grant (granting stays behind its explicit ceiling
+ *  code) and view does not imply manage. */
+export const PERMISSION_IMPLIES: Readonly<Record<string, string[]>> = {
+  'vendor_team.manage': ['vendor_team.view'],
+  'employee_commissions.view_all': ['employee_commissions.view'],
+};
+export function permissionsSatisfy(
+  held: readonly string[],
+  required: readonly string[],
+): boolean {
+  const set = new Set(held);
+  for (const h of held)
+    for (const implied of PERMISSION_IMPLIES[h] ?? []) set.add(implied);
+  return required.every((p) => set.has(p));
+}
+
+/** Delegated-grant ceiling (authz decision 4): a team manager may
+ *  grant/revoke ONLY with the explicit vendor_team.grant code, only
+ *  codes inside his own effective set, and never the vendor_team.*
+ *  authority codes themselves (no propagation of team authority).
+ *  `changed` = symmetric difference of before/after (or the invited
+ *  codes for a fresh invite). Returns an Arabic refusal or null. */
+export const TEAM_AUTHORITY_CODES: ReadonlySet<string> = new Set([
+  'vendor_team.manage',
+  'vendor_team.view',
+  'vendor_team.grant',
+]);
+export function delegatedTeamGrantError(
+  actorEffective: readonly string[],
+  changed: readonly string[],
+): string | null {
+  if (!changed.length) return null;
+  if (!actorEffective.includes('vendor_team.grant'))
+    return 'منح أو سحب صلاحيات الفريق محتاج كود السقف الصريح من صاحب النشاط — الإدارة لوحدها ما تمنحش';
+  for (const code of changed) {
+    if (TEAM_AUTHORITY_CODES.has(code))
+      return 'أكواد سلطة الفريق نفسها ما تتفوّضش — منحها لصاحب النشاط بس';
+    if (!actorEffective.includes(code))
+      return `الصلاحية «${code}» بره سقف منحك — ما تمنحش فوق صلاحياتك الفعّالة`;
+  }
+  return null;
 }
 
 /** هل صف الفريق يمنح الكود دلوقتي؟ يشمل بديل payments.view ←
@@ -1581,7 +1651,17 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'badges.view': ['عرض شارات النشاط', 'النشاط', false],
   'tickets.view': ['عرض تذاكر الدعم', 'الدعم', false],
   'vendor_team.manage': [
-    'مفتاح تفويض إدارة جدولة الطوارئ — لوحده ما يمنحش حاجة؛ التفويض المؤقت من صاحب النشاط (72 ساعة، موارد مسمّاة) هو اللي يفعّله وينتهي بانتهائه',
+    'إدارة فريق النشاط: قراءة الفريق بحقول دنيا وتعديل الدور/الحالة وإزالة عضو — منح الصلاحيات نفسه محتاج كود السقف الصريح vendor_team.grant',
+    'الفريق',
+    true,
+  ],
+  'vendor_team.view': [
+    'عرض فريق النشاط بس (قراءة فقط، حقول دنيا بلا هواتف ولا مدد)',
+    'الفريق',
+    true,
+  ],
+  'vendor_team.grant': [
+    'سقف منح الصلاحيات: يمنح/يسحب صلاحيات الفريق داخل صلاحياته الفعّالة هو بس — ما يمنحش أكواد الفريق نفسها ولا لنفسه',
     'الفريق',
     true,
   ],
@@ -1698,6 +1778,8 @@ const TEAM_OPTION_COMMON = [
   'badges.view',
   'tickets.view',
   'vendor_team.manage',
+  'vendor_team.view',
+  'vendor_team.grant',
   'payments.view',
   'subscriptions.view',
   'ads.view',
@@ -2123,6 +2205,26 @@ export async function effectiveTeamPermissionsWithToggles(
     ) {
       out.add(perm);
     }
+  }
+  // Implied view (manage -> view) dies with manage: if manage was
+  // vetoed/disabled and view is not explicitly stored/window-granted
+  // or toggle-enabled, the implied read must not survive.
+  if (out.has('vendor_team.view') && !out.has('vendor_team.manage')) {
+    const stored = Array.isArray(row.permissions) ? row.permissions : [];
+    const viewToggle = resolveOptionToggle(
+      rows.filter((x) => x.optionKey === 'vendor_team.view'),
+      stored.includes('vendor_team.view'),
+    );
+    const explicitView =
+      stored.includes('vendor_team.view') ||
+      parseTeamPermissionWindows(row).some(
+        (w) =>
+          w.code === 'vendor_team.view' &&
+          w.effect === 'allow' &&
+          windowActiveAt(w, Date.now()),
+      ) ||
+      (viewToggle.enabled && viewToggle.source === 'employee');
+    if (!explicitView) out.delete('vendor_team.view');
   }
   return [...out].sort();
 }
@@ -2763,8 +2865,7 @@ export class PermissionsGuard implements CanActivate {
       }
     }
     const ok =
-      permissions.includes('*') ||
-      required.every((p) => permissions.includes(p));
+      permissions.includes('*') || permissionsSatisfy(permissions, required);
     if (!ok) {
       // Round-2 audit B-1 — vendor team fallback: the route guard is
       // coarse (it only sees platform-wide effective permissions), while
@@ -3412,8 +3513,49 @@ export class PermissionsGuard implements CanActivate {
       const rowGrants =
         teamRowGrants(row, p) ||
         (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view'));
-      if (!(await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants)))
-        return false;
+      // An IMPLIED grant (manage -> view, not stored on the row)
+      // must not ride the implied code's toggle state: disabling
+      // manage kills the implied read even with no view toggle.
+      const storedPerms = Array.isArray(row.permissions)
+        ? row.permissions
+        : [];
+      const explicit =
+        storedPerms.includes(p) ||
+        (p === 'subscriptions.view' && storedPerms.includes('payments.view'));
+      if (
+        explicit &&
+        (await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants))
+      )
+        continue;
+      if (
+        !explicit &&
+        rowGrants &&
+        !Object.values(PERMISSION_IMPLIES).some((i) => i.includes(p)) &&
+        (await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants))
+      )
+        continue;
+      // Implied code (manage -> view): the toggle state of the HELD
+      // code decides, so disabling manage kills the implied read.
+      const impliedBy = Object.entries(PERMISSION_IMPLIES)
+        .filter(([, implied]) => implied.includes(p))
+        .map(([held]) => held);
+      let impliedOk = false;
+      for (const held of impliedBy) {
+        if (
+          !teamRowDenies(row, held) &&
+          (await teamOptionEnabled(
+            this.ds,
+            vendorId,
+            userId,
+            held,
+            teamRowGrants(row, held),
+          ))
+        ) {
+          impliedOk = true;
+          break;
+        }
+      }
+      if (!impliedOk) return false;
     }
     return true;
   }

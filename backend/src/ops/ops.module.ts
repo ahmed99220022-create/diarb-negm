@@ -209,6 +209,8 @@ import {
   teamMembershipActive,
   isTeamSensitivePermission,
   effectiveResourceScopes,
+  effectiveTeamPermissionsWithToggles,
+  delegatedTeamGrantError,
   assertPlatformOwnerOnly,
   platformAuthorityLevel,
   platformOptionVeto,
@@ -2804,8 +2806,71 @@ export class OpsService {
     }
     return { row, delegation };
   }
+  /** Authz decision 4 (2026-12-22): who is acting on THIS vendor's
+   *  team — activity owner, platform admin, active emergency
+   *  delegate, or a team member holding manage/grant/view at THIS
+   *  vendor (toggles + deny windows + grant expiry all honoured via
+   *  effectiveTeamPermissionsWithToggles). Manage includes read;
+   *  granting needs the explicit grant ceiling code. A grant at
+   *  another vendor says nothing here. */
+  private async teamActor(vendorId: string, user: AuthedUser) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    if (vendor.ownerId === user.id)
+      return { vendor, kind: 'owner' as const, row: null, codes: [] as string[] };
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (me?.role === 'admin')
+      return { vendor, kind: 'admin' as const, row: null, codes: [] as string[] };
+    const row = await this.team.findOne({
+      where: { vendorId, userId: user.id },
+    });
+    if (!row || !teamMembershipActive(row))
+      return { vendor, kind: null, row: null, codes: [] as string[] };
+    const codes = await effectiveTeamPermissionsWithToggles(this.ds, row);
+    const kind = codes.includes('vendor_team.grant')
+      ? ('granter' as const)
+      : codes.includes('vendor_team.manage')
+        ? ('manager' as const)
+        : codes.includes('vendor_team.view')
+          ? ('viewer' as const)
+          : null;
+    return { vendor, kind, row, codes };
+  }
+  /** Minimal team row for manage/view/grant holders: name, role,
+   *  status, granted codes — no phone, no windows, no scopes, no
+   *  delegation records, no money fields. */
+  private teamMemberMinimalView(
+    r: VendorTeamMember,
+    name?: string | null,
+  ) {
+    return {
+      id: r.id,
+      vendorId: r.vendorId,
+      userId: r.userId,
+      role: r.role,
+      name: name ?? null,
+      fullName: name ?? null,
+      phone: null,
+      permissions: [...(r.permissions ?? [])],
+      effectivePermissions: effectiveTeamPermissions(r),
+      status: r.status,
+      effectiveStatus: teamRowEffectiveActive(r) ? 'active' : 'inactive',
+      minimalView: true,
+    };
+  }
   async listTeam(vendorId: string, user: AuthedUser) {
-    const vendor = await this.vendorOrAdmin(vendorId, user);
+    // Authz decision 4: manage/view/grant holders at THIS vendor
+    // read the team (minimal fields below); everyone else keeps the
+    // old gate (owner/admin/delegate/vendors.manage-scoped).
+    const actor = await this.teamActor(vendorId, user);
+    const vendor =
+      actor.kind === 'manager' ||
+      actor.kind === 'viewer' ||
+      actor.kind === 'granter'
+        ? actor.vendor
+        : await this.vendorOrAdmin(vendorId, user);
     let rows = await this.team.find({
       where: { vendorId },
       order: { createdAt: 'ASC' },
@@ -2818,7 +2883,13 @@ export class OpsService {
     // no permission windows, no delegation records of others.
     const me = await this.users.findOne({ where: { id: user.id } });
     let delegateView = false;
-    if (me?.role !== 'admin' && vendor.ownerId !== user.id) {
+    if (
+      me?.role !== 'admin' &&
+      vendor.ownerId !== user.id &&
+      actor.kind !== 'manager' &&
+      actor.kind !== 'viewer' &&
+      actor.kind !== 'granter'
+    ) {
       const delegate = await this.activeEmergencyDelegate(vendorId, user);
       if (delegate) delegateView = true;
       else rows = rows.filter((r) => r.userId === user.id);
@@ -2861,6 +2932,15 @@ export class OpsService {
         };
       });
     }
+    if (
+      actor.kind === 'manager' ||
+      actor.kind === 'viewer' ||
+      actor.kind === 'granter'
+    ) {
+      return rows.map((r) =>
+        this.teamMemberMinimalView(r, byId.get(r.userId)?.fullName ?? null),
+      );
+    }
     return rows.map((r) =>
       this.teamMemberView(
         r,
@@ -2889,7 +2969,11 @@ export class OpsService {
   /** كتالوج خيارات الموظفين الخاصة بنشاط التاجر نفسه (قسمه ونوع
    *  سياراته) — قراءة لصاحب النشاط/المخوّل بعرض الفريق. */
   async teamPermissionOptions(vendorId: string, user: AuthedUser) {
-    const vendor = await this.vendorOrAdmin(vendorId, user);
+    const actor = await this.teamActor(vendorId, user);
+    const vendor =
+      actor.kind === 'manager' || actor.kind === 'granter'
+        ? actor.vendor
+        : await this.vendorOrAdmin(vendorId, user);
     const cat = await this.categories.findOne({
       where: { id: vendor.categoryId },
     });
@@ -2914,6 +2998,22 @@ export class OpsService {
       {
         const delegate = await this.activeEmergencyDelegate(vendorId, user);
         if (!delegate) {
+          // Authz decision 4: delegated manager/granter sees only
+          // the catalogue inside his ceiling, no resources.
+          if (actor.kind === 'manager' || actor.kind === 'granter') {
+            return {
+              vendorId: vendor.id,
+              categorySlug: cat?.slug ?? null,
+              categoryNameAr: cat?.nameAr ?? null,
+              carsKind: vendor.carsKind ?? null,
+              options: teamPermissionOptionsForActivity(
+                cat?.slug ?? null,
+                vendor.carsKind ?? null,
+              ).filter((o) => actor.codes.includes(o.code)),
+              resources: [],
+              ceilingCodes: actor.codes,
+            };
+          }
           throw new ForbiddenException(
             'كتالوج صلاحيات الفريق لصاحب النشاط أو مفوَّض طوارئ ساري بس',
           );
@@ -3149,6 +3249,21 @@ export class OpsService {
   /** استيراد صلاحيات الفريق من Excel (batch gaps): معاينة غير
    *  منفذة وتطبيق الكل-أو-لا-شيء لصاحب النشاط وحده. أي رفض —
    *  وبالذات محاولة تصعيد — يُسجَّل في التدقيق والملف كله يقف. */
+  /** Authz decision 1 (2026-12-22): permissions-import is a bulk
+   *  grant — activity owner, or a delegated granter inside his
+   *  ceiling. Checked BEFORE any payload validation (fingerprint,
+   *  file shape) so out-of-scope actors always get 403 and only an
+   *  authorized actor with an invalid payload gets 400. */
+  private async assertPermissionsImportActor(
+    vendorId: string,
+    user: AuthedUser,
+  ) {
+    const actor = await this.teamActor(vendorId, user);
+    if (actor.kind === 'owner' || actor.kind === 'granter') return actor;
+    throw new ForbiddenException(
+      'استيراد صلاحيات الفريق لصاحب النشاط أو مفوَّض بسقف منح صريح بس',
+    );
+  }
   private async permissionsImportPlan(
     vendorId: string,
     user: AuthedUser,
@@ -3156,8 +3271,11 @@ export class OpsService {
     members?: VendorTeamMember[],
     opts: { preview?: boolean } = {},
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const importActor = await this.assertPermissionsImportActor(
+      vendorId,
+      user,
+    );
+    const teamVendor = importActor.vendor;
     if (!file?.buffer?.length) {
       throw new BadRequestException(
         'اختر ملف Excel ‏(.xlsx) أو CSV فيه تعديلات الصلاحيات الأول.',
@@ -3211,6 +3329,30 @@ export class OpsService {
         grantable: TEAM_GRANTABLE_PERMISSIONS,
         sensitive: SENSITIVE_TEAM_PERMISSIONS,
       });
+      if (importActor.kind === 'granter') {
+        // Ceiling: every changed code inside his own effective set,
+        // never vendor_team.* propagation, never himself, and no
+        // timed deny windows (owner-only timed edits).
+        const changed: string[] = [];
+        for (const r of plan.rows) {
+          const member = rows.find((m) => m.id === r.memberId);
+          if (member?.userId === user.id)
+            throw new ForbiddenException(
+              'ما تعدّلش صلاحياتك أنت بالاستيراد — التفويض الذاتي ممنوع',
+            );
+          if (r.effect === 'deny')
+            throw new ForbiddenException(
+              'المنع المؤقت من ملف الصلاحيات لصاحب النشاط بس',
+            );
+          if (r.changes || r.resourceScope !== undefined)
+            changed.push(r.code);
+        }
+        const ceilingError = delegatedTeamGrantError(
+          importActor.codes,
+          changed,
+        );
+        if (ceilingError) throw new ForbiddenException(ceilingError);
+      }
       return { teamVendor, plan };
     } catch (e) {
       if (
@@ -3290,8 +3432,7 @@ export class OpsService {
   }
 
   async permissionsImportTemplate(vendorId: string, user: AuthedUser) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    await this.assertPermissionsImportActor(vendorId, user);
     return buildPermissionsTemplateXlsx();
   }
 
@@ -3301,13 +3442,18 @@ export class OpsService {
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     fingerprint?: string,
   ) {
+    // Authz FIRST (decision 1): out-of-scope/no-ceiling = 403
+    // whatever the payload; only then payload validation = 400.
+    const importActor = await this.assertPermissionsImportActor(
+      vendorId,
+      user,
+    );
+    const teamVendor = importActor.vendor;
     if (!fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint)) {
       throw new BadRequestException(
         'اعمل معاينة لملف الصلاحيات الأول وراجع كل تغيير، وبعدين طبّق من شاشة المعاينة.',
       );
     }
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: bulk permission grant
     assertActivityNotFrozen(teamVendor);
     const actor = await this.users.findOne({ where: { id: user.id } });
@@ -3398,6 +3544,7 @@ export class OpsService {
           resourceName: teamVendor.nameAr,
           details: {
             vendorId,
+            actorKind: importActor.kind,
             fileName: String(file?.originalname ?? '').slice(0, 200),
             totalRows: plan.totalRows,
             summary: plan.summary,
@@ -3438,6 +3585,19 @@ export class OpsService {
         },
       );
     }
+    if (importActor.kind === 'granter' && teamVendor.ownerId !== user.id) {
+      await this.notify(
+        teamVendor.ownerId,
+        'team',
+        'مفوَّض استورد صلاحيات فريق',
+        `مفوَّض بسقف منح استورد تعديلات صلاحيات فريق نشاط «${teamVendor.nameAr}» ضمن سقفه — راجع سجل التدقيق.`,
+        {
+          vendorId,
+          actorId: user.id,
+          eventId: `team-perm-import-owner-${crypto.randomUUID()}`,
+        },
+      );
+    }
     return { executed: true, ...result.plan };
   }
 
@@ -3472,8 +3632,17 @@ export class OpsService {
     return scopes;
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    // Authz decision 4: owner, or delegated manager/granter at
+    // THIS vendor — people.inviteTeamMember re-checks the ceiling
+    // (manager invites with no codes; granter inside his codes).
+    const actor = await this.teamActor(vendorId, user);
+    const teamVendor = actor.vendor;
+    if (
+      actor.kind !== 'owner' &&
+      actor.kind !== 'manager' &&
+      actor.kind !== 'granter'
+    )
+      assertActivityOwnerOnly(teamVendor, user);
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
     // فكرة 2 (توضيحات أحمد 2026-12-10): مفيش إضافة لفريق نشاط من
@@ -3497,7 +3666,14 @@ export class OpsService {
     user: AuthedUser,
     rawDto: UpdateTeamMemberDto,
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    // Authz decision 4: owner, emergency delegate, or a delegated
+    // manager/granter at THIS vendor (ceiling enforced in the tx).
+    const teamActor = await this.teamActor(vendorId, user);
+    const teamVendor = teamActor.vendor;
+    const delegatedManager =
+      teamActor.kind === 'manager' || teamActor.kind === 'granter'
+        ? teamActor
+        : null;
     // Emergency delegation (R6): a non-owner may edit a member ONLY
     // as an ACTIVE emergency delegate (owner-granted, named
     // resources, <=72h, vendor_team.manage effective) and then only
@@ -3515,7 +3691,8 @@ export class OpsService {
     } | null = null;
     if (teamVendor.ownerId !== user.id) {
       delegate = await this.activeEmergencyDelegate(vendorId, user);
-      if (!delegate) assertActivityOwnerOnly(teamVendor, user);
+      if (!delegate && !delegatedManager)
+        assertActivityOwnerOnly(teamVendor, user);
     }
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
@@ -3529,6 +3706,22 @@ export class OpsService {
       'expiresAt',
       'emergencyDelegation',
     ]);
+    if (delegatedManager && !delegate) {
+      // Delegated management = role/status (+ permission changes
+      // only inside the grant ceiling, checked in the tx). Timed
+      // windows, resource scopes, grant expiry and the emergency
+      // delegation itself stay the activity owner's alone.
+      if (
+        dto.permissionWindows !== undefined ||
+        dto.resourceScopes !== undefined ||
+        dto.expiresAt !== undefined ||
+        dto.emergencyDelegation !== undefined
+      ) {
+        throw new ForbiddenException(
+          'المدد المؤقتة ونطاق الموارد ومدة المنح وتفويض الطوارئ لصاحب النشاط بس',
+        );
+      }
+    }
     // Owner grant/revoke of the delegation itself. Validate shape +
     // resource ownership up front; the record is built inside the
     // transaction so grantedAt is the commit-time truth.
@@ -3587,7 +3780,9 @@ export class OpsService {
       // underneath it ("revocation is immediate" was racy).
       const lockIds = delegate
         ? [...new Set([memberId, delegate.row.id])]
-        : [memberId];
+        : delegatedManager?.row
+          ? [...new Set([memberId, delegatedManager.row.id])]
+          : [memberId];
       const locked = await tx.find(VendorTeamMember, {
         where: lockIds.map((id) => ({ id, vendorId })),
         order: { id: 'ASC' },
@@ -3686,6 +3881,39 @@ export class OpsService {
           existingTargetScopes: m.resourceScopes ?? {},
         });
         if (grantError) throw new ForbiddenException(grantError);
+      }
+      if (delegatedManager && !delegate) {
+        // Fresh actor row inside the lock: revocation/deactivation/
+        // toggle-off landing after the pre-check stops this write.
+        const freshActor = locked.find(
+          (r) => r.id === delegatedManager.row?.id,
+        );
+        if (!freshActor || freshActor.userId !== user.id)
+          throw new ForbiddenException('عضوية إدارة الفريق مش سارية دلوقتي');
+        if (m.userId === user.id)
+          throw new ForbiddenException(
+            'ما تعدّلش دورك أو صلاحياتك أنت — ده لصاحب النشاط بس',
+          );
+        if (dto.permissions !== undefined) {
+          let asked: string[];
+          try {
+            asked = validateTeamPermissions(dto.permissions);
+          } catch (e) {
+            throw new BadRequestException((e as Error).message);
+          }
+          const beforeSet = new Set(before.permissions);
+          const askedSet = new Set(asked);
+          const changed = [
+            ...asked.filter((c) => !beforeSet.has(c)),
+            ...before.permissions.filter((c) => !askedSet.has(c)),
+          ];
+          const freshCodes = await effectiveTeamPermissionsWithToggles(
+            tx,
+            freshActor,
+          );
+          const ceilingError = delegatedTeamGrantError(freshCodes, changed);
+          if (ceilingError) throw new ForbiddenException(ceilingError);
+        }
       }
       if (delegationGrant !== undefined && m.userId === user.id) {
         // No self-delegation, even for the owner granting himself.
@@ -3824,6 +4052,10 @@ export class OpsService {
           resourceName: teamVendor.nameAr,
           details: {
             vendorId,
+            actorKind: delegate
+              ? 'emergency_delegate'
+              : (delegatedManager?.kind ??
+                (teamVendor.ownerId === user.id ? 'owner' : 'admin')),
             memberUserId: row.userId,
             nameAr: teamVendor.nameAr,
             before,
@@ -3900,18 +4132,26 @@ export class OpsService {
         eventId: `team-update-${crypto.randomUUID()}`,
       },
     );
-    if (delegate && teamVendor.ownerId !== user.id) {
+    if ((delegate || delegatedManager) && teamVendor.ownerId !== user.id) {
       await this.notify(
         teamVendor.ownerId,
         'team',
-        'المفوَّض عدّل صلاحيات جدولة',
-        `مفوَّض إدارة جدولة الطوارئ عدّل صلاحيات جدولة عضو في نشاط «${teamVendor.nameAr}» ضمن نطاق تفويضه.`,
+        delegate ? 'المفوَّض عدّل صلاحيات جدولة' : 'مدير الفريق عدّل عضوًا',
+        delegate
+          ? `مفوَّض إدارة جدولة الطوارئ عدّل صلاحيات جدولة عضو في نشاط «${teamVendor.nameAr}» ضمن نطاق تفويضه.`
+          : `مدير فريق مفوَّض عدّل دور/حالة/صلاحيات عضو في نشاط «${teamVendor.nameAr}» ضمن سقفه — راجع سجل التدقيق.`,
         {
           vendorId,
           teamMemberId: saved.id,
           actorId: user.id,
           eventId: `team-delegate-${crypto.randomUUID()}`,
         },
+      );
+    }
+    if (delegatedManager && !delegate) {
+      return this.teamMemberMinimalView(
+        saved,
+        memberUser?.fullName ?? null,
       );
     }
     const view = this.teamMemberView(
@@ -3946,8 +4186,17 @@ export class OpsService {
       : view;
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    // Authz decision 4: owner or delegated manager/granter at THIS
+    // vendor; never himself (checked on the locked row below) and
+    // never the activity owner (he has no team row).
+    const actor = await this.teamActor(vendorId, user);
+    const teamVendor = actor.vendor;
+    if (
+      actor.kind !== 'owner' &&
+      actor.kind !== 'manager' &&
+      actor.kind !== 'granter'
+    )
+      assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team member removal (permission revoke)
     // Coverage P2-10: removal is a security-reducing revoke —
     // allowed during a freeze so a compromised member can be cut
@@ -3964,6 +4213,13 @@ export class OpsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!row) throw new NotFoundException('عضو الفريق غير موجود');
+      if (
+        (actor.kind === 'manager' || actor.kind === 'granter') &&
+        row.userId === user.id
+      )
+        throw new ForbiddenException(
+          'ما تشيلش نفسك من الفريق بالإدارة المفوَّضة — ده لصاحب النشاط',
+        );
       const beforeRemove = {
         role: row.role,
         permissions: [...(row.permissions ?? [])],
@@ -4008,6 +4264,7 @@ export class OpsService {
           resourceName: teamVendor.nameAr,
           details: {
             vendorId,
+            actorKind: actor.kind,
             memberUserId: row.userId,
             nameAr: teamVendor.nameAr,
             before: beforeRemove,
@@ -9999,7 +10256,14 @@ export class OpsService {
     const own = await this.employees.findOne({
       where: { userId: user.id, accountStatus: 'active' },
     });
-    if (dbUser?.role !== 'admin' && (!own || own.id !== employeeId)) {
+    const viewAll =
+      dbUser?.role !== 'admin' &&
+      (await this.hasPerm(user, 'employee_commissions.view_all'));
+    if (
+      dbUser?.role !== 'admin' &&
+      !viewAll &&
+      (!own || own.id !== employeeId)
+    ) {
       throw new ForbiddenException('نسبة العمولة دي مش بتاعتك');
     }
     if (!UUID_RE.test(employeeId))
@@ -10044,8 +10308,17 @@ export class OpsService {
     if (!dbUser)
       throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     const isOwner = dbUser.role === 'admin';
-    let scopedEmployeeIds: string[] | null = null; // null = الكل (مالك)
-    if (!isOwner) {
+    // Authz decision 2 (2026-12-22): self scope is the default
+    // (employee_commissions.view); whole-team read is the SEPARATE
+    // employee_commissions.view_all grant. view_all holders read
+    // like the owner for scope (never mark-paid/rate writes).
+    const viewAll =
+      !isOwner &&
+      (await this.hasPerm(user, 'employee_commissions.view_all'));
+    const wholeTeam = isOwner || viewAll;
+    let ownEmployeeId: string | null = null;
+    let scopedEmployeeIds: string[] | null = null; // null = الكل
+    if (!wholeTeam) {
       // Coverage P2-13: a granted employee_commissions.view holder
       // sees his own record's report even when not currently
       // active (settlement); no record = no report.
@@ -10058,6 +10331,7 @@ export class OpsService {
         );
       if (q.employeeId && q.employeeId !== own.id)
         throw new ForbiddenException('الموظف يقدر يعرض تقرير عمولته هو بس');
+      ownEmployeeId = own.id;
       scopedEmployeeIds = [own.id];
     } else if (q.employeeId) {
       if (!UUID_RE.test(q.employeeId))
@@ -10065,6 +10339,44 @@ export class OpsService {
       const emp = await this.employees.findOne({ where: { id: q.employeeId } });
       if (!emp) throw new NotFoundException('الموظف غير موجود');
       scopedEmployeeIds = [emp.id];
+    }
+    // Authz decision 2: an explicit vendorId outside the caller's
+    // scope is a hard 403 — never a silent zero (a silent zero in a
+    // money report reads as "no commission due"). Checked before
+    // payload (date) validation, authz-first. Scope follows
+    // recruiter history (P1-8): a vendor he recruited earlier is
+    // still his, even if reassigned since.
+    let vendorFilter: Vendor | null = null;
+    if (q.vendorId) {
+      if (!UUID_RE.test(q.vendorId))
+        throw new NotFoundException('النشاط غير موجود');
+      vendorFilter = await this.vendors.findOne({ where: { id: q.vendorId } });
+      if (!vendorFilter) throw new NotFoundException('النشاط غير موجود');
+      if (!wholeTeam && ownEmployeeId) {
+        let inScope =
+          vendorFilter.recruitedByEmployeeId === ownEmployeeId;
+        if (!inScope) {
+          try {
+            const hist = await this.ds
+              .getRepository(VendorRecruiterHistory)
+              .findOne({
+                where: {
+                  vendorId: vendorFilter.id,
+                  employeeId: ownEmployeeId,
+                },
+              });
+            inScope = !!hist;
+          } catch {
+            inScope = false; // pre-migration: current recruiter only
+          }
+        }
+        if (!inScope)
+          throw new ForbiddenException(
+            'النشاط ده مش من التجار اللي جبتّهم — تقرير عمولتك لنشاطاتك أنت بس',
+          );
+      }
+      if (!scopedEmployeeIds && vendorFilter.recruitedByEmployeeId)
+        scopedEmployeeIds = [vendorFilter.recruitedByEmployeeId];
     }
     // حدود اليوم بتوقيت القاهرة لا UTC: طلب 01:00 القاهرة أول
     // الشهر كان يقع في الشهر السابق بحدود UTC (00:00Z = 02:00
@@ -10081,18 +10393,6 @@ export class OpsService {
       throw new BadRequestException(
         'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
       );
-    let vendorFilter: Vendor | null = null;
-    if (q.vendorId) {
-      if (!UUID_RE.test(q.vendorId))
-        throw new NotFoundException('النشاط غير موجود');
-      vendorFilter = await this.vendors.findOne({ where: { id: q.vendorId } });
-      if (!vendorFilter) throw new NotFoundException('النشاط غير موجود');
-      // Scope check against history happens after history load
-      // below (Coverage P1-8); current recruiter alone no longer
-      // decides who may see the vendor's commission history.
-      if (!scopedEmployeeIds && vendorFilter.recruitedByEmployeeId)
-        scopedEmployeeIds = [vendorFilter.recruitedByEmployeeId];
-    }
     // Coverage P1-8: scope follows recruiter HISTORY, not only
     // the vendor row's current recruiter — a vendor reassigned
     // away still credits his earlier recruiter for earlier sales.
@@ -10499,7 +10799,7 @@ export class OpsService {
     return {
       from: q.from ?? null,
       to: q.to ?? null,
-      scope: isOwner ? 'owner' : 'employee',
+      scope: isOwner ? 'owner' : viewAll ? 'team' : 'employee',
       employeeId: scopedEmployeeIds?.length === 1 ? scopedEmployeeIds[0] : null,
       vendorId: vendorFilter?.id ?? null,
       totals: grand,
@@ -10773,6 +11073,9 @@ export class TicketsController {
 @RequirePermissions('vendor_team.manage')
 export class VendorTeamController {
   constructor(private svc: OpsService) {}
+  // Authz decision 4: read needs vendor_team.view; manage implies
+  // it (PERMISSION_IMPLIES in the guard + teamGrantsAll).
+  @RequirePermissions('vendor_team.view')
   @Get() list(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.listTeam(id, u);
   }

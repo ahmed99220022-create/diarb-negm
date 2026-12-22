@@ -218,6 +218,8 @@ import {
   teamMembershipActive,
   teamRowGrantsWithToggles,
   isTeamSensitivePermission,
+  effectiveTeamPermissionsWithToggles,
+  delegatedTeamGrantError,
 } from '../rbac';
 import { listOptionToggles } from '../option-toggle-store';
 import {
@@ -3266,10 +3268,40 @@ export class PeopleService {
       );
     }
     // دور المندوب لشركة توصيل معتمَدة بس (بوابة القسم والاعتماد).
+    // Authz decision 4: a delegated manager/granter at THIS vendor
+    // may invite (ceiling checked below on the exact codes); courier
+    // invites stay company-owner only.
+    let delegatedCodes: string[] | null = null;
     const vendor =
       role === 'courier'
         ? (await this.vendorCompanyOrThrow(vendorId, user)).vendor
-        : await this.vendorGrantOwnerOnly(vendorId, user);
+        : await (async () => {
+            if (!UUID_RE.test(vendorId))
+              throw new NotFoundException('النشاط غير موجود');
+            const v = await this.vendors.findOne({
+              where: { id: vendorId },
+            });
+            if (!v) throw new NotFoundException('النشاط غير موجود');
+            if (v.ownerId === user.id) return v;
+            const row = await this.team.findOne({
+              where: { vendorId, userId: user.id },
+            });
+            if (row && teamMembershipActive(row)) {
+              const codes = await effectiveTeamPermissionsWithToggles(
+                this.ds,
+                row,
+              );
+              if (
+                codes.includes('vendor_team.manage') ||
+                codes.includes('vendor_team.grant')
+              ) {
+                delegatedCodes = codes;
+                return v;
+              }
+            }
+            assertActivityOwnerOnly(v, user);
+            return v;
+          })();
     // الشركة بس لموظفيها/مناديبها: صاحب نشاط الشركة نفسه، لا موظفها ولا مالك المنصة.
     if (role === 'courier') assertActivityOwnerOnly(vendor, user);
     // Team-extra P2-7: team invitations only for an APPROVED
@@ -3327,6 +3359,25 @@ export class PeopleService {
           );
         }
       }
+    }
+    if (delegatedCodes) {
+      // Ceiling: manager invites with NO codes (template defaults
+      // are grants too — an omitted list is not a loophole); granter
+      // only inside his own effective codes, never vendor_team.*;
+      // timed windows/scopes/expiry stay owner-only.
+      if (
+        permissionWindows.length ||
+        Object.keys(resourceScopes).length ||
+        dto.expiresAt
+      )
+        throw new ForbiddenException(
+          'المدد المؤقتة ونطاق الموارد ومدة المنح في الدعوة لصاحب النشاط بس',
+        );
+      const ceilingError = delegatedTeamGrantError(
+        delegatedCodes,
+        permissions,
+      );
+      if (ceilingError) throw new ForbiddenException(ceilingError);
     }
     // مدة المنح: تاريخ انتهاء اختياري — الغلط/الماضي 400 عربي.
     let grantExpiresAt: Date | null = null;
@@ -3469,6 +3520,7 @@ export class PeopleService {
         resourceName: vendor.nameAr,
         details: {
           vendorId: vendor.id,
+          actorKind: delegatedCodes ? 'delegated_manager' : 'owner',
           inviteeUserId: target.id,
           role,
           permissions,
@@ -3478,6 +3530,20 @@ export class PeopleService {
         },
       }),
     );
+    if (delegatedCodes && vendor.ownerId !== user.id) {
+      await this.notify(
+        vendor.ownerId,
+        'team',
+        'مدير الفريق دعا عضوًا جديدًا',
+        `مدير فريق مفوَّض دعا عضوًا جديدًا لفريق نشاط «${vendor.nameAr}» ضمن سقفه — الدعوة مستنية قبوله.`,
+        {
+          vendorId: vendor.id,
+          invitationId: inv.id,
+          actorId: user.id,
+          eventId: `team-invite-delegated-${inv.id}`,
+        },
+      );
+    }
     return this.invitationView(inv, target.fullName, vendor.nameAr);
   }
   /** فحص قابلية ربط مندوب بشركة قبل الدعوة وعند القبول: تابع لشركة
