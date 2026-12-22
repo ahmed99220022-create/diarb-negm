@@ -3746,9 +3746,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const bare = await reqB('DELETE', `/vendors/${vendorId}`, admin);
     expect(bare.status).toBe(400);
     expect(bare.body.code).toBe('CONFIRM_PHRASE_REQUIRED');
-    expect((await reqB('GET', `/vendors/${vendorId}`, admin)).status).toBe(
-      200,
-    );
+    expect((await reqB('GET', `/vendors/${vendorId}`, admin)).status).toBe(200);
     const del = await deleteVendorPreviewed(reqB, vendorId, admin);
     expect(del.status).toBe(200);
     expect(del.body.deleted).toBe(true);
@@ -4278,13 +4276,8 @@ r64Describe('Round 64 — reset modes (D25–D33)', () => {
     expect(stale.status).toBe(409);
     expect(stale.body.code).toBe('PREVIEW_STALE');
     expect(
-      (
-        await reqB(
-          'GET',
-          `/vendors/${arabiyat.id.split(':')[1]}`,
-          admin,
-        )
-      ).status,
+      (await reqB('GET', `/vendors/${arabiyat.id.split(':')[1]}`, admin))
+        .status,
     ).toBe(200);
     const r = await reset(admin, {
       mode: 'factory',
