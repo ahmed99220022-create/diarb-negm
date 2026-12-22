@@ -403,6 +403,9 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
         findOne: () =>
           Promise.resolve({ id: UUID, ownerId: UUID, categoryId: UUID }),
       },
+      categories: {
+        findOne: () => Promise.resolve({ id: UUID, slug: 'sports' }),
+      },
     });
     await expect(
       s.updateResource(UUID, adminUser, { depositAmount: -5 }),
@@ -512,6 +515,9 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
           findOne: () =>
             Promise.resolve({ id: UUID, ownerId: UUID, categoryId: UUID }),
         },
+        categories: {
+          findOne: () => Promise.resolve({ id: UUID, slug: 'sports' }),
+        },
       });
       return { r, s };
     };
@@ -583,6 +589,9 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
     let saves = 0;
     const s = svc<PeopleService>(PeopleService, {
       assertOwner: () => Promise.resolve(undefined),
+      users: {
+        findOne: () => Promise.resolve({ id: UUID, fullName: 'Admin' }),
+      },
       plans: {
         find: () => Promise.resolve([]),
         create: (d: unknown) => d,
