@@ -1207,6 +1207,27 @@ function westernDigits(s: string): string {
     .replace(/٬/g, ',');
 }
 
+/**
+ * properNameOnly follow-up: a hyphen/underscore/dot compound of
+ * Arabic words («كريم-مرطب», «كريم_مرطب», «كريم.مرطب») is its
+ * parts joined, exactly as the quality gate already tokenised
+ * the hyphen form — gate and translator must agree, or a
+ * «complete» verdict stored transliteration gibberish
+ * (Krym-mrtb) as the English twin. Separators between two
+ * numbers (ranges/decimals) and inside protected units
+ * (URL/email/#hashtag/@mention, already slotted by callers)
+ * are untouched: at least one side must be an Arabic letter.
+ */
+function splitArCompounds(s: string): string {
+  return s
+    .replace(
+      /([\u0600-\u06FF])[-_]+(?=[\u0600-\u06FF0-9٠-٩])/g,
+      '$1 ',
+    )
+    .replace(/([0-9٠-٩])[-_]+(?=[\u0600-\u06FF])/g, '$1 ')
+    .replace(/([\u0600-\u06FF])\.(?=[\u0600-\u06FF])/g, '$1 ');
+}
+
 export function translateArToEn(text?: string | null): string {
   const src = sanitizeContentText(text).trim();
   if (!src) return '';
@@ -1221,14 +1242,15 @@ export function translateArToEn(text?: string | null): string {
   };
   // P2-3: رابط/بريد/هاشتاج/@mention/رقم هاتف وحدة واحدة لا تتكسر ولا
   // تتغير أرقامها العربية الشكل.
-  const protectedSrc = src
-    .replace(
-      /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
-      protect,
-    )
-    .replace(/[٠-٩]{10,}/g, protect)
-    .replace(/([\u0600-\u06FF])\/([\u0600-\u06FF])/g, '$1 / $2')
-    .replace(/[A-Za-z][A-Za-z0-9+.-]*/g, protect);
+  const protectedSrc = splitArCompounds(
+    src
+      .replace(
+        /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
+        protect,
+      )
+      .replace(/[٠-٩]{10,}/g, protect)
+      .replace(/([\u0600-\u06FF])\/([\u0600-\u06FF])/g, '$1 / $2'),
+  ).replace(/[A-Za-z][A-Za-z0-9+.-]*/g, protect);
   // عبارات أولًا على النص المطبع، مع الحفاظ على الفواصل والأرقام.
   let work = ` ${normKey(protectedSrc)} `;
   const slots: string[] = [];
@@ -1330,14 +1352,14 @@ export function translateEnToAr(text?: string | null): string {
   // P1-1: «gluten free» = خالٍ من الجلوتين، لا «مجاني».
   const src = rawSrc
     .replace(
-      /\b([A-Za-z]+)\s+and\s+([A-Za-z]+)[-\s]free\b/gi,
+      /\b([A-Za-z]+)\s+and\s+([A-Za-z]+)[-\s_]free(?![A-Za-z])/gi,
       (m, a: string, b: string) => {
         const arA = EN_TO_AR.get(a.toLowerCase());
         const arB = EN_TO_AR.get(b.toLowerCase());
         return arA && arB ? `خالٍ من ${arA} و${arB}` : m;
       },
     )
-    .replace(/\b([A-Za-z]+)[-\s]free\b/gi, (m, w: string) => {
+    .replace(/\b([A-Za-z]+)[-\s_]free(?![A-Za-z])/gi, (m, w: string) => {
       const ar = EN_TO_AR.get(w.toLowerCase());
       return ar ? `خالٍ من ${ar}` : m;
     })
@@ -1382,6 +1404,48 @@ export function translateEnToAr(text?: string | null): string {
       const trail = pm?.[3] ?? '';
       if (!core) return lead + trail;
       if (core.includes(SLOT_C)) return lead + core + trail;
+      // properNameOnly follow-up: a hyphen/underscore/dot
+      // compound («fresh-cream», «fresh_cream», «Coca_Cola»,
+      // «O'Brien-cream») translates part by part, exactly as
+      // the gate tokenises it — known parts become Arabic,
+      // brand/unknown parts stay verbatim in their original
+      // case, separators are preserved. A compound that is a
+      // known phrase spaced («whipped-cream») takes the phrase.
+      if (/[A-Za-z0-9][-_.][A-Za-z0-9]/.test(core)) {
+        const origTok = src
+          .split(/\s+/)
+          .find(
+            (w) =>
+              w.replace(/[^A-Za-z0-9]/g, '').toLowerCase() ===
+              core.replace(/[^A-Za-z0-9]/g, '').toLowerCase(),
+          );
+        const origCore = origTok
+          ? origTok.replace(/^[("]+|[)".,:;!?\-/]+$/g, '')
+          : core;
+        const parts = core.split(/([-_.]+)/);
+        const origParts = origCore.split(/([-_.]+)/);
+        const words = parts.filter((p) => !/^[-_.]+$/.test(p));
+        const phrase =
+          words.length > 1
+            ? EN_TO_AR.get(words.join(' ').toLowerCase())
+            : undefined;
+        if (phrase) return lead + phrase + trail;
+        const rendered = parts
+          .map((part, i) => {
+            if (/^[-_.]+$/.test(part) || !/[A-Za-z]/.test(part)) return part;
+            const partHit = EN_TO_AR.get(part.toLowerCase());
+            if (partHit) return partHit;
+            const barePart = part.replace(/'s$/i, '');
+            const bareHit =
+              barePart !== part
+                ? EN_TO_AR.get(barePart.toLowerCase())
+                : undefined;
+            if (bareHit) return bareHit;
+            return origParts[i] ?? part;
+          })
+          .join('');
+        return lead + rendered + trail;
+      }
       const hit = EN_TO_AR.get(core.toLowerCase());
       // مجهول = ماركة/اسم علم: يفضل كما كتبه صاحبه بحروفه الأصلية.
       if (!hit) {
@@ -1491,17 +1555,24 @@ export function assessTranslationQuality(
   if (!src) return done(false, [], 0, 'empty_source');
   if (targetLang === 'en') {
     if (!/[\u0600-\u06FF]/.test(src)) return done(true, [], 0, null);
+    // properNameOnly follow-up: compound separators tokenise as
+    // their parts here AND in the translator (splitArCompounds),
+    // so a known-parts compound («كريم_مرطب», «جبنة-رومي» phrase)
+    // is complete with a real translation, and an unknown part
+    // still blocks exactly as the spaced form does.
     let work = ` ${normKey(
-      src.replace(
-        /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
-        ' ',
+      splitArCompounds(
+        src.replace(
+          /https?:\/\/\S+|www\.\S+|[^\s@]+@[^\s@]+\.[^\s@]+|#[^\s#]+|@[^\s@]+/g,
+          ' ',
+        ),
       ),
     )} `;
     for (const [ar] of PHRASES_NORM) {
       while (work.includes(` ${ar} `)) work = work.replace(` ${ar} `, ' ');
     }
     const toks = work
-      .split(/[\s/\\|،,؛;:!?؟()«»"'-]+/)
+      .split(/[\s/\\|،,؛;:!?؟()«»"'_-]+/)
       .map((t) => t.replace(/^[.]+|[.]+$/g, ''))
       .filter((t) => /[\u0621-\u064A\u0671-\u06D3]/.test(t));
     const unknown = toks.filter((t) => !knownArWord(t));
@@ -1538,11 +1609,17 @@ export function assessTranslationQuality(
     )
     // i18n8 P1-2: hyphenated compounds («gluten-free») tokenise
     // as their parts, so the quality gate sees known words.
+    // properNameOnly follow-up: underscore/dot compounds
+    // («fresh_cream», «fresh.cream», «Coca_Cola») tokenise the
+    // same way, matching the translator's part-wise handling —
+    // brand exemptions below then apply per part, and an
+    // unmarked lowercase unknown part still blocks.
     // properNameOnly resolve: apostrophe stays inside a token
     // (O'Brien, vendor's) and ™/®/© suffixes strip, so explicit
     // brand shapes reach the proper-name exemptions below.
     .replace(/’/g, "'")
-    .split(/[\s/\\|,;:!?()«»"-]+/)
+    .replace(/([A-Za-z])\.(?=[A-Za-z])/g, '$1 ')
+    .split(/[\s/\\|,;:!?()«»"_-]+/)
     .map((t) => t.replace(/^[-.'™®©]+|[-.'™®©]+$/g, ''))
     .filter((t) => /[A-Za-z]/.test(t));
   const unknown = toks.filter((t) => {
@@ -1598,7 +1675,9 @@ export function assessTranslationQuality(
   // word = incomplete (original shows with its language label).
   const safetyContext =
     /\b(no|not|never|without|free|allergy|allergic|pregnancy|pregnant|breastfeeding|dosage|dose|tablet|tablets|capsule|capsules|hours|daily|twice|children|child|kidney|liver|warning|caution|prescription|consult|expiry|expires|best before|suitable)\b/i.test(
-      src,
+      // Compound separators must not hide a safety word from
+      // \b («do_not_take», «sugar_free»): test the spaced form.
+      src.replace(/[_-]+/g, ' '),
     );
   // i18n8 P2-8: mirror the AR->EN short-text rule — one unknown
   // word in a short text is a large share of it, never stored as
