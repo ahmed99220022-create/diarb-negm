@@ -50,13 +50,26 @@ describe('P1-1 AI image: blacklist + explicit moderation limit', () => {
         AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION: 'yes',
       }),
     ).toBe('blocked-no-vision-moderator');
+    // Notify8 P1-1: bare true is no longer enough — the recorded
+    // governance bundle (who/when/scope) is required.
     expect(
       aiImageModerationMode({
         AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION: 'true',
       }),
+    ).toBe('blocked-no-vision-moderator');
+    expect(
+      aiImageModerationMode(
+        {
+          AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION: 'true',
+          AI_IMAGE_ATTESTATION_APPROVED_BY: 'platform-owner',
+          AI_IMAGE_ATTESTATION_APPROVED_AT: '2026-12-20T00:00:00Z',
+          AI_IMAGE_ATTESTATION_SCOPE: 'all',
+        },
+        '11111111-1111-4111-8111-111111111111',
+      ),
     ).toBe('owner-approved-self-attestation');
     const catalog = read('catalog/catalog.module.ts');
-    expect(catalog).toContain('aiImageModerationMode(process.env)');
+    expect(catalog).toContain('aiImageModerationMode(process.env, vendorId)');
     // audit row inside all-or-nothing publish, not swallowed after
     expect(catalog).not.toContain('التدقيق لا يكسر النشر بعد نجاحه');
     expect(catalog).toContain(
@@ -77,6 +90,8 @@ describe('P1-2/P2-7/P2-8 translation stale + label + proper names', () => {
     expect(a.ar).not.toBe('فراخ مشوية');
     const b = resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Kofta');
     expect(b.en).not.toBe('My Kofta');
+    // Notify8 P2-1: the erased manual twin is preserved
+    // recoverably in the translation lifecycle (see notify8 spec).
   });
   it('manual translation edit keeps manual original', () => {
     expect(
@@ -159,6 +174,9 @@ describe('P1-3/P2-1/P2-10 WhatsApp background, claim release, metrics', () => {
     let fail = true;
     const { svc, sender } = waSvc(() =>
       Promise.resolve(
+        // Notify8 P1-3: 4xx = confirmed refusal (releasable);
+        // 5xx is ambiguous and keeps the claim (notify8 spec).
+        // Union/stage5: claim+day/global release, hour kept.
         fail ? { ok: false, status: 400 } : { ok: true, status: 200 },
       ),
     );
@@ -289,7 +307,7 @@ describe('P2-5/P2-6 Excel proof/locks + AI partial update (source)', () => {
   it('preview record required, undo locks fail closed, batch read propagates', () => {
     const catalog = read('catalog/catalog.module.ts');
     expect(catalog).toContain('storeImportPreviewRecord');
-    expect(catalog).toContain('hasImportPreviewRecord');
+    expect(catalog).toContain('importPreviewRecord'); // union: folded has* wrapper
     expect(catalog).toContain('locks fail CLOSED');
     expect(catalog).not.toContain(
       "pg_advisory_xact_lock(hashtext($1))', [\n          `product-import:${vendorId}`,\n        ])\n        .catch",

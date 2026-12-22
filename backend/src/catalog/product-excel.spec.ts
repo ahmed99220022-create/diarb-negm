@@ -19,7 +19,13 @@ import {
 } from './product-excel';
 import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException, type ArgumentsHost } from '@nestjs/common';
-import { AppConfig, User, Vendor, VendorTeamMember } from '../entities';
+import {
+  AppConfig,
+  AuditLog,
+  User,
+  Vendor,
+  VendorTeamMember,
+} from '../entities';
 
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
@@ -298,6 +304,8 @@ function makeService(
     teamPerms?: string[] | null;
     existing?: ExistingRow[];
     activationError?: Error;
+    /** Union proof: AuditLog save inside the tx throws. */
+    auditFail?: boolean;
   } = {},
 ) {
   const saved: Array<Record<string, unknown>> = [];
@@ -349,6 +357,8 @@ function makeService(
     },
   };
   const configRows = new Map<string, Record<string, unknown>>();
+  const auditRows: Array<Record<string, unknown>> = [];
+  let auditFail = !!opts.auditFail;
   const appConfigRepo = {
     findOne: ({ where }: { where: { key: string } }) =>
       Promise.resolve(configRows.get(where.key) ?? null),
@@ -461,9 +471,16 @@ function makeService(
           .map((folded) => ({ folded })),
       );
     },
-    transaction: (cb: (tx: FakeTx) => Promise<unknown>) =>
-      Promise.resolve(
-        cb({
+    // Union: the fake transaction must behave like one — a throw
+    // inside (e.g. audit save) restores products/config/audit to
+    // the pre-tx snapshot, so no half state can hide in the fake.
+    transaction: async (cb: (tx: FakeTx) => Promise<unknown>) => {
+      const snapSaved = structuredClone(saved);
+      const snapExisting = structuredClone(opts.existing ?? []);
+      const snapConfig = structuredClone([...configRows.entries()]);
+      const snapAuditLen = auditRows.length;
+      try {
+        return await cb({
           query: (sql: string, params?: unknown[]) =>
             sql.includes('pg_advisory')
               ? Promise.resolve([])
@@ -471,44 +488,71 @@ function makeService(
           getRepository: (entity?: unknown) =>
             entity === AppConfig
               ? appConfigRepo
-              : {
-                  create: (x: Record<string, unknown>) => x,
-                  save: (rows: Array<Record<string, unknown>>) => {
-                    const withIds = rows.map((r, i) => ({
-                      ...r,
-                      id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
-                    }));
-                    saved.push(...withIds);
-                    return Promise.resolve(withIds);
+              : entity === AuditLog
+                ? {
+                    // Notify8 P1-4 + union: import/undo audit lives
+                    // in the tx; capture it (f7fc2831 assertions)
+                    // instead of swallowing it.
+                    create: (x: Record<string, unknown>) => x,
+                    save: (x: Record<string, unknown>) => {
+                      if (auditFail)
+                        return Promise.reject(
+                          new Error('audit write failed (synthetic)'),
+                        );
+                      auditRows.push(x);
+                      return Promise.resolve(x);
+                    },
+                  }
+                : {
+                    create: (x: Record<string, unknown>) => x,
+                    save: (rows: Array<Record<string, unknown>>) => {
+                      const withIds = rows.map((r, i) => ({
+                        ...r,
+                        id: `11111111-1111-4111-8111-${String(saved.length + i).padStart(12, '0')}`,
+                      }));
+                      saved.push(...withIds);
+                      return Promise.resolve(withIds);
+                    },
+                    find: (arg?: {
+                      where?: Array<{ id?: string; vendorId?: string }>;
+                    }) =>
+                      Promise.resolve(
+                        Array.isArray(arg?.where)
+                          ? [...(opts.existing ?? []), ...saved].filter(
+                              (r: ExistingRow) =>
+                                arg.where?.some(
+                                  (w) =>
+                                    w.id === r.id && w.vendorId === r.vendorId,
+                                ),
+                            )
+                          : (opts.existing ?? []),
+                      ),
+                    remove: (row: { id?: string }) => {
+                      opts.existing?.splice(
+                        opts.existing.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      saved.splice(
+                        saved.findIndex((r) => r.id === row.id),
+                        1,
+                      );
+                      return Promise.resolve();
+                    },
                   },
-                  find: (arg?: {
-                    where?: Array<{ id?: string; vendorId?: string }>;
-                  }) =>
-                    Promise.resolve(
-                      Array.isArray(arg?.where)
-                        ? [...(opts.existing ?? []), ...saved].filter(
-                            (r: ExistingRow) =>
-                              arg.where?.some(
-                                (w) =>
-                                  w.id === r.id && w.vendorId === r.vendorId,
-                              ),
-                          )
-                        : (opts.existing ?? []),
-                    ),
-                  remove: (row: { id?: string }) => {
-                    opts.existing?.splice(
-                      opts.existing.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    saved.splice(
-                      saved.findIndex((r) => r.id === row.id),
-                      1,
-                    );
-                    return Promise.resolve();
-                  },
-                },
-        }),
-      ),
+        });
+      } catch (e) {
+        saved.length = 0;
+        saved.push(...snapSaved);
+        if (opts.existing) {
+          opts.existing.length = 0;
+          opts.existing.push(...snapExisting);
+        }
+        configRows.clear();
+        for (const [k, v] of snapConfig) configRows.set(k, v);
+        auditRows.length = snapAuditLen;
+        throw e;
+      }
+    },
   };
   // Coverage-API P2-3 writeAudit (import) + undo audit read the actor
   // via this.users and save via this.audit; the bare {} doubles that
@@ -516,7 +560,6 @@ function makeService(
   // "this.users.findOne is not a function" (notify8 cc15e615 fixed the
   // same double in its slice). Capture rows so tests assert the audit
   // meaning instead of swallowing it.
-  const auditRows: Array<Record<string, unknown>> = [];
   const people = {
     assertFirstSubscriptionPaid: () => {
       if (opts.activationError) return Promise.reject(opts.activationError);
@@ -551,6 +594,10 @@ function makeService(
         return Promise.resolve();
       },
     } as never,
+    // users + notifications + audit (writeAudit on import/undo;
+    // the bare {} fakes broke every successful-import test).
+    // Union: real per-actor rows from usersById (f7fc2831), not a
+    // fabricated 'Owner' name for every actor (notify8 double).
     {
       findOne: ({ where }: { where: { id: string } }) =>
         Promise.resolve(usersById[where.id] ?? null),
@@ -572,7 +619,14 @@ function makeService(
     {} as never,
     {} as never,
   );
-  return { svc, saved, auditRows };
+  return {
+    svc,
+    saved,
+    auditRows,
+    setAuditFail: (v: boolean) => {
+      auditFail = v;
+    },
+  };
 }
 const FILE = (csv: string) => ({
   buffer: Buffer.from(csv),
@@ -935,12 +989,22 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
     expect(out.createdCount).toBe(2);
     expect(out.created).toHaveLength(2);
     // معرّفات حرة من العميل لا تُقبل (coverage EX-P1-3).
+    // out.created is unknown-typed (replay branch is a stored
+    // record); narrow at runtime instead of casting.
+    const createdRaw: unknown = out.created;
+    const createdIds: string[] = Array.isArray(createdRaw)
+      ? createdRaw.flatMap((c: unknown): string[] =>
+          typeof c === 'object' &&
+          c !== null &&
+          'id' in c &&
+          typeof c.id === 'string'
+            ? [c.id]
+            : [],
+        )
+      : [];
+    expect(createdIds).toHaveLength(2);
     await expect(
-      svc.undoImportProducts(
-        VENDOR_ID,
-        'owner-1',
-        out.created.map((c) => c.id),
-      ),
+      svc.undoImportProducts(VENDOR_ID, 'owner-1', createdIds),
     ).rejects.toThrow(/دفعة استيراد مسجلة/);
     const undone = await svc.undoImportProducts(
       VENDOR_ID,
@@ -963,5 +1027,116 @@ describe('دورة الاستيراد الكاملة — معاينة/مطابق
       svc.undoImportProducts(VENDOR_ID, 'stranger', out.batchId),
     ).rejects.toMatchObject({ status: 403 });
     expect(auditRows).toHaveLength(2);
+    // Notify8 P2-6: latest after undo is not a live batch.
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toBeNull();
+  });
+  it('Notify8 P1-4: منتج اتعدل بعد الاستيراد ما يتحذفش في التراجع', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
+    const { svc, saved, auditRows } = makeService({ existing: [] });
+    const out = await importOk(
+      svc,
+      'owner-1',
+      FILE(csv),
+      await confirmOpts(svc, 'owner-1', FILE(csv)),
+    );
+    expect(out.createdCount).toBe(2);
+    saved[0].price = 999; // manual edit after import
+    const undone = await svc.undoImportProducts(
+      VENDOR_ID,
+      'owner-1',
+      out.batchId,
+    );
+    expect(undone.deleted).toHaveLength(1);
+    expect(undone.skipped).toHaveLength(1);
+    expect(undone.skipped[0].reason).toMatch(/اتعدل بعد الاستيراد/);
+    expect(saved.map((r) => r.nameAr)).toEqual(['كفتة']);
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toMatchObject({ createdCount: 1, undone: true });
+  });
+  it('Notify8 P2-5: تأكيد معاينة غيرك يترفض', async () => {
+    const { svc, auditRows } = makeService({
+      teamPerms: ['products.create'],
+    });
+    const opts = await confirmOpts(svc, 'owner-1', FILE(GOOD));
+    await expect(
+      svc.importProducts(VENDOR_ID, 'emp-1', FILE(GOOD), false, false, opts),
+    ).rejects.toThrow(/اعمل معاينة/);
+    expect(auditRows).toEqual([]);
+  });
+  it('Union: فشل audit داخل tx يلغي الاستيراد كاملًا بلا حالة نصفية', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
+    const { svc, saved, auditRows, setAuditFail } = makeService({
+      existing: [],
+    });
+    const opts = await confirmOpts(svc, 'owner-1', FILE(csv));
+    setAuditFail(true);
+    await expect(
+      svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false, false, opts),
+    ).rejects.toThrow(/audit write failed/);
+    // No half state: no products, no audit row, no live batch,
+    // and the preview was NOT consumed (tx rollback) — the same
+    // confirm succeeds once audit writes work again.
+    expect(saved).toEqual([]);
+    expect(auditRows).toEqual([]);
+    expect((await svc.latestImportBatch(VENDOR_ID, 'owner-1')).batch).toBeNull();
+    setAuditFail(false);
+    const out = await importOk(svc, 'owner-1', FILE(csv), opts);
+    expect(out.createdCount).toBe(2);
+    expect(saved).toHaveLength(2);
+    expect(auditRows.map((r) => r.action)).toEqual(['product.imported']);
+  });
+  it('Union: فشل audit داخل tx يلغي التراجع كاملًا بلا حذف نصفي', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,`;
+    const { svc, saved, auditRows, setAuditFail } = makeService({
+      existing: [],
+    });
+    const out = await importOk(
+      svc,
+      'owner-1',
+      FILE(csv),
+      await confirmOpts(svc, 'owner-1', FILE(csv)),
+    );
+    expect(saved).toHaveLength(2);
+    setAuditFail(true);
+    await expect(
+      svc.undoImportProducts(VENDOR_ID, 'owner-1', out.batchId),
+    ).rejects.toThrow(/audit write failed/);
+    // Delete rolled back with the audit: products intact, batch
+    // still live (not marked undone), no import_undone row.
+    expect(saved.map((r) => r.nameAr)).toEqual(['كفتة', 'عصير']);
+    expect(auditRows.map((r) => r.action)).toEqual(['product.imported']);
+    const latest = await svc.latestImportBatch(VENDOR_ID, 'owner-1');
+    expect(latest.batch).toMatchObject({ createdCount: 2 });
+    setAuditFail(false);
+    const undone = await svc.undoImportProducts(
+      VENDOR_ID,
+      'owner-1',
+      out.batchId,
+    );
+    expect(undone.deleted).toHaveLength(2);
+    expect(auditRows.map((r) => r.action)).toEqual([
+      'product.imported',
+      'product.import_undone',
+    ]);
+  });
+  it('Union: 403 في الاستيراد والتراجع لا يكتب أي audit', async () => {
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,`;
+    const no = makeService({ teamPerms: ['orders.view'] });
+    await expect(
+      no.svc.importProducts(VENDOR_ID, 'emp-1', FILE(csv), false),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(no.auditRows).toEqual([]);
+    const { svc, auditRows } = makeService({ existing: [] });
+    const out = await importOk(
+      svc,
+      'owner-1',
+      FILE(csv),
+      await confirmOpts(svc, 'owner-1', FILE(csv)),
+    );
+    await expect(
+      svc.undoImportProducts(VENDOR_ID, 'stranger', out.batchId),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(auditRows.map((r) => r.action)).toEqual(['product.imported']);
   });
 });

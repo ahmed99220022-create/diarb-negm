@@ -1433,7 +1433,11 @@ export function assessTranslationQuality(
       );
     // Depths P2-3: one unknown word in a SHORT text is a large
     // share of it — never pass it off as a complete translation
-    // (original + language label instead).
+    // (original + language label instead). Union decision: this
+    // stricter gate wins over notify8 P2-2's name-shaped
+    // properNameOnly exemption (stage5 pin cb3841b2 already chose
+    // depths over notify7's version; semantic doubt for Hassan:
+    // invented Arabic product names vs translation-must-succeed).
     const incomplete =
       safetyUnknown ||
       (safetyContext && unknown.length > 0) ||
@@ -1489,13 +1493,15 @@ export function assessTranslationQuality(
     /\b(no|not|never|without|free|allergy|allergic|pregnancy|pregnant|breastfeeding|dosage|dose|tablet|tablets|capsule|capsules|hours|daily|twice|children|child|kidney|liver|warning|caution|prescription|consult|expiry|expires|best before|suitable)\b/i.test(
       src,
     );
-  // Notify7 P2-8 mirror: short all-capitalised unknown text is a
-  // proper name kept as-is (brand rule), not a failed translation.
+  // Notify7 P2-8 mirror + Notify8 P2-2: short all-capitalised
+  // unknown text is a proper name kept as-is only when
+  // name-shaped (<=3 tokens, no sentence punctuation).
   const properNameOnly =
     toks.length > 0 &&
-    toks.length <= 4 &&
+    toks.length <= 3 &&
     unknown.length >= 2 &&
-    toks.every((t) => /^[A-Z]/.test(t));
+    toks.every((t) => /^[A-Z]/.test(t)) &&
+    !/[!?:;]/.test(src);
   const incomplete =
     safetyUnknown ||
     (safetyContext && unknown.length > 0) ||

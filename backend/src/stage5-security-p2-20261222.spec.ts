@@ -97,11 +97,14 @@ describe('P2-2 import preview actor-bound + consumed (source pins)', () => {
   it('idempotent replay is actor-bound and needs no live preview', () => {
     expect(catalog).toContain('prior.actorId !== ownerId');
     expect(catalog).toContain('priorInTx.actorId !== ownerId');
-    // Replay lookup precedes the preview requirement.
+    // Replay lookup precedes the preview requirement. (Union:
+    // hasImportPreviewRecord folded into importPreviewRecord,
+    // which also carries notify8's validRows subset check — same
+    // ordering assertion, renamed callee.)
     expect(
       catalog.indexOf('const prior = await this.importBatchRecord'),
     ).toBeLessThan(
-      catalog.indexOf('hasImportPreviewRecord(\n        vendorId,'),
+      catalog.indexOf('const previewRecord = await this.importPreviewRecord('),
     );
   });
 });

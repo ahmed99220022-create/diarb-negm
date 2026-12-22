@@ -12508,7 +12508,7 @@ function sellRouteHTML(){
    الافتراضية الداخلية. عند التفعيل: توليد = معاينة معلّقة موسومة،
    ولا نشر إلا بزر موافقة صريح (الخادم يرفعها وينشرها على المنتج
    عند التعديل، أو ترجع رابطًا يُحفظ مع المنتج عند الإضافة). */
-var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0, busy:false, cancelled:false};
+var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null, ctx:0, busy:false, cancelled:false, publishable:true, serverMsg:null};
 function aiImgPanelHTML(){
   return '<div class="field" style="grid-column:1/-1" id="pf-ai-image">'
     + '<label>' + dnPick('صورة بالذكاء الاصطناعي (اختياري)', 'AI image (optional)') + '</label>'
@@ -12530,12 +12530,17 @@ function aiImgRender(){
     failed:dnPick('التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.', 'Generation did not finish. Try again, upload a photo, or leave it for a suitable default.'),
     quota_exhausted:dnPick('خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.', 'Today\'s free generation quota is used up. Upload a photo or leave it for a default, and try tomorrow.')
   }[st] || '';
+  if(st === 'disabled' && AI_IMG.serverMsg) msg = AI_IMG.serverMsg;
   var h = '<span class="pill pill-new">' + dnPick('ذكاء اصطناعي', 'AI') + '</span> <span class="small">' + esc(msg) + '</span>';
   if((st === 'preview' || st === 'approved') && AI_IMG.imageUrl){
     h += '<div style="margin-top:8px"><img src="' + safeHref(AI_IMG.imageUrl, {img:true}) + '" alt="' + esc(dnPick('معاينة الصورة المولّدة بالذكاء الاصطناعي', 'Preview of the AI-generated image')) + '" style="max-width:220px;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px" onerror="window.__imgFallback(this)" /></div>';
   }
   h += '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px">';
-  if(st === 'preview'){
+  if(st === 'preview' && AI_IMG.publishable === false){
+    /* Notify8 P1-1: publishing paused by governance — no approve
+       or regenerate buttons that can only fail/burn quota. */
+    h += '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">' + dnPick('رفض', 'Reject') + '</button>';
+  } else if(st === 'preview'){
     h += '<button type="button" class="btn btn-green" style="min-height:44px"' + ((AI_IMG.imageUrl && !AI_IMG.busy) ? '' : ' disabled') + ' onclick="aiImgApprove()">' + dnPick('موافق، استخدمها', 'Approve, use it') + '</button>'
       + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">' + dnPick('ولّد غيرها', 'Generate another') + '</button>'
       + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">' + dnPick('رفض', 'Reject') + '</button>';
@@ -12565,11 +12570,13 @@ function aiImgInit(){
   if(!biz || !document.getElementById('pf-ai-body')) return;
   if(AI_IMG.biz === biz && AI_IMG.prod === prod && AI_IMG.state !== 'loading'){ aiImgRender(); return; }
   var ctx = (AI_IMG.ctx || 0) + 1;
-  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod, ctx:ctx, busy:false};
+  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod, ctx:ctx, busy:false, publishable:true, serverMsg:null};
   aiImgRender();
   apiGet('/vendors/' + biz + '/products/ai-image/status').then(function(r){
     if(!aiImgCtxOk(biz, prod, ctx)) return;
     AI_IMG.quotaRemaining = (r && r.quotaRemaining != null) ? r.quotaRemaining : null;
+    AI_IMG.publishable = !(r && r.publishable === false);
+    AI_IMG.serverMsg = (r && (dnLang() === 'en' ? r.messageEn : r.messageAr)) || null;
     /* المعلّقة المطابقة لهذا النموذج بس: منتج موجود يطابق productId،
        ومنتج جديد يطابق معلّقة بلا منتج — لا أول معلّقة وخلاص. */
     var pend = null;
@@ -12626,6 +12633,7 @@ function aiImgGenerate(){
     AI_IMG.busy = false;
     clearInterval(poll);
     if(!aiImgCtxOk(biz, prod, ctx) || AI_IMG.cancelled) return;
+    if(r && r.publishable === false){ AI_IMG.publishable = false; AI_IMG.serverMsg = r.messageAr || AI_IMG.serverMsg; }
     AI_IMG.state = (r && r.state) || 'failed';
     AI_IMG.variantId = (r && r.variantId) || null;
     AI_IMG.imageUrl = (r && r.imageUrl) || null;
@@ -57196,7 +57204,7 @@ async function prodImportUndo(){
     return d;
   }); }).then(function(out){
     toast('اتمسح ' + out.deletedCount + ' منتج من الدفعة'
-      + (out.skipped.length ? '، و' + out.skipped.length + ' ما اتمسحش لأنه مرتبط بطلب أو حجز.' : '.'));
+      + (out.skipped.length ? '، و' + out.skipped.length + ' ما اتمسحش (اتعدل بعد الاستيراد أو مرتبط بطلب/حجز/مفضلة/صورة مولّدة) — شوف المنتجات في اللوحة.' : '.'));
     window.__prodImportResult = null;
     if(typeof refreshServerProducts === 'function') refreshServerProducts(b.id).then(function(){ render(); });
     else render();
@@ -57243,7 +57251,8 @@ function prodImportLoadLatest(){
     if(out && out.batch){
       window.__prodImportResult = Object.assign({ vendorId: b.id }, out.batch);
       render();
-    } else toast('مفيش دفعة استيراد مسجلة لنشاطك لسه.');
+    } else if(out && out.undoneBatchId) toast('آخر دفعة استيراد اتتراجع عنها واتمسحت منتجاتها — مفيش دفعة قائمة للتراجع.');
+    else toast('مفيش دفعة استيراد مسجلة لنشاطك لسه.');
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نجيب آخر دفعة استيراد.'), true); });
 }
 window.dnTranslationRetry = dnTranslationRetry;

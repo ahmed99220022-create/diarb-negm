@@ -460,6 +460,28 @@ export function describeContentTranslations(
         );
         rec =
           attempt.status === 'failed' ? attempt : { ...rec, status: 'pending' };
+      } else if (
+        old &&
+        s.source !== s.oldSource &&
+        s.oldTranslated &&
+        s.oldTranslated !== generatedOld &&
+        s.oldTranslated !== s.translated &&
+        detectContentLang(s.oldTranslated) === s.targetLang
+      ) {
+        // Notify8 P2-1: the source edit regenerated the twin and
+        // would silently erase the owner's MANUAL translation.
+        // Preserve it recoverably as a stale manual record (the
+        // public twin is the fresh generation; the manual text
+        // stays visible/restorable in translation status)
+        // instead of overwriting it with a completed generation.
+        rec = {
+          ...rec,
+          status: 'stale',
+          manual: true,
+          translatedText: s.oldTranslated,
+          sourceVersion: sourceVersionOf(s.oldSource),
+          failureReason: 'manual_translation_preserved_stale',
+        };
       } else if (manual && old && s.source !== s.oldSource) {
         // يدوية مبنية على نسخة أصل أقدم: stale ببصمة النسخة القديمة.
         rec = {

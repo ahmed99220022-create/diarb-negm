@@ -15,7 +15,13 @@ import {
   isSafeProductImageUrl,
 } from './product-contract';
 import { PRODUCT_IMPORT_HEADERS } from './catalog/product-excel';
-import { AppConfig, User, Vendor, VendorTeamMember } from './entities';
+import {
+  AppConfig,
+  AuditLog,
+  User,
+  Vendor,
+  VendorTeamMember,
+} from './entities';
 
 const VENDOR_ID = '11111111-1111-4111-8111-111111111111';
 const PRODUCT_ID = '22222222-2222-4222-8222-222222222222';
@@ -219,7 +225,13 @@ function makeService(
           getRepository: (entity?: unknown) =>
             entity === AppConfig
               ? appConfigRepo
-              : {
+              : entity === AuditLog
+                ? {
+                    // Union: product.imported audit inside the tx.
+                    create: (x: Record<string, unknown>) => x,
+                    save: (x: Record<string, unknown>) => Promise.resolve(x),
+                  }
+                : {
                   create: (x: Record<string, unknown>) => x,
                   save: (rows: Array<Record<string, unknown>>) => {
                     const withIds = rows.map((r, i) => ({

@@ -12,7 +12,7 @@ import * as dns from 'dns';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, createHmac } from 'crypto';
 import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
@@ -126,6 +126,25 @@ export function mailGlobalCaps(
     hourCap: clamp(env.MAIL_GLOBAL_HOUR_CAP, 200, 1000),
     dayCap: clamp(env.MAIL_GLOBAL_DAY_CAP, 450, 5000),
   };
+}
+
+/** Notify8 P1-3: a transport failure is CONFIRMED (provider
+ *  answered and refused — Gmail 4xx except 408, SMTP reply code)
+ *  or AMBIGUOUS (timeout / 5xx / network — the mail may already
+ *  be delivered). Quota is released only on confirmed refusal;
+ *  releasing on ambiguous let a retry loop resend delivered
+ *  mail without ever burning the global cap. */
+export function classifyMailFailure(e: unknown): 'confirmed' | 'ambiguous' {
+  const err = e as { message?: string; responseCode?: number; code?: string };
+  if (typeof err?.responseCode === 'number') return 'confirmed';
+  const m = /HTTP (\d{3})/.exec(err?.message ?? '');
+  if (m) {
+    const status = Number(m[1]);
+    return status >= 400 && status < 500 && status !== 408
+      ? 'confirmed'
+      : 'ambiguous';
+  }
+  return 'ambiguous';
 }
 
 @Injectable()
@@ -645,17 +664,45 @@ export class MailerService {
       };
       this.sendLog.push(entry);
       // Partial release: day quota returns, hour+distinct stay.
+      // (Union: called only on a CONFIRMED failure — see deliver;
+      // an ambiguous failure releases nothing at all.)
       return async () => {
         entry.failed = true;
       };
     }
-    const q = ds.query.bind(ds);
+    // bind()/call() return `any` in the TS lib; the guard above
+    // proved ds.query is a function, so narrow it once here and
+    // keep every call typed (method call preserves `this`).
+    const qds = ds as {
+      query: (sql: string, params: unknown[]) => Promise<unknown>;
+    };
+    const q = (sql: string, params: unknown[]): Promise<unknown> =>
+      qds.query(sql, params);
     const now = new Date();
     const hourKey = `mail-rate:h:${now.toISOString().slice(0, 13)}`;
     const day = now.toISOString().slice(0, 10);
     const dayKey = `mail-rate:d:${day}`;
     const distinctKey = `mail-rate:distinct-count:${day}`;
-    const addrKey = `mail-rate:distinct:${day}:${createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
+    // Notify8 P2-4: HMAC with a server-side key (dedicated env or
+    // the transport secret, never stored) instead of a bare
+    // SHA256 of the address — a leaked app_config/backup must not
+    // be dictionary-reversible to the recipient list.
+    const hashKey =
+      process.env.MAIL_RATE_HASH_SECRET ||
+      this.gmailClientSecret ||
+      this.smtpPass ||
+      'diarb-negm-mail-rate-v1';
+    const addrKey = `mail-rate:distinct:${day}:${createHmac('sha256', hashKey).update(email.toLowerCase()).digest('hex').slice(0, 32)}`;
+    const claimOwner = randomBytes(12).toString('hex');
+    // Notify8 P2-4: opportunistic expiry — mail-rate rows (incl.
+    // address fingerprints) must not accumulate forever.
+    if (Math.random() < 0.01) {
+      void q(
+        `DELETE FROM app_config WHERE key LIKE 'mail-rate:%'
+          AND "updatedAt" < now() - interval '2 days'`,
+        [],
+      ).catch(() => undefined);
+    }
     const bump = async (key: string): Promise<number> => {
       const rows = (await q(
         `INSERT INTO app_config (key, value, description)
@@ -681,32 +728,51 @@ export class MailerService {
         ),
       );
     };
+    // Notify8 P2-4: track every step actually taken; ANY failure
+    // mid-reservation releases exactly those steps (the old code
+    // burned the hour bump when the day/claim step threw), and
+    // the distinct-address claim carries an ownership token so
+    // releasing never deletes a concurrent send's claim.
+    let hourTaken = false;
+    let dayTaken = false;
     let distinctCreated = false;
+    let distinctCountTaken = false;
+    const releaseTaken = async () => {
+      if (distinctCreated) {
+        await q(
+          "DELETE FROM app_config WHERE key = $1 AND value->>'owner' = $2",
+          [addrKey, claimOwner],
+        ).catch(() => undefined);
+        if (distinctCountTaken) await dec(distinctKey);
+      }
+      if (dayTaken) await dec(dayKey);
+      if (hourTaken) await dec(hourKey);
+    };
     try {
-      if ((await bump(hourKey)) > hourCap) {
-        await dec(hourKey);
-        throw capError();
-      }
-      if ((await bump(dayKey)) > dayCap) {
-        await dec(dayKey);
-        await dec(hourKey);
-        throw capError();
-      }
+      const hourN = await bump(hourKey);
+      hourTaken = true;
+      if (hourN > hourCap) throw capError();
+      const dayN = await bump(dayKey);
+      dayTaken = true;
+      if (dayN > dayCap) throw capError();
       const claimed = (await q(
         `INSERT INTO app_config (key, value, description)
-         VALUES ($1, '{"n":1}'::jsonb, 'mail distinct address')
+         VALUES ($1, jsonb_build_object('n', 1, 'owner', $2::text), 'mail distinct address')
          ON CONFLICT (key) DO NOTHING RETURNING key`,
-        [addrKey],
+        [addrKey, claimOwner],
       )) as unknown[];
       distinctCreated = claimed.length > 0;
-      if (distinctCreated && (await bump(distinctKey)) > dayCap) {
-        // Keep claim+distinct+hour (bounded by the hour cap, and
-        // deleting the claim could erase a concurrent success to
-        // the same address); only the day counter returns.
-        await dec(dayKey);
-        throw capError();
+      if (distinctCreated) {
+        const distinctN = await bump(distinctKey);
+        distinctCountTaken = true;
+        // Cap refusal mid-reservation: catch below releases
+        // exactly the taken steps; the claim delete is
+        // owner-conditional (notify8 P2-4), so it cannot erase a
+        // concurrent send's claim (stage5's reason to keep it).
+        if (distinctN > dayCap) throw capError();
       }
     } catch (e) {
+      await releaseTaken();
       if (e instanceof ServiceUnavailableException) throw e;
       // Cap store unreachable: fail closed for real transports —
       // an unbounded mail flood burns the owner's Gmail quota.
@@ -717,6 +783,9 @@ export class MailerService {
     }
     // Partial release on transport failure (see header): day
     // counter only — hour + distinct claim stay consumed.
+    // Union: deliver() calls this only when every attempt failed
+    // CONFIRMED (notify8 P1-3 classifyMailFailure); any ambiguous
+    // attempt keeps the full burn, day included.
     return async () => {
       await dec(dayKey);
     };
@@ -735,7 +804,14 @@ export class MailerService {
     text: string,
     html: string,
     label: string,
-  ): Promise<'gmail-api' | 'smtp' | null> {
+  ): Promise<{
+    transport: 'gmail-api' | 'smtp' | null;
+    // Notify8 P1-3: 'confirmed' only when EVERY attempt was a
+    // confirmed non-delivery; any ambiguous attempt (timeout /
+    // 5xx / network — a copy may have been delivered) makes the
+    // whole failure ambiguous.
+    failure: 'confirmed' | 'ambiguous' | null;
+  }> {
     // P1-5: every configured transport is tried (Gmail API then
     // SMTP fallback), each with bounded retries + backoff, instead
     // of one attempt on one transport throwing 503.
@@ -763,6 +839,8 @@ export class MailerService {
           });
         },
       });
+    let sawAmbiguous = false;
+    let sawFailure = false;
     for (const tr of transports) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
@@ -770,8 +848,10 @@ export class MailerService {
           this.log.log(
             `${label} sent via ${tr.name} to ${redactLogString(email)}`,
           );
-          return tr.name;
+          return { transport: tr.name, failure: null };
         } catch (e) {
+          sawFailure = true;
+          if (classifyMailFailure(e) === 'ambiguous') sawAmbiguous = true;
           this.log.warn(
             `${label} via ${tr.name} attempt ${attempt}/${attempts} failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
           );
@@ -780,7 +860,14 @@ export class MailerService {
         }
       }
     }
-    return null;
+    return {
+      transport: null,
+      failure: !sawFailure
+        ? null
+        : sawAmbiguous
+          ? 'ambiguous'
+          : 'confirmed',
+    };
   }
 
   private queueNoticeRetry(entry: {
@@ -824,16 +911,19 @@ export class MailerService {
       } catch {
         releaseRetryQuota = null;
       }
-      const sent = !releaseRetryQuota
+      const outcome = !releaseRetryQuota
         ? null
         : await this.tryTransports(
-        entry.email,
-        entry.subject,
-        entry.text,
-        entry.html,
+            entry.email,
+            entry.subject,
+            entry.text,
+            entry.html,
             'notice email (outbox)',
           ).catch(() => null);
-      if (!sent && releaseRetryQuota) await releaseRetryQuota();
+      const sent = outcome?.transport ?? null;
+      // Ambiguous failure keeps the quota burn (notify8 P1-3).
+      if (!sent && releaseRetryQuota && outcome?.failure === 'confirmed')
+        await releaseRetryQuota();
       if (sent) {
         recordOpsOutcome('mail', true);
         continue;
@@ -874,7 +964,7 @@ export class MailerService {
       ? await this.reserveMailQuota(email)
       : null;
     if (hasTransport) {
-      const transport = await this.tryTransports(
+      const { transport, failure } = await this.tryTransports(
         email,
         subject,
         text,
@@ -885,9 +975,12 @@ export class MailerService {
         recordOpsOutcome('mail', true);
         return { sent: true, transport };
       }
-      // Partial release: failed sends return day quota only;
-      // hour+distinct stay consumed (anti-amplification).
-      if (releaseQuota) await releaseQuota();
+      // Partial release (stage5) gated by classification
+      // (notify8 P1-3): confirmed failure returns day quota only
+      // (hour+distinct stay, anti-amplification); an ambiguous
+      // failure may have delivered — nothing is released, so a
+      // retry loop cannot exceed the global ceiling.
+      if (releaseQuota && failure === 'confirmed') await releaseQuota();
       recordOpsOutcome('mail', false);
       // Non-code notices retry from the bounded outbox; codes are
       // never queued (see noticeOutbox) and fail retryable-503.

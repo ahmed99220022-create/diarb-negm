@@ -213,7 +213,8 @@ const AI_BLOCKED_AR = new Set(
     'شابه',
     'شاب',
     'شباب',
-    'موديل',
+    // Notify8 P2-8: «موديل» handled like EN model below — allowed
+    // only adjacent to a device token, blocked otherwise.
     'عروسه',
     'عروس',
     'سيده',
@@ -390,11 +391,43 @@ export function aiPromptBlocked(text: string): boolean {
     )
   )
     return true;
-  // Notify7 P1-1: bare «model/models» was allowed (only fashion/
-  // female/male-model phrases were blocked). A device model is
-  // legitimate product copy; a person model is not — allow only
-  // with an explicit device/vehicle context token.
-  if (tokens.some((t) => t === 'model' || t === 'models')) {
+  // Notify8 P2-8: «model»/«موديل» allowed ONLY adjacent to a
+  // device token (or a year/number: «model 2026»), and never with
+  // a person-context token anywhere («model holding a phone» was
+  // passing on the distant device word). Arabic «موديل» gets the
+  // same device exception EN always had instead of a blanket ban.
+  const modelIdx = tokens
+    .map((t, i) => (t === 'model' || t === 'models' || t === 'موديل' ? i : -1))
+    .filter((i) => i >= 0);
+  if (modelIdx.length) {
+    const personCtx = new Set([
+      'holding',
+      'holds',
+      'pose',
+      'posing',
+      'runway',
+      'dress',
+      'outfit',
+      'fashion',
+      'clothes',
+      'clothing',
+      'smile',
+      'smiling',
+      'standing',
+      'sitting',
+      'wearing',
+      'لابس',
+      'لابسه',
+      'يلبس',
+      'تلبس',
+      'فستان',
+      'ملابس',
+      'واقف',
+      'واقفه',
+      'ماسك',
+      'ماسكه',
+    ]);
+    if (tokens.some((t) => personCtx.has(t))) return true;
     const deviceCtx = new Set([
       'phone',
       'mobile',
@@ -408,7 +441,6 @@ export function aiPromptBlocked(text: string): boolean {
       'printer',
       'fridge',
       'washer',
-      'year',
       'موبايل',
       'هاتف',
       'سياره',
@@ -419,8 +451,16 @@ export function aiPromptBlocked(text: string): boolean {
       'كاميرا',
       'ساعه',
       'تابلت',
+      'غساله',
+      'تلاجه',
+      'طابعه',
     ]);
-    if (!tokens.some((t) => deviceCtx.has(t))) return true;
+    const adjacentOk = modelIdx.every((i) =>
+      [tokens[i - 1], tokens[i + 1]].some(
+        (t) => !!t && (deviceCtx.has(t) || /^\d{2,4}$/.test(t)),
+      ),
+    );
+    if (!adjacentOk) return true;
   }
   return false;
 }
@@ -453,23 +493,100 @@ export function buildAiImagePrompt(input: AiImagePromptInput): string | null {
     .join(' ');
 }
 
-/** Notify7 P1-1 explicit limit: there is NO free local vision
- *  moderator in this stack (no image decoder/model dependency;
- *  screenAiImageOutput sees metadata/dimensions, never pixels).
- *  Publishing therefore rests on the approver's self-attestation,
- *  which is an exception the platform owner must explicitly
- *  approve by setting AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION=true
- *  in the server environment. Unset/anything else = approval is
- *  refused (preview/reject still work) until a real output
- *  moderator is wired or the owner records that approval. */
+/** Notify7 P1-1 + Notify8 P1-1 governance: there is NO free local
+ *  vision moderator in this stack (screenAiImageOutput sees
+ *  metadata/dimensions, never pixels), so publishing rests on the
+ *  approver's self-attestation — an exception that must be a
+ *  RECORDED owner decision, not a bare eternal env boolean. The
+ *  approval is valid only as a complete bundle in server env:
+ *    AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION=true
+ *    AI_IMAGE_ATTESTATION_APPROVED_BY=<who decided, non-empty>
+ *    AI_IMAGE_ATTESTATION_APPROVED_AT=<ISO date/time, not future>
+ *    AI_IMAGE_ATTESTATION_SCOPE=all | vendor:<uuid>[,vendor:<uuid>]
+ *    AI_IMAGE_ATTESTATION_EXPIRES_AT=<ISO, optional; past = revoked>
+ *  Anything missing/malformed/expired/out-of-scope = blocked:
+ *  generation does not burn quota and approval is refused, and
+ *  the catalog sweep withdraws already-published AI images
+ *  (revocation is effective, not just "no new publishes"). */
 export type AiImageModerationMode =
   'owner-approved-self-attestation' | 'blocked-no-vision-moderator';
+export interface AiImageAttestationGovernance {
+  mode: AiImageModerationMode;
+  publishable: boolean;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  scope: string | null;
+  expiresAt: string | null;
+  /** Why blocked (stable code), null when publishable. */
+  reason: string | null;
+}
+const AI_VENDOR_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function aiImageAttestationGovernance(
+  env: Record<string, string | undefined>,
+  vendorId?: string,
+  now: Date = new Date(),
+): AiImageAttestationGovernance {
+  const blocked = (reason: string): AiImageAttestationGovernance => ({
+    mode: 'blocked-no-vision-moderator',
+    publishable: false,
+    approvedBy: (env.AI_IMAGE_ATTESTATION_APPROVED_BY ?? '').trim() || null,
+    approvedAt: (env.AI_IMAGE_ATTESTATION_APPROVED_AT ?? '').trim() || null,
+    scope: (env.AI_IMAGE_ATTESTATION_SCOPE ?? '').trim() || null,
+    expiresAt: (env.AI_IMAGE_ATTESTATION_EXPIRES_AT ?? '').trim() || null,
+    reason,
+  });
+  if (env.AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION !== 'true')
+    return blocked('not-approved');
+  const approvedBy = (env.AI_IMAGE_ATTESTATION_APPROVED_BY ?? '').trim();
+  if (!approvedBy) return blocked('approved-by-missing');
+  const approvedAtRaw = (env.AI_IMAGE_ATTESTATION_APPROVED_AT ?? '').trim();
+  const approvedAt = approvedAtRaw ? new Date(approvedAtRaw) : null;
+  if (
+    !approvedAt ||
+    Number.isNaN(approvedAt.getTime()) ||
+    approvedAt.getTime() > now.getTime() + 5 * 60_000
+  )
+    return blocked('approved-at-invalid');
+  const scope = (env.AI_IMAGE_ATTESTATION_SCOPE ?? '').trim();
+  if (!scope) return blocked('scope-missing');
+  if (scope !== 'all') {
+    const parts = scope.split(',').map((p) => p.trim());
+    const vendorIds = parts.map((p) =>
+      p.startsWith('vendor:') ? p.slice('vendor:'.length) : '',
+    );
+    if (
+      !vendorIds.length ||
+      vendorIds.some((id) => !AI_VENDOR_UUID_RE.test(id))
+    )
+      return blocked('scope-invalid');
+    if (vendorId && !vendorIds.includes(vendorId))
+      return blocked('vendor-out-of-scope');
+    if (!vendorId) return blocked('vendor-out-of-scope');
+  }
+  const expiresAtRaw = (env.AI_IMAGE_ATTESTATION_EXPIRES_AT ?? '').trim();
+  if (expiresAtRaw) {
+    const expiresAt = new Date(expiresAtRaw);
+    if (Number.isNaN(expiresAt.getTime())) return blocked('expires-at-invalid');
+    if (expiresAt.getTime() <= now.getTime()) return blocked('expired');
+    if (expiresAt.getTime() <= approvedAt.getTime())
+      return blocked('expires-at-invalid');
+  }
+  return {
+    mode: 'owner-approved-self-attestation',
+    publishable: true,
+    approvedBy,
+    approvedAt: approvedAt.toISOString(),
+    scope,
+    expiresAt: expiresAtRaw ? new Date(expiresAtRaw).toISOString() : null,
+    reason: null,
+  };
+}
 export function aiImageModerationMode(
   env: Record<string, string | undefined>,
+  vendorId?: string,
 ): AiImageModerationMode {
-  return env.AI_IMAGE_OWNER_APPROVED_SELF_ATTESTATION === 'true'
-    ? 'owner-approved-self-attestation'
-    : 'blocked-no-vision-moderator';
+  return aiImageAttestationGovernance(env, vendorId).mode;
 }
 
 /** واجهة المزوّد — التركيب الحقيقي لاحقًا؛ هنا لا تنفيذ شبكي. */
