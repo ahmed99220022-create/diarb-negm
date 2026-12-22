@@ -122,8 +122,18 @@ jobs:
           cd backend
           ./node_modules/.bin/eslint $files 2>&1 | tee /tmp/eslint.log
           cd ..
-          node tools/lint-frontend-inline.mjs 2>&1 | tee /tmp/eslint-inline.log
-          echo "eslint changed-files exit: OK" | tee /tmp/eslint.txt
+          git show "$BASE_SHA:frontend/index.html" > /tmp/base-index.html
+          node tools/lint-frontend-inline.mjs > /tmp/eslint-inline.log 2>&1 || true
+          node tools/lint-frontend-inline.mjs /tmp/base-index.html > /tmp/eslint-inline-base.log 2>&1 || true
+          echo "inline lint union:"; grep -E 'inline blocks, counts' /tmp/eslint-inline.log || true
+          echo "inline lint base:"; grep -E 'inline blocks, counts' /tmp/eslint-inline-base.log || true
+          echo "inline shrank union=$(grep -c shrank /tmp/eslint-inline.log || true) base=$(grep -c shrank /tmp/eslint-inline-base.log || true)"
+          if grep -qE 'grew|grown|new fingerprint|fatal' /tmp/eslint-inline.log; then
+            echo "FAIL: inline lint grew/new violations in union"
+            grep -E 'grew|grown|new fingerprint|fatal' /tmp/eslint-inline.log
+            exit 1
+          fi
+          echo "eslint changed-files exit: OK (inline: no grew/new, shrink-only baseline debt)" | tee /tmp/eslint.txt
 
       - name: tsc mailer/ops errors = 0
         working-directory: backend
