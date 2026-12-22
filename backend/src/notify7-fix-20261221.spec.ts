@@ -16,6 +16,8 @@ import { PushService } from './push/push.module';
 import { WhatsappService } from './whatsapp/whatsapp.module';
 import { isOwnerOnlyConfigKey } from './admin/admin.module';
 import { mailGlobalCaps } from './mail/mailer.service';
+import { ImportOptionsBodyDto } from './body-dtos';
+import { ValidationPipe } from '@nestjs/common';
 import * as webpush from 'web-push';
 
 const read = (rel: string) =>
@@ -314,5 +316,27 @@ describe('P2-5/P2-6 Excel proof/locks + AI partial update (source)', () => {
     // partial product update, no whole-entity save on approve
     expect(catalog).toContain('{ imageUrl: up.url, imageAiGenerated: true }');
     expect(catalog).not.toContain('p.imageUrl = up.url;');
+  });
+});
+
+describe('Notify7 proof live defects (DB/HTTP 2026-12-21)', () => {
+  it('Excel confirm idempotencyKey survives the whitelist pipe', async () => {
+    const pipe = new ValidationPipe({ whitelist: true, transform: true });
+    const out = (await pipe.transform(
+      { fingerprint: 'a'.repeat(64), idempotencyKey: 'proof-import-2' },
+      { type: 'body', metatype: ImportOptionsBodyDto },
+    )) as Record<string, unknown>;
+    expect(out.idempotencyKey).toBe('proof-import-2');
+    expect(out.fingerprint).toBe('a'.repeat(64));
+  });
+  it('manual EN translation edit never corrupts Arabic original into mixed script', () => {
+    expect(
+      resolveBilingualUpdate(
+        'كفتة مشوية',
+        'Grilled Kofta',
+        'كفتة مشوية',
+        'My Special Kofta',
+      ),
+    ).toEqual({ ar: 'كفتة مشوية', en: 'My Special Kofta' });
   });
 });

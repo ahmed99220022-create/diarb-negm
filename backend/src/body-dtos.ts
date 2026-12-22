@@ -199,6 +199,11 @@ export class ImportOptionsBodyDto {
   @IsOptional() @Allow() duplicateStrategy?: unknown;
   @IsOptional() @Allow() fingerprint?: unknown;
   @IsOptional() @Allow() allowDuplicates?: unknown;
+  // Notify7 proof (live DB/HTTP): the confirm form sends this key
+  // and importProducts REQUIRES it, but the whitelist pipe stripped
+  // it here — every real Excel confirm failed 400 «مفتاح منع
+  // التكرار» despite the frontend sending it. Declare it.
+  @IsOptional() @Allow() idempotencyKey?: unknown;
 }
 
 export class ProductIdsBodyDto {
