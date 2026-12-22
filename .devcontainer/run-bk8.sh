@@ -35,18 +35,32 @@ step() {
 }
 cd backend || exit 1
 step npm-ci npm ci --no-audit --no-fund
-step apt-postgres bash -c 'sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql'
-PGBIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)
-echo "PGBIN=$PGBIN"
-sudo rm -rf /tmp/bk8pg-data
-sudo mkdir -p /tmp/bk8pg-data /tmp/bk8pg-run
-sudo chown -R postgres:postgres /tmp/bk8pg-data /tmp/bk8pg-run
-sudo chmod 700 /tmp/bk8pg-data
-step pg-initdb sudo -u postgres "$PGBIN/initdb" -D /tmp/bk8pg-data -U diarbnegm --auth=trust
-step pg-start sudo -u postgres "$PGBIN/pg_ctl" -D /tmp/bk8pg-data -l /tmp/bk8pg-run/pg.log \
-  -o "-p 5538 -k /tmp/bk8pg-run -c listen_addresses=127.0.0.1" start
-sleep 2
-step pg-createdb "$PGBIN/createdb" -h 127.0.0.1 -p 5538 -U diarbnegm bk8proof
+# Embedded PostgreSQL binaries via npm (apt-get hung >10min in v1/v2).
+step pg-npm npm install --no-save --no-audit --no-fund embedded-postgres
+cat > /tmp/bk8-pg.cjs <<'EOF'
+const EmbeddedPostgres = require('embedded-postgres').default;
+(async () => {
+  const pg = new EmbeddedPostgres({
+    databaseDir: '/tmp/bk8pg-data', user: 'diarbnegm',
+    password: 'synthetic', port: 5538, persistent: true,
+  });
+  await pg.initialise();
+  await pg.start();
+  await pg.createDatabase('bk8proof');
+  console.log('embedded pg up on 5538');
+  setInterval(() => {}, 1 << 30);
+})().catch((e) => { console.error('PG FATAL', e); process.exit(1); });
+EOF
+echo "--- STEP pg-embedded start $(date -u +%FT%TZ) ---"
+node /tmp/bk8-pg.cjs > /tmp/bk8-pg.log 2>&1 &
+PG_PID=$!
+for i in $(seq 1 36); do
+  if grep -q 'embedded pg up' /tmp/bk8-pg.log; then break; fi
+  sleep 5
+done
+cat /tmp/bk8-pg.log
+echo "pg pid=$PG_PID"
+push_evidence
 export PORT=3538 DB_HOST=127.0.0.1 DB_PORT=5538 DB_USER=diarbnegm \
   DB_PASSWORD=synthetic DB_NAME=bk8proof SEED=true SCHEDULER_ENABLED=false \
   NODE_ENV=development
@@ -74,7 +88,7 @@ else
 fi
 kill "$APP_PID" 2>/dev/null
 sleep 2
-sudo -u postgres "$PGBIN/pg_ctl" -D /tmp/bk8pg-data stop -m fast
+kill "$PG_PID" 2>/dev/null
 step tsc npx tsc --noEmit -p tsconfig.json
 step jest-specs env TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules \
   npx jest src/sections7-adv7-fix-20261221.spec.ts src/bookings8-adv8.spec.ts \
