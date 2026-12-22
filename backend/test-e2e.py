@@ -454,7 +454,10 @@ check("19 categories seeded (owner full list)", s == 200 and isinstance(cats_own
 # --- ids ---
 s, vendors = call("GET", "/vendors")
 rest = next(v for v in vendors if "الشيف" in v["nameAr"])
-pharm = next(v for v in vendors if "النور" in v["nameAr"])
+# Exact name: "النور" alone also matches مركز النور الطبي (doctor
+# centre, no pharmacy stock) and vendors share the seed createdAt,
+# so first-match was a UUID coin flip (R10 pharmacy crash).
+pharm = next(v for v in vendors if v["nameAr"] == "صيدلية النور")
 # R35 needs a vendor WITHOUT coordinates: the seed now pins every shop
 # vendor, so only the online-only rows (no pin by design) qualify.
 nocoord = next(v for v in vendors if v.get("lat") is None)
@@ -3814,8 +3817,11 @@ if s in (200, 201) and _rx.get("id"):
     s, _rxdel = call("DELETE", f"/orders/{_rx['id']}", admin)
     check("R10f Rx test order deleted (baseline kept)", s == 200 and _rxdel.get("deleted") is True, _rxdel)
 # ...but a NORMAL order (items present) without paymentMethod is still a 400.
-s, _nopay = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup"})
-check("R10f order with items but no paymentMethod -> 400", s == 400, _nopay)
+if _r10drug:
+    s, _nopay = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup"})
+    check("R10f order with items but no paymentMethod -> 400", s == 400, _nopay)
+else:
+    check("R10f order with items but no paymentMethod -> 400", False, "no in-stock pharmacy product")
 
 # R10 follow-up 2: product kind flag — the 4 seeded car-maintenance
 # services are kind='service', the battery from the same vendor stays 'product'.
