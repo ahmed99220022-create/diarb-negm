@@ -253,7 +253,7 @@ export function assertRlsEnforcedForBoot(
 export async function enforceRlsOnAllTables(
   ds: DataSource,
 ): Promise<RlsEnforcementResult> {
-  return withEnsureAdvisoryLock(ds, 'rls.ensure', () =>
+  return withEnsureAdvisoryLock(ds, 'boot-ddl.ensure', () =>
     enforceRlsOnAllTablesInner(ds),
   );
 }

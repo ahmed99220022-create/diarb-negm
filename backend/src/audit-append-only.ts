@@ -52,7 +52,7 @@ export interface AuditAppendOnlyResult {
 export async function enforceAuditAppendOnly(
   ds: DataSource,
 ): Promise<AuditAppendOnlyResult> {
-  return withEnsureAdvisoryLock(ds, 'audit_append_only.ensure', () =>
+  return withEnsureAdvisoryLock(ds, 'boot-ddl.ensure', () =>
     enforceAuditAppendOnlyInner(ds),
   );
 }

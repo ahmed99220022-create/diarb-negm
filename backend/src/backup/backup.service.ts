@@ -561,7 +561,7 @@ export class BackupService {
     if (!this.schemaReady) {
       this.schemaReady = withEnsureAdvisoryLock(
         this.ds,
-        'platform_backups.ensure',
+        'boot-ddl.ensure',
         async () => {
         const exists = await this.ds.query<RegclassRow[]>(
           `SELECT to_regclass('public.platform_backups') AS b,
