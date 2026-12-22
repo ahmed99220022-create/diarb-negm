@@ -155,3 +155,132 @@ PASS P1-2 concurrent two freed seats #3: emergency one seat, general the other, 
 
 SUMMARY checks=43 pass=43 fail=0 http=248
 --- STEP bk8-proof exit=0 duration_s=21 ---
+evidence push exit=0 at 2026-12-22T01:33:37Z
+--- STEP tsc start 2026-12-22T01:33:39Z ---
+src/ai-image-ui-pending.spec.ts(137,5): error TS1117: An object literal cannot have multiple properties with the same name.
+src/ai-image-ui-pending.spec.ts(289,7): error TS2554: Expected 3 arguments, but got 5.
+src/ai-image-ui-pending.spec.ts(331,60): error TS2554: Expected 3 arguments, but got 5.
+src/backup/backup-restore-hardening.spec.ts(84,7): error TS2345: Argument of type '{ query: (sql: string, params?: unknown[]) => Promise<{ status: string; }[]> | Promise<{ idempotency_key: unknown; }[]> | Promise<{ authTimeAt: Date; stepUpRequired: boolean; revokedAt: null; expiresAt: null; createdAt: Date; userRole: string; }[]>; getRepository: () => { ...; }; }' is not assignable to parameter of type 'DataSource'.
+  Type '{ query: (sql: string, params?: unknown[]) => Promise<{ status: string; }[]> | Promise<{ idempotency_key: unknown; }[]> | Promise<{ authTimeAt: Date; stepUpRequired: boolean; revokedAt: null; expiresAt: null; createdAt: Date; userRole: string; }[]>; getRepository: () => { ...; }; }' is missing the following properties from type 'DataSource': "@instanceof", options, isInitialized, driver, and 34 more.
+src/backup/backup-restore-hardening.spec.ts(229,41): error TS2345: Argument of type '{ createQueryRunner: () => { connect: () => Promise<void>; release: () => Promise<void>; query: (sql: string) => Promise<Record<string, unknown>[]> | Promise<{ ok: boolean; }[]>; }; }' is not assignable to parameter of type 'DataSource'.
+  Type '{ createQueryRunner: () => { connect: () => Promise<void>; release: () => Promise<void>; query: (sql: string) => Promise<Record<string, unknown>[]> | Promise<{ ok: boolean; }[]>; }; }' is missing the following properties from type 'DataSource': "@instanceof", options, isInitialized, driver, and 35 more.
+src/backup/backup-restore-hardening.spec.ts(276,22): error TS2322: Type 'Promise<never[]>' is not assignable to type 'Promise<T>'.
+  Type 'never[]' is not assignable to type 'T'.
+    'T' could be instantiated with an arbitrary type which could be unrelated to 'never[]'.
+src/catalog/product-excel.spec.ts(468,11): error TS2322: Type '(sql: string, params?: unknown[]) => Promise<{ av: number; sv: number; ac: number; sc: number; }[]> | Promise<{ folded: string; }[]>' is not assignable to type '() => Promise<unknown[]>'.
+  Target signature provides too few arguments. Expected 1 or more, but got 0.
+src/catalog/product-excel.spec.ts(472,11): error TS2322: Type '(entity?: unknown) => { findOne: ({ where }: { where: { key: string; }; }) => Promise<Record<string, unknown> | null>; create: (x: Record<string, unknown>) => Record<string, unknown>; save: (x: Record<string, unknown>) => Promise<...>; } | { ...; }' is not assignable to type '() => { create: (x: Record<string, unknown>) => Record<string, unknown>; save: (rows: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>; }'.
+  Type '{ findOne: ({ where }: { where: { key: string; }; }) => Promise<Record<string, unknown> | null>; create: (x: Record<string, unknown>) => Record<string, unknown>; save: (x: Record<string, unknown>) => Promise<...>; } | { ...; }' is not assignable to type '{ create: (x: Record<string, unknown>) => Record<string, unknown>; save: (rows: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>; }'.
+    Type '{ findOne: ({ where }: { where: { key: string; }; }) => Promise<Record<string, unknown> | null>; create: (x: Record<string, unknown>) => Record<string, unknown>; save: (x: Record<string, unknown>) => Promise<...>; }' is not assignable to type '{ create: (x: Record<string, unknown>) => Record<string, unknown>; save: (rows: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>; }'.
+      Types of property 'save' are incompatible.
+        Type '(x: Record<string, unknown>) => Promise<Record<string, unknown>>' is not assignable to type '(rows: Record<string, unknown>[]) => Promise<Record<string, unknown>[]>'.
+          Types of parameters 'x' and 'rows' are incompatible.
+            Type 'Record<string, unknown>[]' is not assignable to type 'Record<string, unknown>'.
+              Index signature for type 'string' is missing in type 'Record<string, unknown>[]'.
+src/catalog/product-excel.spec.ts(627,16): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/catalog/product-excel.spec.ts(823,16): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/catalog/product-excel.spec.ts(861,16): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/catalog/product-excel.spec.ts(867,13): error TS2339: Property 'created' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'created' does not exist on type '{ idempotentReplay: boolean; }'.
+src/catalog/product-excel.spec.ts(873,11): error TS2339: Property 'batchId' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'batchId' does not exist on type '{ idempotentReplay: boolean; }'.
+src/catalog/product-excel.spec.ts(877,57): error TS2339: Property 'batchId' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'batchId' does not exist on type '{ idempotentReplay: boolean; }'.
+src/coverage-card-fix-20261221.spec.ts(544,17): error TS2352: Conversion of type 'CardGatewayRefund' to type 'Row' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Index signature for type 'string' is missing in type 'CardGatewayRefund'.
+src/coverage1-fix-20261221.spec.ts(425,9): error TS2341: Property 'tasks' is private and only accessible within class 'SubscriptionSchedulerService'.
+src/coverage1-fix-20261221.spec.ts(426,9): error TS2341: Property 'intervalTasks' is private and only accessible within class 'SubscriptionSchedulerService'.
+src/coverage1-fix-20261221.spec.ts(427,9): error TS2341: Property 'intervalTimers' is private and only accessible within class 'SubscriptionSchedulerService'.
+src/coverage1-fix-20261221.spec.ts(428,9): error TS2341: Property 'started' is private and only accessible within class 'SubscriptionSchedulerService'.
+src/coverage1-fix-20261221.spec.ts(433,17): error TS2341: Property 'tasks' is private and only accessible within class 'SubscriptionSchedulerService'.
+src/food-extra.spec.ts(84,65): error TS2345: Argument of type '{ code: string; nameAr: string; price: number; }[]' is not assignable to parameter of type 'readonly OrderExtraDef[]'.
+  Property 'nameEn' is missing in type '{ code: string; nameAr: string; price: number; }' but required in type 'OrderExtraDef'.
+src/money-adversarial4-20261221.spec.ts(412,17): error TS2352: Conversion of type 'CardGatewayRefund' to type 'Row' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'CardGatewayRefund' is not comparable to type 'Record<string, unknown>'.
+    Index signature for type 'string' is missing in type 'CardGatewayRefund'.
+src/offline-queue.spec.ts(850,28): error TS2345: Argument of type '(c: { body: { idempotencyKey: string; }; }) => string' is not assignable to parameter of type '(value: ApiCall, index: number, array: ApiCall[]) => string'.
+  Types of parameters 'c' and 'value' are incompatible.
+    Type 'ApiCall' is not assignable to type '{ body: { idempotencyKey: string; }; }'.
+      The types of 'body.idempotencyKey' are incompatible between these types.
+        Type 'string | undefined' is not assignable to type 'string'.
+          Type 'undefined' is not assignable to type 'string'.
+src/owner-control-delegation.spec.ts(132,50): error TS2339: Property 'name' does not exist on type '{ id?: string | undefined; vendorId?: string | undefined; }'.
+src/product-contract.spec.ts(533,18): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(534,19): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(550,16): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(551,16): error TS2339: Property 'failedCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'failedCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(552,16): error TS2339: Property 'errors' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'errors' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(644,16): error TS2339: Property 'createdCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'createdCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(645,16): error TS2339: Property 'failedCount' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'failedCount' does not exist on type '{ idempotentReplay: boolean; }'.
+src/product-contract.spec.ts(646,16): error TS2339: Property 'errors' does not exist on type '{ batchId: `${string}-${string}-${string}-${string}-${string}`; totalRows: number; createdCount: number; failedCount: number; skippedCount: number; created: { row: number; id: string; name: string; }[]; skipped: { ...; }[]; errors: ImportRowError[]; warnings: ImportRowWarning[]; mapping: Partial<...>; unmappedHeader...'.
+  Property 'errors' does not exist on type '{ idempotentReplay: boolean; }'.
+src/push/realtime-global-cap.spec.ts(220,20): error TS2339: Property 'subscribe' does not exist on type 'Promise<Observable<MessageEvent>>'.
+src/pwa-extra.spec.ts(157,20): error TS2345: Argument of type '{ request: { method: string; mode: string; url: string; }; respondWith: (p: Promise<unknown>) => void; }' is not assignable to parameter of type 'never'.
+src/pwa-extra.spec.ts(181,32): error TS2345: Argument of type '{ notification: { close: () => undefined; data: { url: string; }; }; waitUntil: (p: Promise<unknown>) => void; }' is not assignable to parameter of type 'never'.
+src/pwa-extra.spec.ts(206,37): error TS2345: Argument of type '{ oldSubscription: { options: { applicationServerKey: string; }; }; waitUntil: (p: Promise<unknown>) => void; }' is not assignable to parameter of type 'never'.
+src/reviews-extra-20261221.spec.ts(87,14): error TS2740: Type '() => Promise<never[]>' is missing the following properties from type 'Mock<Promise<unknown>, unknown[], any>': getMockName, mock, mockClear, mockReset, and 13 more.
+src/reviews-extra-20261221.spec.ts(241,5): error TS18046: 'svc.users' is of type 'unknown'.
+src/reviews-extra-20261221.spec.ts(243,5): error TS18046: 'svc.vendors' is of type 'unknown'.
+src/reviews-extra-20261221.spec.ts(337,7): error TS2740: Type '() => Promise<never[]>' is missing the following properties from type 'Mock<Promise<unknown>, unknown[], any>': getMockName, mock, mockClear, mockReset, and 13 more.
+src/reviews-extra-20261221.spec.ts(338,7): error TS2740: Type '(fn: (tx: Row) => Promise<unknown>) => Promise<unknown>' is missing the following properties from type 'Mock<Promise<unknown>, unknown[], any>': getMockName, mock, mockClear, mockReset, and 13 more.
+src/reviews-extra-20261221.spec.ts(464,7): error TS2353: Object literal may only specify known properties, and 'getRepository' does not exist in type '{ transaction: MockFn; query: MockFn; }'.
+src/semantic-stage3-fix-20261221.spec.ts(118,17): error TS2352: Conversion of type 'BookingWaitlist' to type 'WaitRow' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Index signature for type 'string' is missing in type 'BookingWaitlist'.
+src/semantic-stage3-fix-20261221.spec.ts(140,17): error TS2352: Conversion of type 'BookingWaitlist' to type 'WaitRow' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Index signature for type 'string' is missing in type 'BookingWaitlist'.
+src/semantic-stage3-fix-20261221.spec.ts(150,17): error TS2352: Conversion of type 'BookingWaitlist' to type 'WaitRow' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Index signature for type 'string' is missing in type 'BookingWaitlist'.
+src/semantic-stage3-fix-20261221.spec.ts(153,7): error TS2352: Conversion of type 'undefined' to type '{ where: Record<string, unknown>; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+src/semantic-stage3-fix-20261221.spec.ts(153,34): error TS2493: Tuple type '[]' of length '0' has no element at index '0'.
+src/services-extra-20261221.spec.ts(33,3): error TS2322: Type 'Mock<Promise<undefined>, [], any>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(34,3): error TS2322: Type 'Mock<Promise<undefined>, [], any>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(35,3): error TS2322: Type '{ create: (x: Row) => Row; save: jest.Mock<Promise<Row>, [x: Row], any>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(39,3): error TS2322: Type '{ findOne: () => Promise<null>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(152,5): error TS2322: Type '{ find: () => Promise<{ id: string; fullName: string; gender: string; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(159,5): error TS2322: Type '{ find: () => Promise<{ id: string; ownerId: string; categoryId: string; nameAr: string; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(166,5): error TS2322: Type '{ find: () => Promise<{ id: string; requestId: string; vendorId: string; productId: string; price: number; note: string; status: string; createdAt: Date; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(191,5): error TS2322: Type '{ find: () => Promise<{ id: string; nameAr: string; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(194,5): error TS2322: Type '{ find: () => Promise<{ id: string; slug: string; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(197,5): error TS2322: Type '() => Promise<{ vendorId: string; productId: string; name: string; price: number; }[]>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(241,5): error TS2322: Type '{ findOne: () => Promise<null>; count: () => Promise<number>; create: (x: Row) => { [x: string]: unknown; id?: string; }; save: jest.Mock<Promise<{ [x: string]: unknown; id?: string; }>, [x: Row], any>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(247,5): error TS2322: Type '{ find: () => Promise<{ id: string; slug: string; isActive: boolean; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(251,5): error TS2322: Type '{ findOne: () => Promise<Row | null>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(252,5): error TS2322: Type '{ find: () => Promise<{ id: string; vendorId: string; kind: string; isAvailable: boolean; nameAr: string; description: string; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(265,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; fullName: string; gender: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(269,5): error TS2322: Type '(x: Row) => Promise<Row>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(270,5): error TS2322: Type '{ query: () => Promise<{ av: number; sv: number; ac: number; sc: number; }[]>; getRepository: () => { findOne: () => Promise<{ id: string; role: string; fullName: string; }>; find: () => Promise<never[]>; }; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(311,5): error TS2322: Type '{ find: () => Promise<never[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(349,5): error TS2322: Type '{ findOne: () => Promise<Row>; count: () => Promise<number>; create: (x: Row) => Row; save: jest.Mock<any, any, any>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(355,5): error TS2322: Type '(x: Row) => Promise<Row>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(384,5): error TS2322: Type '{ findOne: () => Promise<Row>; update: jest.Mock<Promise<{ affected: number; }>, [], any>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(388,5): error TS2322: Type '{ update: jest.Mock<Promise<{ affected: number; }>, [], any>; find: () => Promise<never[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(392,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; role: string; fullName: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(396,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; ownerId: string; nameAr: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(400,5): error TS2322: Type '{ find: () => Promise<never[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(401,5): error TS2322: Type '{ find: () => Promise<{ id: string; slug: string; isActive: boolean; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(405,5): error TS2322: Type 'Mock<Promise<Row[]>, [], any>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(406,5): error TS2322: Type '(x: Row) => Promise<Row>' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(407,5): error TS2322: Type '{ query: () => Promise<never[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(428,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; role: string; fullName: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(441,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; role: string; fullName: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(457,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; role: string; fullName: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(471,5): error TS2322: Type '{ query: () => Promise<{ status: string; }[]>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(482,5): error TS2322: Type '{ findOne: () => Promise<Row>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(486,5): error TS2322: Type '{ query: () => Promise<{ role: string; }[]>; transaction: jest.Mock<any, any, any>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(490,5): error TS2322: Type '{ findOne: () => Promise<{ id: string; role: string; fullName: string; }>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(512,5): error TS2322: Type '{ findOne: () => Promise<Row>; }' is not assignable to type 'never'.
+src/services-extra-20261221.spec.ts(523,5): error TS2322: Type '{ findOne: () => Promise<Row>; }' is not assignable to type 'never'.
+src/whatsapp/whatsapp.service.spec.ts(65,9): error TS2353: Object literal may only specify known properties, and 'email' does not exist in type 'UserRow'.
+test/delivery-extra-fix-20261221.e2e-spec.ts(124,40): error TS2554: Expected 0 arguments, but got 1.
+test/emergency-delegation.e2e-spec.ts(341,12): error TS18046: 'grant.body.effectiveResourceScopes' is of type 'unknown'.
+--- STEP tsc exit=2 duration_s=25 ---
