@@ -19419,6 +19419,19 @@ export class CommerceService {
         'العرض الجزئي قبل التجهيز بس — الطلب اتجهز فعلًا أو انتهى',
       );
     }
+    // Stage5 independent audit P1: order status can lag the job —
+    // a courier who already picked the goods up (picked_up/on_way)
+    // while the order still reads confirmed must not get a partial
+    // offer whose accept refunds/removes items he is carrying
+    // (Ahmed's no-cancel-after-receipt rule, partial door).
+    {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way'].includes(dj.status)) {
+        throw new BadRequestException(
+          'الطلب خرج للتوصيل خلاص — مينفعش عرض جزئي بعد ما المندوب استلمه',
+        );
+      }
+    }
     if (!Array.isArray(dto.items) || !dto.items.length) {
       throw new BadRequestException('حدد صنف واحد على الأقل مش متوفر');
     }
@@ -19653,6 +19666,19 @@ export class CommerceService {
       throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
+    // Stage5 independent audit P1: decide BEFORE claiming the offer
+    // — pickup can land after the proposal (courier pickup does not
+    // consult pending offers), and accept would refund/remove items
+    // the courier carries; reject/accept-all claimed the offer then
+    // doCancelOrder threw, leaving the offer decided on a live order.
+    {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way'].includes(dj.status)) {
+        throw new BadRequestException(
+          'الطلب خرج للتوصيل خلاص — مينفعش حسم العرض الجزئي بعد ما المندوب استلمه، كلّم النشاط أو الدعم',
+        );
+      }
+    }
     if (accept) {
       // Orders-extra P1-7 (legacy pending offers): accepting an
       // offer that removes every unit converts to a full
@@ -19672,12 +19698,23 @@ export class CommerceService {
           throw new ConflictException('العرض ده اتحسم أصلًا');
         offer.status = 'accepted';
         offer.decidedAt = new Date();
-        const cancelledAll = await this.doCancelOrder(
-          o,
-          { id: v?.ownerId ?? user.id } as AuthedUser,
-          'كل أصناف الطلب غير متوفرة — إلغاء كامل بدل عرض جزئي فارغ',
-          { vendorRefused: true, autoApprove: true },
-        );
+        let cancelledAll;
+        try {
+          cancelledAll = await this.doCancelOrder(
+            o,
+            { id: v?.ownerId ?? user.id } as AuthedUser,
+            'كل أصناف الطلب غير متوفرة — إلغاء كامل بدل عرض جزئي فارغ',
+            { vendorRefused: true, autoApprove: true },
+          );
+        } catch (e) {
+          // Stage5 audit: a failed cancel must not leave the offer
+          // claimed accepted on a live order — restore pending.
+          await this.partialOffers.update(
+            { id: offer.id, status: 'accepted' },
+            { status: 'pending', decidedAt: null },
+          );
+          throw e;
+        }
         return {
           ...cancelledAll,
           partialOffer: await this.presentPartialOffer(offer, o),
@@ -19705,6 +19742,23 @@ export class CommerceService {
         if (!oTx) throw new NotFoundException('الطلب غير موجود');
         if (!['new', 'confirmed'].includes(oTx.status)) {
           throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
+        }
+        // Stage5 independent audit P1: re-check the courier stage
+        // under the job lock (order lock already held, same unified
+        // order as cancel/PATCH) — a pickup racing the pre-check
+        // either commits first and this rejects, or waits on the
+        // order lock and then sees the accepted partial.
+        {
+          const jobs = await this.lockDeliveriesForOrderTx(tx, oTx.id);
+          if (
+            jobs.some((j) =>
+              ['picked_up', 'on_way', 'delivered'].includes(j.status),
+            )
+          ) {
+            throw new BadRequestException(
+              'الطلب خرج للتوصيل خلاص — مينفعش قبول العرض الجزئي بعد ما المندوب استلمه',
+            );
+          }
         }
         // طلب استرداد حي على الطلب يمنع قبولًا جزئيًا ثانيًا (لا
         // استردادان على نفس الطلب).
@@ -19974,12 +20028,22 @@ export class CommerceService {
         details: { orderNumber: o.orderNumber, offerId: offer.id },
       }),
     );
-    const cancelled = await this.doCancelOrder(
-      o,
-      { id: v?.ownerId ?? user.id } as AuthedUser,
-      'رفض العميل العرض الجزئي — أُلغي الطلب كله',
-      { autoApprove: true },
-    );
+    let cancelled;
+    try {
+      cancelled = await this.doCancelOrder(
+        o,
+        { id: v?.ownerId ?? user.id } as AuthedUser,
+        'رفض العميل العرض الجزئي — أُلغي الطلب كله',
+        { autoApprove: true },
+      );
+    } catch (e) {
+      // Stage5 audit: failed cancel restores the pending offer.
+      await this.partialOffers.update(
+        { id: offer.id, status: 'rejected' },
+        { status: 'pending', decidedAt: null },
+      );
+      throw e;
+    }
     return {
       ...cancelled,
       partialOffer: await this.presentPartialOffer(offer, o),
@@ -24395,6 +24459,11 @@ export class CommerceService {
         b.date = a.toDate;
         b.startTime = a.toStartTime;
         b.endTime = a.toEndTime;
+        // Stage5 audit P2: a moved appointment earns fresh reminders
+        // (reschedule already reset reminderSentAt; regroup and the
+        // bookings7 payment reminder did not).
+        b.reminderSentAt = null;
+        b.paymentReminderSentAt = null;
         const st =
           b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
         if (isRecoveryOpen(st)) {
@@ -24889,6 +24958,8 @@ export class CommerceService {
       fresh.date = offered.date;
       fresh.startTime = offered.startTime;
       fresh.endTime = addMinutes(offered.startTime, durationMins);
+      fresh.reminderSentAt = null;
+      fresh.paymentReminderSentAt = null;
       // P1-6 price settlement: the customer never pays MORE for a
       // vendor-caused move; if the substitute is cheaper the total
       // drops and any confirmed-paid excess is refunded below.
@@ -27391,7 +27462,15 @@ export class CommerceService {
         }
       } catch (e) {
         for (const one of createdSessions) {
-          if (typeof one.id === 'string') {
+          // Stage5 independent audit P1: on a package REPLAY, earlier
+          // sessions are pre-existing live bookings; a later session
+          // failing (e.g. sections7 cancelled-original 409) used to
+          // roll back — cancel — those replayed sessions. Only
+          // sessions created by THIS request roll back.
+          if (
+            typeof one.id === 'string' &&
+            one.idempotentReplay !== true
+          ) {
             await this.rollbackPackageSession(one.id, user).catch(
               () => undefined,
             );
@@ -27433,6 +27512,11 @@ export class CommerceService {
           vendorName: undefined,
           timeSlot: dto.timeSlot,
           quoteId: dto.quoteId ?? null,
+          // Stage5 audit: package rollback must never cancel a
+          // replayed (pre-existing) session.
+          ...(internal?.packageSessions
+            ? { idempotentReplay: true }
+            : {}),
         };
       }
     }
@@ -28422,6 +28506,9 @@ export class CommerceService {
             ...(await this.presentPriorBooking(winner)),
             timeSlot: dto.timeSlot,
             quoteId: dto.quoteId ?? null,
+            ...(internal?.packageSessions
+              ? { idempotentReplay: true }
+              : {}),
           };
         }
       }
@@ -30903,6 +30990,9 @@ export class CommerceService {
     b.startTime = newStart;
     b.endTime = newEnd;
     b.reminderSentAt = null;
+    // Stage5 audit P2: bookings7 payment-deadline reminder is
+    // once-per-stamp; a reschedule must re-arm it for the new date.
+    b.paymentReminderSentAt = null;
     return tx.save(b);
   }
 
