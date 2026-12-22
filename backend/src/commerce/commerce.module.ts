@@ -26587,8 +26587,24 @@ export class CommerceService {
             JSON.stringify(r.disabledSlots ?? []) ||
           JSON.stringify(freshR.workingHours ?? null) !==
             JSON.stringify(r.workingHours ?? null) ||
-          JSON.stringify(freshR.absenceWindows ?? []) !==
-            JSON.stringify(r.absenceWindows ?? []) ||
+          // r came through presentResource (absence reason/actor
+          // stripped) while freshR is raw — compare the same
+          // stripped normalized shape, or every booking after the
+          // first emergency absence 409s forever (bk8 proof).
+          JSON.stringify(
+            normalizeAbsenceWindows(freshR.absenceWindows).map((w) => ({
+              id: w.id,
+              startsAt: w.startsAt,
+              endsAt: w.endsAt,
+            })),
+          ) !==
+            JSON.stringify(
+              normalizeAbsenceWindows(r.absenceWindows).map((w) => ({
+                id: w.id,
+                startsAt: w.startsAt,
+                endsAt: w.endsAt,
+              })),
+            ) ||
           freshR.type !== r.type ||
           (freshR.maxBookingsPerHalfHour ?? null) !==
             (r.maxBookingsPerHalfHour ?? null) ||
