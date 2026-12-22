@@ -171,6 +171,12 @@ FILES=(
   # Coverage-card P2-12: per-provider uniques + FKs (no new table).
   card-coverage-fix-20261221.sql
   coverage1-banners-recurring.sql
+  # Coverage-service recruiter-uuid convergence (2026-12-22):
+  # MUST precede coverage-service-20261221.sql — converts a
+  # synchronize-built varchar vendor_recruiter_history to uuid
+  # (fail-closed on non-uuid values) so its backfill cannot die
+  # on varchar = uuid; no-op on fresh/already-uuid DBs.
+  coverage-service-recruiter-uuid-20261222.sql
   coverage-service-20261221.sql
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
@@ -188,6 +194,9 @@ FILES=(
   # unique index (CONCURRENTLY) + duplicate archive; RLS in-file.
   # Both AFTER 58AO/58AP (never reorder those) and BEFORE sweep 59.
   reliability7-20261221.sql
+  classifieds8-20261222.sql
+  sections7-expired-status-20261221.sql
+  sections8-20261222.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

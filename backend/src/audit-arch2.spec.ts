@@ -180,8 +180,8 @@ describe('migration chain completeness', () => {
     const runAllUnique = [...new Set(runAll)];
     expect([...runAllUnique].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAllUnique);
-    expect(runAll.length).toBe(112); // 110 unique + 2 dual-listed (stage5: +58AQ bookings +58AR reliability)
-    expect(verify.length).toBe(110); // stage5 merge (58AQ/58AR before RLS sweep)
+    expect(runAll.length).toBe(118); // 116 unique + 2 dual-listed (stage6 merge recount)
+    expect(verify.length).toBe(116); // stage6: +classifieds8/sections7-expired/sections8/coverage-recruiter-uuid et al.
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

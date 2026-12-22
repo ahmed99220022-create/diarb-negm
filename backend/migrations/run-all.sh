@@ -221,6 +221,12 @@ FILES=(
   # Coverage1 (2026-12-21): banner window/link/idempotency +
   # recurring idempotency columns/indexes; RLS re-asserted in-file.
   coverage1-banners-recurring.sql
+  # Coverage-service recruiter-uuid convergence (2026-12-22):
+  # MUST precede coverage-service-20261221.sql — converts a
+  # synchronize-built varchar vendor_recruiter_history to uuid
+  # (fail-closed on non-uuid values) so its backfill cannot die
+  # on varchar = uuid; no-op on fresh/already-uuid DBs.
+  coverage-service-recruiter-uuid-20261222.sql
   coverage-service-20261221.sql
   # Coverage-seed (2026-12-21): explicit isDemo marker columns +
   # partial indexes; no new table, RLS sweep below re-asserts.
@@ -245,6 +251,10 @@ FILES=(
   # sections7 proof (2026-12-21): 'expired' status CHECK union for
   # service_requests/viewing_requests (ADV7 P2-S1/P2-N6 writes).
   sections7-expired-status-20261221.sql
+  # Sections8 (2026-12-22): booking_waitlist.guests column (no new
+  # table; RLS sweep below re-asserts). Chained at stage6 merge —
+  # the file shipped unchained on the sections8 branch.
+  sections8-20261222.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
