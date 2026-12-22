@@ -130,4 +130,10 @@ describe('stage4 API shape contract', () => {
       '\'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)\'',
     );
   });
+
+  it('seed hour products are kind=service so productId booking works', () => {
+    const seed = read('seed.ts');
+    expect(seed).toContain("['p17', 'p18', 'p25', 'p26'].includes(pid)");
+    expect(seed).toContain("? 'service'");
+  });
 });

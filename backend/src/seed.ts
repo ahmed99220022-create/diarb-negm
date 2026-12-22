@@ -2018,6 +2018,13 @@ async function seedInner(ds: DataSource) {
         price,
         oldPrice: oldPrice ?? null,
         unit: PROD_SEED_UNITS[pid] ?? 'piece',
+        // Hour products (field/outings) are bookable services:
+        // createBooking refuses a productId whose kind is not
+        // 'service' (P0-2), so seeding them as 'product' made the
+        // night-hour booking unbookable (Python FULL R35 D7).
+        kind: ['p17', 'p18', 'p25', 'p26'].includes(pid)
+          ? 'service'
+          : 'product',
         stock,
         imageUrl: PROD_IMG[pid],
         sizes: sizes ?? null,
