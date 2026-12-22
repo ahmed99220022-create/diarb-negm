@@ -1,0 +1,92 @@
+name: disposable product-excel live API proof
+
+# Temporary proof workflow (2026-12-22): live HTTP Excel-import
+# adversarial suite on an isolated synthetic Postgres. Deleted with
+# its disposable branch after the run. Fake CI values only.
+on:
+  push:
+    branches: [disposable-product-excel-live-api-20261222]
+
+permissions:
+  contents: read
+
+env:
+  OWNER_PASSWORD: ci-fake-owner-password
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+  JWT_SECRET: ci-fake-jwt-secret-not-real
+  DB_PASSWORD: ci-fake-db-password
+  PGPASSWORD: ci-fake-db-password
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  TRANSLATION_DB_HOST: 127.0.0.1
+  TRANSLATION_DB_PORT: '55432'
+  TRANSLATION_DB_USER: diarbnegm
+
+jobs:
+  live-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-db-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends 'postgresql-client-16=16*')
+      - name: Install backend
+        working-directory: backend
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild bcrypt @parcel/watcher
+      - name: ESLint modified files FIRST
+        working-directory: backend
+        run: npx eslint test/product-excel-live-api.e2e-spec.ts
+      - name: Targeted unit jest (product-excel spec)
+        working-directory: backend
+        run: |
+          set -o pipefail
+          TZ=Africa/Cairo npx jest --runTestsByPath src/catalog/product-excel.spec.ts --maxWorkers=1 2>&1 | tee /tmp/unit.log
+      - name: Build backend
+        working-directory: backend
+        run: npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          keys="$(node -e "const k=require('web-push').generateVAPIDKeys();console.log(k.publicKey);console.log(k.privateKey)")"
+          pub="$(printf '%s\n' "$keys" | sed -n 1p)"
+          priv="$(printf '%s\n' "$keys" | sed -n 2p)"
+          echo "::add-mask::$priv"
+          { echo "VAPID_PUBLIC_KEY=$pub"; echo "VAPID_PRIVATE_KEY=$priv"; } >> "$GITHUB_ENV"
+      - name: Live API e2e (fresh synthetic DB, real HTTP)
+        env:
+          ONLY_SUITE: product-excel-live-api
+        run: |
+          set -o pipefail
+          bash .github/ci/run-e2e.sh 0 1 2>&1 | tee /tmp/live-api.log
+      - name: Show suite log
+        if: always()
+        run: |
+          cat /tmp/dn-ci-logs/product-excel-live-api.log || true
+          cat /tmp/dn-ci-logs/e2e-summary-shard0.txt || true
+          grep -E '^Tests:' /tmp/unit.log || true
+      - name: Verdict
+        run: echo "VERDICT-PASS product-excel live API"
