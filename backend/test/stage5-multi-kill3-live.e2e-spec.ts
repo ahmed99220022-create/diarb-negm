@@ -192,6 +192,8 @@ async function restartB(): Promise<number> {
     SEED: 'false',
     SCHEDULER_ENABLED: 'false',
     DB_APPLICATION_NAME: 'diarb-negm-b',
+    DB_NAME: new URL(dbUrl()).pathname.slice(1),
+    DB_SYNCHRONIZE: 'false',
     LOCAL_DEV: 'true',
     NODE_ENV: 'test',
     TZ: 'Africa/Cairo',
