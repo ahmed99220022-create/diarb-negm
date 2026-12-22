@@ -96,9 +96,9 @@ describe('SR P1: vendor-team grant is not dead (myServiceVendors)', () => {
   });
   it('view-only team member reads but does not manage', async () => {
     const svc = setup(['service_requests.view']);
-    expect(
-      (await svc.myServiceVendors(TEAM, false)).map((v) => v.id),
-    ).toEqual([VID]);
+    expect((await svc.myServiceVendors(TEAM, false)).map((v) => v.id)).toEqual([
+      VID,
+    ]);
     expect(await svc.myServiceVendors(TEAM, true)).toEqual([]);
   });
 });
@@ -163,7 +163,7 @@ describe('SR P1: vendor notification must not leak customer name pre-assign', ()
     svc.ds = fakeDs();
     const create = (
       svc as never as { create: (u: Row, d: Row) => Promise<Row> }
-    ).create.bind(svc);
+    ).create.bind(svc) as (u: Row, d: Row) => Promise<Row>;
     await create(
       { id: CUST, role: 'customer' },
       {
@@ -228,7 +228,7 @@ describe('Jobs P2: seekers specialization must be scalar', () => {
       svc as never as {
         listSeekers: (s: unknown) => Promise<unknown>;
       }
-    ).listSeekers.bind(svc);
+    ).listSeekers.bind(svc) as (s: unknown) => Promise<unknown>;
     await expect(list({ $ne: null })).rejects.toThrow();
     await expect(list(['سباكة', 'كهرباء'])).rejects.toThrow();
   });
@@ -298,7 +298,10 @@ describe('Jobs P2: updateJob re-proves publisher powers under lock', () => {
               findOne: (o: { where: Row }) =>
                 Promise.resolve(o.where.slug === 'jobs' ? cat : vendorCat),
             }
-          : { find: () => Promise.resolve([]), findOne: () => Promise.resolve(null) },
+          : {
+              find: () => Promise.resolve([]),
+              findOne: () => Promise.resolve(null),
+            },
       transaction: async (fn: (tx: Row) => Promise<unknown>) => {
         const qbFor = (row: Row | Row[]) => () => {
           const c: Row = {};
@@ -333,7 +336,7 @@ describe('Jobs P2: updateJob re-proves publisher powers under lock', () => {
       svc as never as {
         updateJob: (id: string, u: Row, d: Row) => Promise<Row>;
       }
-    ).updateJob.bind(svc);
+    ).updateJob.bind(svc) as (id: string, u: Row, d: Row) => Promise<Row>;
     await expect(
       update(JID, { id: VOWNER, role: 'vendor' }, { title: 'عنوان جديد' }),
     ).rejects.toThrow();
