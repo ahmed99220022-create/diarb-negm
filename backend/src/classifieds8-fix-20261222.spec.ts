@@ -19,42 +19,39 @@ type Row = Record<string, unknown> & { id: string };
 function fakeRepo(rows: Row[]) {
   return {
     rows,
-    async findOne({ where }: { where: Record<string, unknown> }) {
-      return (
+    findOne({ where }: { where: Record<string, unknown> }) {
+      return Promise.resolve(
         rows.find((r) => Object.entries(where).every(([k, v]) => r[k] === v)) ??
-        null
+          null,
       );
     },
-    async find({ where }: { where?: Record<string, unknown> } = {}) {
-      if (!where) return [...rows];
-      return rows.filter((r) =>
-        Object.entries(where).every(([k, v]) => r[k] === v),
+    find({ where }: { where?: Record<string, unknown> } = {}) {
+      if (!where) return Promise.resolve([...rows]);
+      return Promise.resolve(
+        rows.filter((r) => Object.entries(where).every(([k, v]) => r[k] === v)),
       );
     },
-    async update(
-      where: Record<string, unknown>,
-      patch: Record<string, unknown>,
-    ) {
+    update(where: Record<string, unknown>, patch: Record<string, unknown>) {
       const hit = rows.find((r) =>
         Object.entries(where).every(([k, v]) => r[k] === v),
       );
-      if (!hit) return { affected: 0 };
+      if (!hit) return Promise.resolve({ affected: 0 });
       Object.assign(hit, patch);
-      return { affected: 1 };
+      return Promise.resolve({ affected: 1 });
     },
     create(x: Record<string, unknown>) {
       return { id: `new-${rows.length + 1}`, ...x };
     },
-    async save(x: Row) {
+    save(x: Row) {
       if (!rows.includes(x)) rows.push(x);
-      return x;
+      return Promise.resolve(x);
     },
-    async remove(xs: Row[]) {
+    remove(xs: Row[]) {
       for (const x of xs) {
         const i = rows.indexOf(x);
         if (i >= 0) rows.splice(i, 1);
       }
-      return xs;
+      return Promise.resolve(xs);
     },
   };
 }
@@ -171,18 +168,18 @@ describe('adv8 P2-1/P2-2: ledger heal edges', () => {
     const adsRepo = fakeRepo([ad]);
     const paymentsRepo = {
       ...fakeRepo([]),
-      async save() {
+      save() {
         const e = new QueryFailedError('insert', [], new Error('dup'));
         (e as { driverError?: unknown }).driverError = { code: '23505' };
-        throw e;
+        return Promise.reject(e);
       },
     };
     const byName = new Map<string, unknown>();
     const mgr = {
       queryRunner: { isTransactionActive: true },
-      async query(sql: string) {
+      query(sql: string) {
         queries.push(sql);
-        return [];
+        return Promise.resolve([]);
       },
       getRepository(entity: { name: string }) {
         if (!byName.has(entity.name)) {
@@ -256,14 +253,14 @@ describe('adv8 P2-8: banOwner bounded batches', () => {
             takeN = n;
             return qb;
           },
-          async getMany() {
+          getMany() {
             const rows = ads
               .filter((a) => a.createdById === 'u1')
               .filter((a) => !lastId || a.id > lastId)
               .sort((a, b) => a.id.localeCompare(b.id))
               .slice(0, takeN);
             batchSizes.push(rows.length);
-            return rows;
+            return Promise.resolve(rows);
           },
         };
         return qb;
@@ -312,7 +309,7 @@ describe('adv8 P1-3/P2-6: reports', () => {
     svc.notifications = fakeRepo([]);
     svc.audit = fakeRepo([]);
     svc.subs = fakeRepo([]);
-    svc.push = { sendToUser: async () => undefined };
+    svc.push = { sendToUser: () => Promise.resolve(undefined) };
     svc.ds = {
       getRepository(entity: { name: string }) {
         if (entity.name === 'Category') return fakeRepo(opts.cats);
@@ -409,14 +406,14 @@ describe('adv8 P2-11: seeker name bound to account', () => {
         return fakeRepo([]);
       },
     };
-    svc.notifyAdmins = async () => undefined;
+    svc.notifyAdmins = () => Promise.resolve(undefined);
     const out = (await svc.createSeeker(
       { id: 'u1', role: 'customer' } as never,
       {
         name: 'اسم شخص آخر',
         specialization: 'كهرباء',
         phone: '01012345678',
-      } as never,
+      },
     )) as { name: string };
     expect(out.name).toBe('الاسم الحقيقي');
     expect(seekers[0].name).toBe('الاسم الحقيقي');
