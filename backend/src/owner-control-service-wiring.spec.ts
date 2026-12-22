@@ -60,7 +60,12 @@ const OWN_CODES = [
 ];
 
 type Actor =
-  'team' | 'owner' | 'delegate' | 'scoped' | 'nobody' | 'activityOwner';
+  | 'team'
+  | 'owner'
+  | 'delegate'
+  | 'scoped'
+  | 'nobody'
+  | 'activityOwner';
 
 function mockDs(actor: Actor, extra: Record<string, unknown> = {}): Ds {
   const userRow = {
@@ -205,10 +210,21 @@ function commerce(
             Promise.resolve(
               e.name === 'Order'
                 ? { id: ROW, vendorId: rowVendor, stockRestored: true }
-                : null,
+                : e.name === 'Delivery'
+                  ? {
+                      id: ROW,
+                      orderId: ROW,
+                      status: deliveryStatus,
+                      groupOrderIds: [ROW],
+                    }
+                  : null,
             ),
           find: () => Promise.resolve([]),
           delete: jest.fn(() => Promise.resolve({})),
+          getRepository: () => ({
+            delete: jest.fn(() => Promise.resolve({ affected: 1 })),
+          }),
+          create: (_e: unknown, x: Row) => x,
           query: jest.fn(() => Promise.resolve([])),
           save: jest.fn((x: Row) => Promise.resolve(x)),
         }),
@@ -589,9 +605,21 @@ describe('reviews / service-requests delete: team grant on row vendor only', () 
       transaction: (cb: (em: Em) => Promise<unknown>) =>
         Promise.resolve(
           cb({
+            findOne: () =>
+              Promise.resolve({
+                id: ROW,
+                vendorId,
+                userId: 'u-cust',
+                requestNumber: 'SR1',
+                type: 'سباكة',
+                status: 'pending',
+                bookingId: null,
+              }),
             getRepository: () => ({
               delete: jest.fn(() => Promise.resolve({})),
             }),
+            create: (_e: unknown, x: Row) => x,
+            save: jest.fn((x: Row) => Promise.resolve(x)),
           }),
         ),
     });
