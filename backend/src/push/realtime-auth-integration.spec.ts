@@ -366,17 +366,20 @@ describe('combined auth+realtime: subscription authorisation + isolation + repla
     expect(s.dn()).toHaveLength(2);
   });
 
-  it('heartbeat ping every 25s keeps the stream alive', () => {
+  it('initial ping immediately, then heartbeat ping every 25s keeps the stream alive', () => {
     jest.useFakeTimers();
     try {
       const rt = new RealtimeService();
       const s = collect(rt, 'u', 0, 'sid-1');
-      jest.advanceTimersByTime(24_999);
-      expect(s.msgs.filter((m) => m.type === 'ping')).toHaveLength(0);
-      jest.advanceTimersByTime(1);
+      // Depths P2-5: initial ping queued first on subscribe, so a
+      // proxy with a short idle timeout sees bytes before 25s.
       expect(s.msgs.filter((m) => m.type === 'ping')).toHaveLength(1);
-      jest.advanceTimersByTime(25_000);
+      jest.advanceTimersByTime(24_999);
+      expect(s.msgs.filter((m) => m.type === 'ping')).toHaveLength(1);
+      jest.advanceTimersByTime(1);
       expect(s.msgs.filter((m) => m.type === 'ping')).toHaveLength(2);
+      jest.advanceTimersByTime(25_000);
+      expect(s.msgs.filter((m) => m.type === 'ping')).toHaveLength(3);
       expect(s.completed).toBe(false);
       s.sub.unsubscribe();
     } finally {
