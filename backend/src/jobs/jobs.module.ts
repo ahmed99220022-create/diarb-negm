@@ -833,9 +833,7 @@ export class JobsService {
         .getRepository(Category)
         .findOne({ where: { slug: 'jobs' } });
       if (cat && cat.isActive === false) {
-        throw new ForbiddenException(
-          'قسم الوظائف موقوف مؤقتًا من إدارة المنصة',
-        );
+        throw new ForbiddenException('قسم الوظائف موقوف مؤقتًا من إدارة المنصة');
       }
     } catch (e) {
       if (e instanceof ForbiddenException) throw e;
@@ -1108,7 +1106,7 @@ export class JobsService {
     };
     // Pre-check on the read row (fast 400); the authoritative check
     // runs again on the locked row inside the transaction.
-    assertNotExpiredOpen({ ...j, ...patch } as Job);
+    assertNotExpiredOpen({ ...j, ...patch });
     // adv7 P2-2: full-row save of the stale read resurrected a
     // concurrently deleted job. Lock the row, re-read, apply the
     // edited fields onto the locked row; gone = 404.
@@ -1132,6 +1130,20 @@ export class JobsService {
             tx,
             locked.vendorId,
           );
+          // ADV9-JS P2-6: publisher powers (frozen/activation) were
+          // only pre-checked unlocked — a freeze/pause committing
+          // between the pre-check and this transaction still edited
+          // an open job. Re-prove on the locked vendor row (admin
+          // closing/editing stays exempt, mirroring the pre-check).
+          if (
+            lockedVendor &&
+            user.role !== 'admin' &&
+            !this.vendorMayPublishJobs(lockedVendor)
+          ) {
+            throw new ForbiddenException(
+              'النشاط لسه مش معتمد أو صلاحياته مش مفعّلة — الوظائف بتتنشر بعد اعتماد النشاط وتفعيل صلاحيات التاجر',
+            );
+          }
           if (
             !lockedVendor ||
             !(await this.jobVendorEligible(
@@ -1152,9 +1164,9 @@ export class JobsService {
     } else if (typeof this.jobs.update === 'function') {
       const upd = await this.jobs.update({ id }, patch);
       if (!upd.affected) throw new NotFoundException('الوظيفة غير موجودة');
-      savedJob = { ...j, ...patch } as Job;
+      savedJob = { ...j, ...patch };
     } else {
-      savedJob = await this.jobs.save({ ...j, ...patch } as Job);
+      savedJob = await this.jobs.save({ ...j, ...patch });
     }
     // Sections audit: an owner edit to a vendor's job was silent.
     if (v && v.ownerId !== user.id) {
@@ -1285,13 +1297,29 @@ export class JobsService {
     await this.assertJobVendorEligible(v);
     if (!dto.title?.trim())
       throw new BadRequestException('عنوان الوظيفة إجباري');
-    const saved = await this.jobs.save(
-      this.jobs.create({
-        vendorId: v.id,
+    // ADV9-JS P2-9: no creation cap — an approved vendor could mint
+    // unbounded jobs, each bell-notifying every admin. 20/hour/activity.
+    if (typeof this.jobs.count === 'function') {
+      const recentJobs = await this.jobs.count({
+        where: {
+          vendorId: v.id,
+          createdAt: MoreThanOrEqual(new Date(Date.now() - 3600000)),
+        },
+      });
+      if (recentJobs >= 20) {
+        throw new HttpException(
+          'نشرت وظائف كتير في آخر ساعة — استنى شوية وحاول تاني',
+          429,
+        );
+      }
+    }
+    const buildJob = (repo: Repository<Job>, vendor: Vendor) =>
+      repo.create({
+        vendorId: vendor.id,
         title: dto.title.trim(),
         // adv5 P2-10: companyName is the vendor's name, never free
         // text (impersonation of another company / the platform).
-        companyName: v.nameAr,
+        companyName: vendor.nameAr,
         status: dto.status ?? 'open',
         expiresAt: this.parseJobExpiry(dto.expiresAt) ?? null,
         closedAt: dto.status === 'closed' ? new Date() : null,
@@ -1300,8 +1328,32 @@ export class JobsService {
         salaryText: dto.salaryText,
         description: dto.description,
         specialization: dto.specialization,
-      }),
-    );
+      });
+    // ADV9-JS P2-3: eligibility was check-then-insert unlocked (apply/
+    // update already lock) — a suspension/freeze/section-disable
+    // committing in the window still minted the job. Lock vendor +
+    // category rows and re-prove publisher powers + eligibility in
+    // the insert transaction.
+    const saved =
+      typeof this.ds?.transaction === 'function'
+        ? await this.ds.transaction(async (tx) => {
+            const lockedVendor = await this.lockJobEligibilityRows(tx, v.id);
+            if (
+              !lockedVendor ||
+              !this.vendorMayPublishJobs(lockedVendor) ||
+              !(await this.jobVendorEligible(
+                lockedVendor,
+                tx.getRepository(Category),
+              ))
+            ) {
+              throw new ForbiddenException(
+                'النشاط لسه مش معتمد أو صلاحياته مش مفعّلة — الوظائف بتتنشر بعد اعتماد النشاط وتفعيل صلاحيات التاجر',
+              );
+            }
+            const repo = tx.getRepository(Job);
+            return repo.save(buildJob(repo, lockedVendor));
+          })
+        : await this.jobs.save(buildJob(this.jobs, v));
     await this.notifyAdmins(
       'job',
       'وظيفة جديدة',
@@ -1335,7 +1387,18 @@ export class JobsService {
         where: { userId: user.id, idempotencyKey: idemKey },
       });
       if (prior) {
-        if (prior.jobId !== jobId) {
+        // ADV9-JS P2-10: same key + same job but DIFFERENT payload
+        // silently replayed the old application (SR create/quote
+        // already 409 on content mismatch). Name is account-bound
+        // below, so it is not part of the comparison.
+        if (
+          prior.jobId !== jobId ||
+          normalizeEgyptianPhone(dto.phone) !==
+            normalizeEgyptianPhone(prior.phone) ||
+          (prior.notes ?? null) !== (dto.notes?.trim() || null) ||
+          (prior.cvFileName ?? null) !== (dto.cv?.trim() || null) ||
+          (prior.summary ?? null) !== (dto.summary?.trim() || null)
+        ) {
           throw new ConflictException(
             'مفتاح عدم التكرار ده اتستخدم لتقديم مختلف',
           );
@@ -1444,7 +1507,7 @@ export class JobsService {
             userId: user.id,
             name: dto.name,
             phone: normalizeEgyptianPhone(dto.phone),
-            notes: dto.notes,
+            notes: dto.notes?.trim() || undefined,
             // R35 (S4-D03/D-55): the CV file (data URL) + filename +
             // experience summary the applicant sent are stored now (they
             // used to be whitelisted away, so the employer saw name +
@@ -1648,10 +1711,14 @@ export class JobsService {
   // ملفات الباحثين عن عمل (لأصحاب الأنشطة والإدارة). أحمد
   // 2026-12-09 (أرقام للمسجلين بس): رقم الباحث للمسجَّل بس.
   async listSeekers(
-    specialization?: string,
+    specialization?: unknown,
     requester?: AuthedUser,
     page?: { limit?: unknown; offset?: unknown },
   ) {
+    // ADV9-JS P2-7: ?specialization[]=… / object reached the query
+    // builder as a non-scalar param (500 / IN-expansion) — the jobs
+    // board already scalar-guards; seekers now do too.
+    specialization = scalarQueryParam(specialization, 'التخصص');
     // Classifieds-extra P2-5: تصفح محدود (كان كل الملفات وأرقامها
     // في طلب واحد).
     await this.assertJobsSectionActive();
@@ -1720,11 +1787,15 @@ export class JobsService {
     // it from the specialization (the seeker's headline), so the
     // submit is a 201 instead of a 400. `area` + `note` are stored
     // (they used to be whitelisted away).
+    // ADV9-JS P2-8: a partial re-save (no title, no specialization)
+    // reset the headline to the generic default, wiping the seeker's
+    // own title — derive only when the caller actually sent one of
+    // the two; an existing profile keeps its headline (below).
     const title =
       dto.title?.trim() ||
       (dto.specialization?.trim()
         ? `باحث عن عمل — ${dto.specialization.trim()}`
-        : 'باحث عن عمل');
+        : undefined);
     // F32 api-contract (F6): a seeker profile is PUBLIC (the «باحثون
     // عن عمل» list shows the phone) — a malformed phone must 400 here,
     // never be stored and published. Same Egyptian-mobile rule as
@@ -1774,13 +1845,20 @@ export class JobsService {
         });
         if (existingSeeker) {
           existingSeeker.name = seekerName;
-          existingSeeker.title = title;
+          if (title !== undefined) existingSeeker.title = title;
           // adv5 P2-12: partial update must not wipe absent fields.
           if (dto.specialization !== undefined)
             existingSeeker.specialization = dto.specialization;
           if (dto.experience !== undefined)
             existingSeeker.experience = dto.experience;
-          existingSeeker.phone = phone ?? existingSeeker.phone;
+          // ADV9-JS P2-8: omitted phone kept the OLD number forever —
+          // after an account-phone change the public profile published
+          // a number that is no longer the account's (the binding this
+          // endpoint exists to enforce). Rebind to the account number;
+          // no account number = no public number.
+          existingSeeker.phone =
+            phone ??
+            (me?.phone ? normalizeEgyptianPhone(me.phone) : (null as never));
           if (dto.area !== undefined) existingSeeker.area = dto.area;
           existingSeeker.notes = dto.note ?? dto.notes ?? existingSeeker.notes;
           existingSeeker.expiresAt = new Date(
@@ -1796,7 +1874,7 @@ export class JobsService {
             seekersRepo.create({
               userId: user.id,
               name: seekerName,
-              title,
+              title: title ?? 'باحث عن عمل',
               specialization: dto.specialization,
               experience: dto.experience,
               phone,
@@ -2011,11 +2089,17 @@ export class JobsService {
         'طلب التقديم اتغيّر أو اتسحب — حدّث الصفحة وحاول تاني',
       );
     const saved = { ...a, status: dto.status };
-    await this.log(user.id, 'job_application.status_changed', 'job_application', id, {
-      from: a.status,
-      to: dto.status,
-      jobId: j.id,
-    }).catch(() => undefined);
+    await this.log(
+      user.id,
+      'job_application.status_changed',
+      'job_application',
+      id,
+      {
+        from: a.status,
+        to: dto.status,
+        jobId: j.id,
+      },
+    ).catch(() => undefined);
     // F32 (notifs-matrix): the employer changing an application's
     // review status created NO notification (known open hook S4-D07)
     // — the applicant only learned by re-opening his list. Tell him
@@ -2189,7 +2273,10 @@ export class JobsController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ) {
-    return this.svc.listSeekers(specialization, u, { limit, offset });
+    return this.svc.listSeekers(scalarQueryParam(specialization, 'التخصص'), u, {
+      limit,
+      offset,
+    });
   }
   /** The caller's own applications (job title + company attached). */
   @UseGuards(JwtAuthGuard, PermissionsGuard)
