@@ -23,8 +23,7 @@ function match(r: Row, where: Row): boolean {
       const op = v as { _type: string; _value?: unknown };
       if (op._type === 'isNull') return r[k] == null;
       if (op._type === 'not') return r[k] !== op._value;
-      if (op._type === 'lessThan')
-        return Number(r[k]) < Number(op._value);
+      if (op._type === 'lessThan') return Number(r[k]) < Number(op._value);
       if (op._type === 'moreThan')
         return (
           new Date(r[k] as string).getTime() >
@@ -208,14 +207,12 @@ describe('re-register unverified (select:false passwordHash)', () => {
   });
 
   it('phone: same name+password re-issues a code, never throws', async () => {
-    const { svc, otpsRepo } = makeSvc([
-      await unverifiedUser({ email: null }),
-    ]);
+    const { svc, otpsRepo } = makeSvc([await unverifiedUser({ email: null })]);
     const r = await svc.register({
       fullName: NAME,
       phone: '01012345670',
       password: PW,
-    } as never);
+    });
     expect(r.id).toBe('u-unverified');
     const row = otpsRepo.rows[otpsRepo.rows.length - 1];
     expect(row.pendingPasswordHash ?? null).toBeNull();
