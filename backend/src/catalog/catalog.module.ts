@@ -8955,6 +8955,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
+  /** VGATE PG proof (2026-12-22): a corrupt non-UUID categoryId
+   *  must fail the public gate closed (404/empty like the SQL
+   *  paths), never a Postgres uuid-cast 500. Only 22P02 is
+   *  swallowed; real DB errors still surface. */
+  private async gateCategoryRow(categoryId: string | null | undefined) {
+    if (!categoryId) return null;
+    try {
+      return await this.cats.findOne({ where: { id: categoryId } });
+    } catch (e) {
+      if ((e as { code?: string })?.code === '22P02') return null;
+      throw e;
+    }
+  }
+
   /** ADV5 catalog P2-4: who may read a non-approved vendor's
    *  products — owner, admin, scoped staff (vendors.view) and
    *  team members granted products.view on THIS vendor. */
@@ -8993,16 +9007,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
      * vendor-side check short-circuits; the SQL gate below applies
      * the per-product section before LIMIT. */
     if (!privileged) {
-      const cat = v.categoryId
-        ? await this.cats.findOne({ where: { id: v.categoryId } })
-        : null;
+      const cat = await this.gateCategoryRow(v.categoryId);
       if (
         !publicProductVisible(
           { categoryId: v.categoryId },
           v,
           cat,
           cat,
-          dayStr(new Date())!,
+          cairoDayStr(new Date())!,
         )
       )
         return [];
@@ -9134,14 +9146,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // own section, which this path never checked). Privileged
     // owner/admin/scoped readers keep panel visibility.
     if (v && !privileged) {
-      const cat = v.categoryId
-        ? await this.cats.findOne({ where: { id: v.categoryId } })
-        : null;
+      const cat = await this.gateCategoryRow(v.categoryId);
       const prodCat =
         p.categoryId && p.categoryId !== v.categoryId
-          ? await this.cats.findOne({ where: { id: p.categoryId } })
+          ? await this.gateCategoryRow(p.categoryId)
           : cat;
-      if (!publicProductVisible(p, v, cat, prodCat, dayStr(new Date())!))
+      if (!publicProductVisible(p, v, cat, prodCat, cairoDayStr(new Date())!))
         throw new NotFoundException('المنتج غير موجود');
     }
     const [flagged] = await this.attachProductFlags(

@@ -99,24 +99,62 @@ export function publicProductVisibilitySql(
 ): string {
   const p = productAlias;
   const v = vendorAlias;
+  const pt = `${v}."pendingTerms"`;
+  // VGATE PG proof (2026-12-22): the business day is Cairo on both
+  // sides — JS callers pass cairoDayStr, so SQL must not use the
+  // session CURRENT_DATE (UTC on the hosted DB hid/showed rows for
+  // ~2h after Cairo midnight, and any session TZ could flip it).
+  const cairoToday = `(now() AT TIME ZONE 'Africa/Cairo')::date`;
+  // JS Number(raw ?? 0) || 0 semantics for corrupt jsonb amounts:
+  // number as-is, boolean 1/0, string parsed like JS (trim, sign,
+  // exponent, .5, hex, Infinity; garbage/empty = 0), single-element
+  // array unwraps, object/multi-element = NaN = 0. The old regex
+  // read '1e2'/' 100 '/true/[100] as 0, so SQL showed fee-paused
+  // vendors that getProduct/favorites hid.
+  const parseText = (t: string) =>
+    `(CASE WHEN btrim(${t}) = '' THEN 0 ` +
+    `WHEN btrim(${t}) IN ('Infinity', '+Infinity') THEN '1e100'::numeric ` +
+    `WHEN btrim(${t}) = '-Infinity' THEN '-1e100'::numeric ` +
+    `WHEN btrim(${t}) ~ '^[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$' ` +
+    `THEN btrim(${t})::numeric ` +
+    `WHEN btrim(${t}) ~ '^0[xX][0-9a-fA-F]{1,8}$' ` +
+    `THEN (('x' || lpad(substr(btrim(${t}), 3), 8, '0'))::bit(32)::bigint)::numeric ` +
+    `ELSE 0 END)`;
+  const scalarNum = (j: string) =>
+    `(CASE jsonb_typeof(${j}) ` +
+    `WHEN 'number' THEN (${j} #>> '{}')::numeric ` +
+    `WHEN 'boolean' THEN CASE WHEN (${j} #>> '{}') = 'true' THEN 1 ELSE 0 END ` +
+    `WHEN 'string' THEN ${parseText(`(${j} #>> '{}')`)} ` +
+    `ELSE 0 END)`;
   const num = (key: string) =>
-    `(CASE WHEN ${v}."pendingTerms"->>'${key}' ~ '^-?[0-9]+(\\.[0-9]+)?$' ` +
-    `THEN (${v}."pendingTerms"->>'${key}')::numeric ELSE 0 END)`;
+    `(CASE WHEN jsonb_typeof(${pt}->'${key}') = 'array' ` +
+    `AND jsonb_array_length(${pt}->'${key}') = 1 ` +
+    `THEN ${scalarNum(`${pt}->'${key}'->0`)} ` +
+    `ELSE ${scalarNum(`${pt}->'${key}'`)} END)`;
+  // normalizePendingTerms scalarDateText: string/number/boolean
+  // become text (0 -> '0', false -> 'false', both truthy), empty
+  // string/object/array/missing become absent. The old IS NOT NULL
+  // read agreedAt:'' and agreedAt:{} as agreed+paid (completed).
+  const scalarPresent = (key: string) =>
+    `(jsonb_typeof(${pt}->'${key}') IN ('string', 'number', 'boolean') ` +
+    `AND (${pt}->>'${key}') <> '')`;
+  const effectiveDue =
+    `(${scalarPresent('effectiveDate')} ` +
+    `AND left(${pt}->>'effectiveDate', 10) <= ${cairoToday}::text)`;
   const feeChangePause =
     `NOT (${v}."activationState" = 'active' ` +
-    `AND ${v}."pendingTerms"->>'kind' = 'fee_change' ` +
-    `AND ${v}."pendingTerms"->>'effectiveDate' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' ` +
-    `AND left(${v}."pendingTerms"->>'effectiveDate', 10) <= CURRENT_DATE::text ` +
+    `AND ${pt}->>'kind' = 'fee_change' ` +
+    `AND ${effectiveDue} ` +
     `AND (${num('amountMonthly')} > 0 OR ${num('commissionPercent')} > 0) ` +
-    `AND NOT (${v}."pendingTerms"->>'agreedAt' IS NOT NULL ` +
+    `AND NOT (${scalarPresent('agreedAt')} ` +
     `AND (${num('amountMonthly')} <= 0 ` +
-    `OR ${v}."pendingTerms"->>'paidConfirmedAt' IS NOT NULL)))`;
+    `OR ${scalarPresent('paidConfirmedAt')})))`;
   return (
     `${v}.status = 'approved' ` +
     `AND COALESCE(${v}."activityFrozen", false) = false ` +
     `AND (${v}."activationState" IS NULL OR ${v}."activationState" = 'active' ` +
     `OR (${v}."activationState" = 'trial' AND ${v}."trialEndsAt" IS NOT NULL ` +
-    `AND ${v}."trialEndsAt" >= CURRENT_DATE)) ` +
+    `AND ${v}."trialEndsAt" >= ${cairoToday})) ` +
     `AND ${feeChangePause} ` +
     `AND EXISTS (SELECT 1 FROM categories c ` +
     `WHERE c.id::text = ${v}."categoryId"::text ` +

@@ -40,7 +40,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, EntityManager } from 'typeorm';
 import { IsIn, IsString, MaxLength } from 'class-validator';
 import { Favorite, Vendor, Product, VendorStatus, Category } from '../entities';
-import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { presentProductImage } from '../product-contract';
 import {
@@ -83,16 +83,35 @@ export class FavoritesService {
 
   private async categoryRow(categoryId: string | null | undefined) {
     if (!categoryId || !this.cats) return null; // fail closed
-    return this.cats.findOne({ where: { id: categoryId } });
+    try {
+      return await this.cats.findOne({ where: { id: categoryId } });
+    } catch (e) {
+      // Corrupt non-UUID categoryId: fail closed, never a uuid-cast
+      // 500 (VGATE PG proof 2026-12-22). Real DB errors surface.
+      if ((e as { code?: string })?.code === '22P02') return null;
+      throw e;
+    }
   }
   private async categoryById(
     ids: Array<string | null | undefined>,
   ): Promise<Map<string, Category>> {
     const uniq = [...new Set(ids.filter((id): id is string => !!id))];
     if (!uniq.length || !this.cats) return new Map();
-    const cats = await this.cats.find({
-      where: uniq.map((id) => ({ id })),
-    });
+    let cats: Category[];
+    try {
+      cats = await this.cats.find({
+        where: uniq.map((id) => ({ id })),
+      });
+    } catch (e) {
+      // One corrupt non-UUID categoryId must not 500 the whole
+      // list: retry with UUID-shaped ids only (the corrupt row
+      // then simply has no category and fails the gate closed).
+      if ((e as { code?: string })?.code !== '22P02') throw e;
+      const uuidOnly = uniq.filter((id) => UUID_RE.test(id));
+      cats = uuidOnly.length
+        ? await this.cats.find({ where: uuidOnly.map((id) => ({ id })) })
+        : [];
+    }
     return new Map(cats.map((c) => [c.id, c]));
   }
 
@@ -117,7 +136,7 @@ export class FavoritesService {
         !publicVendorVisible(
           v,
           await this.categoryRow(v.categoryId),
-          dayStr(new Date())!,
+          cairoDayStr(new Date())!,
           { allowPending: true },
         )
       )
@@ -135,7 +154,7 @@ export class FavoritesService {
         p.categoryId && p.categoryId !== v.categoryId
           ? await this.categoryRow(p.categoryId)
           : vCat;
-      if (!publicProductVisible(p, v, vCat, pCat, dayStr(new Date())!))
+      if (!publicProductVisible(p, v, vCat, pCat, cairoDayStr(new Date())!))
         throw new NotFoundException('المنتج غير موجود');
     }
     return { vendorId: p.vendorId };
@@ -267,7 +286,7 @@ export class FavoritesService {
       ...[...vendorById.values()].map((v) => v.categoryId),
       ...products.map((p) => p.categoryId),
     ]);
-    const today = dayStr(new Date())!;
+    const today = cairoDayStr(new Date())!;
     const privilegedFor = (v: Vendor | undefined): boolean =>
       !!v && !!caller && (caller.role === 'admin' || v.ownerId === caller.id);
     const vendorVisible = (v: Vendor | undefined): boolean => {
