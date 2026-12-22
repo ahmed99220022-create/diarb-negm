@@ -46,10 +46,16 @@ function fakeRepo() {
 // Shared mutable store so findOne/find see the same rows.
 const fakeRepoStore: { rows: SubRow[] } = { rows: [] };
 
+// p256dh is the P-256 generator point (on-curve, 65 bytes): since
+// run5 (41e588c9) subscribe() rejects off-curve/truncated keys 400,
+// so fixtures must be real points. Attacker keys below are likewise
+// valid-but-different (2G / another 16-byte auth) so the D-5 403
+// proof-of-possession path — not the 400 key gate — is exercised.
 const SUB = {
   endpoint: 'https://fcm.googleapis.com/fcm/send/test-endpoint-1',
   keys: {
-    p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
+    p256dh:
+      'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU',
     auth: 'tBHItJI5svbpez7KI4CCXg',
   },
 };
@@ -191,7 +197,8 @@ describe('PushService (R55 VAPID web push)', () => {
       svc.subscribe('attacker', {
         endpoint: SUB.endpoint,
         keys: {
-          p256dh: 'BAttackerKeyAttackerKeyAttackerKeyAttackerKey12',
+          p256dh:
+            'BHzyexiNA09-ilI4AwS1GsPAiWnid_IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E',
           auth: SUB.keys.auth,
         },
       }),
@@ -215,7 +222,7 @@ describe('PushService (R55 VAPID web push)', () => {
     await expect(
       svc.subscribe('attacker', {
         endpoint: SUB.endpoint,
-        keys: { p256dh: SUB.keys.p256dh, auth: 'attackerAuthSecret00' },
+        keys: { p256dh: SUB.keys.p256dh, auth: 'BwcHBwcHBwcHBwcHBwcHBw' },
       }),
     ).rejects.toMatchObject({ status: 403 });
     expect(fakeRepoStore.rows[0].userId).toBe('victim');

@@ -108,11 +108,32 @@ export class PushKeysDto {
  *  background («Public key is not valid for specified curve») with
  *  the user believing push was on. Validate at subscribe time:
  *  p256dh must be a 65-byte uncompressed P-256 point ON the curve
- *  and auth a 16-byte secret (RFC 8291), both base64url. */
+ *  and auth a 16-byte secret (RFC 8291), both base64url.
+ *
+ *  Buffer.from(..., 'base64url') silently IGNORES characters outside
+ *  the alphabet, so `<valid key>!!!` (or with embedded whitespace)
+ *  decoded to the right bytes, was stored verbatim, and could fail
+ *  again at send time — the same silent-failure class. Require a
+ *  canonical spelling: optional trailing padding, and the unpadded
+ *  text must round-trip exactly in base64url or standard base64
+ *  (the +/ spelling pushKeysMatch already treats as the same key). */
+function decodeCanonicalBase64(value: string): Buffer | null {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return null;
+  const unpadded = value.replace(/=+$/, '');
+  const buf = Buffer.from(unpadded, 'base64url');
+  if (
+    buf.toString('base64url') !== unpadded &&
+    buf.toString('base64').replace(/=+$/, '') !== unpadded
+  )
+    return null;
+  return buf;
+}
+
 export function isValidPushKeys(p256dh: string, auth: string): boolean {
   try {
-    const pub = Buffer.from(p256dh, 'base64url');
-    const secret = Buffer.from(auth, 'base64url');
+    const pub = decodeCanonicalBase64(p256dh);
+    const secret = decodeCanonicalBase64(auth);
+    if (!pub || !secret) return false;
     if (pub.length !== 65 || pub[0] !== 0x04 || secret.length !== 16)
       return false;
     createPublicKey({

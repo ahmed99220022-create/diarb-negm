@@ -201,7 +201,8 @@ describe('push down / unconfigured', () => {
     id: `s${i}`,
     userId: 'u1',
     endpoint: `https://fcm.googleapis.com/fcm/send/ep-${i}`,
-    p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
+    p256dh:
+      'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU',
     auth: 'tBHItJI5svbpez7KI4CCXg',
   });
 
