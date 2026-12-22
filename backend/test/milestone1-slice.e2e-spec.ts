@@ -146,18 +146,41 @@ describe('Milestone 1 slice', () => {
 
     // Confirm requires the preview fingerprint + idempotency key
     // (EX-P1-1/P1-2): bare confirm is a deliberate 400.
-    const bare = await upload(`/vendors/${vendor.id}/products/import`, owner.token, 'm1.csv', csv);
+    const bare = await upload(
+      `/vendors/${vendor.id}/products/import`,
+      owner.token,
+      'm1.csv',
+      csv,
+    );
     expect(bare.status).toBe(400);
-    const confirmFields = (pv: any, key: string) => ({
-      mapping: JSON.stringify(Object.fromEntries(
-        Object.entries(pv.body.mapping).map(([f, m]: [string, any]) => [f, m.column]))),
+    type PreviewBody = {
+      mapping: Record<string, { column: number }>;
+      rows: Array<{ row: number; status: string }>;
+      fingerprint: string;
+    };
+    const confirmFields = (
+      pv: { body: PreviewBody },
+      key: string,
+    ): Record<string, string> => ({
+      mapping: JSON.stringify(
+        Object.fromEntries(
+          Object.entries(pv.body.mapping).map(([f, m]) => [f, m.column]),
+        ),
+      ),
       duplicateStrategy: 'allow',
-      onlyRows: JSON.stringify(pv.body.rows.filter((r: any) => r.status === 'valid').map((r: any) => r.row)),
+      onlyRows: JSON.stringify(
+        pv.body.rows.filter((r) => r.status === 'valid').map((r) => r.row),
+      ),
       fingerprint: pv.body.fingerprint,
       idempotencyKey: key,
     });
-    const imp = await upload(`/vendors/${vendor.id}/products/import`, owner.token, 'm1.csv', csv,
-      confirmFields(prev, `m1-import-${Date.now()}`));
+    const imp = await upload(
+      `/vendors/${vendor.id}/products/import`,
+      owner.token,
+      'm1.csv',
+      csv,
+      confirmFields(prev, `m1-import-${Date.now()}`),
+    );
     expect([200, 201]).toContain(imp.status);
     log('import', JSON.stringify({ created: imp.body.createdCount, failed: imp.body.failedCount }));
     expect(imp.body.createdCount).toBe(2);
@@ -175,15 +198,29 @@ describe('Milestone 1 slice', () => {
 
     // second batch then undo it (step 11)
     const csv2 = [headers, 'عسل طبيعي,300,,وصف عسل,محدودة,7,عبوة,,,,نعم,,,'].join('\n');
-    const prev2 = await upload(`/vendors/${vendor.id}/products/import/preview`, owner.token, 'm1b.csv', csv2);
+    const prev2 = await upload(
+      `/vendors/${vendor.id}/products/import/preview`,
+      owner.token,
+      'm1b.csv',
+      csv2,
+    );
     expect([200, 201]).toContain(prev2.status);
-    const imp2 = await upload(`/vendors/${vendor.id}/products/import`, owner.token, 'm1b.csv', csv2,
-      confirmFields(prev2, `m1-import2-${Date.now()}`));
+    const imp2 = await upload(
+      `/vendors/${vendor.id}/products/import`,
+      owner.token,
+      'm1b.csv',
+      csv2,
+      confirmFields(prev2, `m1-import2-${Date.now()}`),
+    );
     expect([200, 201]).toContain(imp2.status);
     expect(imp2.body.createdCount).toBe(1);
     // Undo binds to the server-recorded batchId, not free product ids.
-    const undo = await req('POST', `/vendors/${vendor.id}/products/import/undo`, owner.token,
-      { batchId: imp2.body.batchId });
+    const undo = await req(
+      'POST',
+      `/vendors/${vendor.id}/products/import/undo`,
+      owner.token,
+      { batchId: imp2.body.batchId },
+    );
     expect([200, 201]).toContain(undo.status);
     expect(undo.body.deletedCount).toBe(1);
     log('undo', JSON.stringify(undo.body).slice(0, 300));
