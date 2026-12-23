@@ -9924,11 +9924,34 @@ export class CommerceService {
             `المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`,
           );
       }
+      // W2 (stock verify2) — capture every net stock transition from
+      // the LOCKED row inside this transaction, exactly like
+      // restoreOrderStock/deleteOrder capture theirs: a restock by
+      // edit (0 → >0) must notify «notify me» watchers and a sell-out
+      // by edit (>0 → 0) must stamp a fresh lastStockoutAt event, or
+      // the next restock compares against the previous cycle's event
+      // and stays silent. The sell-out stamp rides this same save
+      // (createOrder's pattern); noteStockChange fires post-commit
+      // below — inside the transaction it would read the uncommitted
+      // row through its own repository and block on this row's lock.
+      const stockChanges: Array<{
+        id: string;
+        oldStock: number;
+        available: boolean;
+      }> = [];
       for (const pid of [...netDeltaByProduct.keys()].sort()) {
         const net = netDeltaByProduct.get(pid)!;
         const p = lockedProducts.get(pid);
         if (!p || net === 0) continue;
-        p.stock = Math.round((Number(p.stock) - net) * 1000) / 1000;
+        const oldStock = Number(p.stock);
+        p.stock = Math.round((oldStock - net) * 1000) / 1000;
+        if (!isOpenQuantity(p) && p.isAvailable && oldStock > 0 && p.stock === 0)
+          p.lastStockoutAt = new Date();
+        stockChanges.push({
+          id: pid,
+          oldStock,
+          available: p.isAvailable,
+        });
         await tx.save(p);
       }
       // استبدال البنود: حذف القديم كله وإدخال الجديد بأسعار الخادم.
@@ -10030,8 +10053,25 @@ export class CommerceService {
           note: `العميل عدّل الطلب — الإجمالي من ${lockedOldTotal} إلى ${Number(orderInTx.total)} جنيه`,
         }),
       );
-      return { order: orderInTx, subtotal, discount, oldTotal: lockedOldTotal };
+      return {
+        order: orderInTx,
+        subtotal,
+        discount,
+        oldTotal: lockedOldTotal,
+        stockChanges,
+      };
     });
+    // W2 — post-commit stock hook (same path as cancel/delete-order/
+    // catalog edit): restock notifies watchers once per stockout
+    // event, sell-out re-stamps the event. Best-effort, never breaks
+    // the edit that already committed.
+    for (const r of updated.stockChanges) {
+      try {
+        await this.stockWatch.noteStockChange(r.id, r.oldStock, r.available);
+      } catch {
+        /* best effort */
+      }
+    }
     // Orders-extra P2-4: edited content voids a pending partial
     // offer priced on the old basket.
     await this.voidPendingPartialOffer(o.id);

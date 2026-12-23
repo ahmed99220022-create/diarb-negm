@@ -205,6 +205,10 @@ import {
 } from '../legacy-destructive-confirm';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
+import {
+  StockWatchModule,
+  StockWatchService,
+} from '../stock-watch/stock-watch.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
 // Fix round 15 follow-up (B15-6) — the permission map/array
 // conversion lives in a dependency-free module so the jest unit
@@ -543,6 +547,12 @@ export class AdminService {
     // Optional so manual spec constructions keep working; Nest
     // injects it via MailModule in AdminModule imports.
     @Optional() private mailer?: MailerService,
+    // W2 (stock verify2): deleteUser returns the deleted user's
+    // reserved stock — that restock must notify other watchers via
+    // the same noteStockChange path as cancel/delete-order. Optional
+    // so manual spec constructions keep working; Nest injects it via
+    // StockWatchModule in AdminModule imports.
+    @Optional() private stockWatch?: StockWatchService,
   ) {}
 
   /** Fix round 15 follow-up (B15-2/B15-6) — these powers are the
@@ -2819,6 +2829,14 @@ export class AdminService {
       const allOrderIds: string[] = [];
       const allBookingIds: string[] = [];
       const allViewingIds: string[] = [];
+      // W2 — stock this delete returns to other vendors' products,
+      // captured inside the transaction (RETURNING), notified
+      // post-commit below like restoreOrderStock does.
+      const restocked: Array<{
+        id: string;
+        oldStock: number;
+        available: boolean;
+      }> = [];
       await this.ds.transaction(async (tx) => {
         // Fix round 17 — the 409 guard, first inside the transaction:
         // another customer's LIVE order (any status except cancelled /
@@ -2999,14 +3017,27 @@ export class AdminService {
           // out of scope here, and the grouped UPDATE preserves it
           // rather than silently changing it).
           const grouped = await tx.query<{ productId: string; qty: string }[]>(
-            'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) AND COALESCE("quantityType", \'limited\') <> \'open\' GROUP BY "productId"',
+            'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) AND COALESCE("quantityType", \'limited\') <> \'open\' GROUP BY "productId" ORDER BY "productId"',
             [myOrderIds],
           );
           for (const row of grouped) {
-            await tx.query(
-              'UPDATE products SET stock = stock + $1 WHERE id = $2',
-              [Number(row.qty), row.productId],
+            const qty = Number(row.qty);
+            const rows = returningRows<{
+              stock: number;
+              isAvailable: boolean;
+            }>(
+              await tx.query(
+                'UPDATE products SET stock = stock + $1 WHERE id = $2 RETURNING stock, "isAvailable"',
+                [qty, row.productId],
+              ),
             );
+            if (rows.length) {
+              restocked.push({
+                id: row.productId,
+                oldStock: Number(rows[0].stock) - qty,
+                available: rows[0].isAvailable,
+              });
+            }
           }
           bump(
             'orderItems',
@@ -3806,6 +3837,24 @@ export class AdminService {
           );
         bump('users', (await tx.getRepository(User).delete({ id })).affected);
       });
+      // W2 — post-commit restock hook: watchers of a sold-out product
+      // whose stock this delete returned get their one notification
+      // (products deleted with his own vendors resolve to no row and
+      // no-op inside noteStockChange). Best-effort, never breaks the
+      // delete that already committed.
+      if (this.stockWatch) {
+        for (const r of restocked) {
+          try {
+            await this.stockWatch.noteStockChange(
+              r.id,
+              r.oldStock,
+              r.available,
+            );
+          } catch {
+            /* best effort */
+          }
+        }
+      }
       const actor = await this.users.findOne({ where: { id: admin.id } });
       await this.audit.save(
         this.audit.create({
@@ -8375,6 +8424,7 @@ export class AdminController {
     MailModule,
     PeopleModule,
     CatalogModule,
+    StockWatchModule,
     ResetModule,
     TypeOrmModule.forFeature([
       RoleEntity,
