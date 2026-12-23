@@ -473,33 +473,34 @@ export class SettlementsService {
     const settledCardByKey = new Map<string, number>();
     const sessionKeyById = new Map<string, string>();
     let cardSessions: CardGatewayCheckoutSession[] = [];
-    try {
-      const refIds = [...orders.map((o) => o.id), ...bookings.map((b) => b.id)];
-      cardSessions = refIds.length
-        ? await tx.getRepository(CardGatewayCheckoutSession).find({
-            where: { referenceId: In(refIds) },
-          })
-        : [];
-      for (const cs of cardSessions) {
-        if (cs.purpose !== 'order' && cs.purpose !== 'booking') continue;
-        const k = `${cs.purpose === 'order' ? 'o' : 'b'}:${cs.referenceId}`;
-        sessionKeyById.set(cs.id, k);
-        // Adv4 P2-10: a card balance settled in February is not
-        // January money — held sessions obey the same paidAt
-        // cutoff as their parent (in-flight/dispute deductions
-        // below stay whenever, they only protect).
-        if (
-          cs.settlementStatus === 'settled' &&
-          within(cs.paidAt ?? cs.settledAt ?? cs.createdAt)
-        )
-          settledCardByKey.set(
-            k,
-            (settledCardByKey.get(k) ?? 0) + Number(cs.amountMinor ?? 0),
-          );
-      }
-    } catch {
-      /* table absent in a legacy fake — paidOnline cap still applies */
-      cardSessions = [];
+    // Fail-closed: a session-fetch/row error must abort the
+    // calculation (caller's transaction rolls back). Swallowing
+    // it paid the full paidOnline cap with no settled-session
+    // cap and skipped in-flight/dispute deductions; a partial
+    // row failure also left the maps populated while
+    // cardSessions was reset, an inconsistent half-state.
+    const refIds = [...orders.map((o) => o.id), ...bookings.map((b) => b.id)];
+    cardSessions = refIds.length
+      ? await tx.getRepository(CardGatewayCheckoutSession).find({
+          where: { referenceId: In(refIds) },
+        })
+      : [];
+    for (const cs of cardSessions) {
+      if (cs.purpose !== 'order' && cs.purpose !== 'booking') continue;
+      const k = `${cs.purpose === 'order' ? 'o' : 'b'}:${cs.referenceId}`;
+      sessionKeyById.set(cs.id, k);
+      // Adv4 P2-10: a card balance settled in February is not
+      // January money — held sessions obey the same paidAt
+      // cutoff as their parent (in-flight/dispute deductions
+      // below stay whenever, they only protect).
+      if (
+        cs.settlementStatus === 'settled' &&
+        within(cs.paidAt ?? cs.settledAt ?? cs.createdAt)
+      )
+        settledCardByKey.set(
+          k,
+          (settledCardByKey.get(k) ?? 0) + Number(cs.amountMinor ?? 0),
+        );
     }
     for (const o of orders) {
       if (!within(o.paidAt ?? o.createdAt)) continue;
@@ -628,29 +629,28 @@ export class SettlementsService {
         amount,
       );
     }
-    try {
-      const sessionIds = cardSessions.map((cs) => cs.id);
-      if (sessionIds.length) {
-        const inFlight = await tx.getRepository(CardGatewayRefund).find({
-          where: {
-            checkoutSessionId: In(sessionIds),
-            status: In(['requested', 'pending']),
-          },
-        });
-        for (const r of inFlight) {
-          const key = sessionKeyById.get(r.checkoutSessionId);
-          if (key) addDeduction(key, round2(Number(r.amountMinor ?? 0) / 100));
-        }
-        const openDisputes = await tx.getRepository(CardGatewayDispute).find({
-          where: { checkoutSessionId: In(sessionIds), status: 'open' },
-        });
-        for (const d of openDisputes) {
-          const key = sessionKeyById.get(d.checkoutSessionId);
-          if (key) addDeduction(key, round2(Number(d.amountMinor ?? 0) / 100));
-        }
+    // Fail-closed, same as the session fetch above: swallowing
+    // a refund/dispute fetch error paid out without those
+    // deductions (and a refund error hid disputes entirely).
+    const sessionIds = cardSessions.map((cs) => cs.id);
+    if (sessionIds.length) {
+      const inFlight = await tx.getRepository(CardGatewayRefund).find({
+        where: {
+          checkoutSessionId: In(sessionIds),
+          status: In(['requested', 'pending']),
+        },
+      });
+      for (const r of inFlight) {
+        const key = sessionKeyById.get(r.checkoutSessionId);
+        if (key) addDeduction(key, round2(Number(r.amountMinor ?? 0) / 100));
       }
-    } catch {
-      /* tables absent in a legacy fake — settled rows still deduct */
+      const openDisputes = await tx.getRepository(CardGatewayDispute).find({
+        where: { checkoutSessionId: In(sessionIds), status: 'open' },
+      });
+      for (const d of openDisputes) {
+        const key = sessionKeyById.get(d.checkoutSessionId);
+        if (key) addDeduction(key, round2(Number(d.amountMinor ?? 0) / 100));
+      }
     }
     for (const [key, total] of [...deductByKey.entries()].sort()) {
       const held = heldByKey.get(key) ?? 0;
