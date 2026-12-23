@@ -31666,6 +31666,27 @@ export class CommerceService {
           `حجز ${b.bookingNumber}: المواعيد بتبدأ على الساعة الكاملة`,
         );
       }
+    } else if (r) {
+      // Doctor-dyn 2026-12-23: a doctor reschedule stays on the
+      // doctor's slot grid (workingFrom + k*slotMinutes) — the same
+      // grid createBooking (P2-1) and the waitlist enforce. Doctors
+      // were exempt here, so a move to 10:07 fragmented the day and
+      // its interval then hid from grid-keyed capacity/proposals.
+      // No working-hours window = applyRescheduleInTx refuses with
+      // the doctor-hours message, so only gate when a window exists.
+      const _dwh = workingHoursWindow(r);
+      if (
+        _dwh &&
+        !startAlignedToGrid(
+          minutesOf(newStart),
+          _dwh.slotMinutes,
+          minutesOf(_dwh.from),
+        )
+      ) {
+        throw new BadRequestException(
+          `حجز ${b.bookingNumber}: بداية الموعد لازم تكون على شبكة ${_dwh.slotMinutes} دقيقة من بداية الدوام`,
+        );
+      }
     }
     // مدة الحجز زي ما هي (ساعات الحجز × 60 للموارد، slotMinutes
     // للطبيب، 60 دقيقة للخدمة).

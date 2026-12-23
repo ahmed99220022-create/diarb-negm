@@ -200,4 +200,31 @@ describe('clinic emergency scheduling core', () => {
     });
     expect(moves[0]).not.toBeNull();
   });
+
+  it('doctor-dyn: off-grid existing booking blocks overlapping proposals', () => {
+    // A regroup/extra-slot booking at 12:10-12:40 on a 30m grid must
+    // block the 12:00 and 12:30 proposals, not hide behind its own
+    // off-grid start key.
+    const absence = validateAbsenceWindow(
+      {
+        startsAt: '2027-01-10T07:00:00.000Z', // 09:00 Cairo
+        endsAt: '2027-01-10T10:00:00.000Z', // 12:00 Cairo
+      },
+      's',
+      'w1',
+    );
+    const moves = proposeSequentialMoves({
+      affected: [
+        { id: 'b1', date: '2027-01-10', startTime: '10:00', durationMins: 30 },
+      ],
+      existing: [
+        { id: 'x', date: '2027-01-10', startTime: '12:10', durationMins: 30 },
+      ],
+      absence,
+      workingFrom: '09:00',
+      workingTo: '17:00',
+      slotMinutes: 30,
+    });
+    expect(moves[0]?.startTime).toBe('13:00');
+  });
 });

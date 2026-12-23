@@ -285,8 +285,18 @@ export function proposeSequentialMoves(args: {
   const horizon = Math.max(1, Math.min(90, args.horizonDays ?? 30));
   const occupied = new Map<string, number>();
   const key = (date: string, startMin: number) => `${date}@${startMin}`;
+  // Doctor-dyn 2026-12-23: consume GRID cells (anchored at
+  // workingFrom, the same grid proposals are searched on), not
+  // cells starting at the booking's own start. An off-grid booking
+  // (regroup/extra-slot, e.g. 12:10-12:40 on a 30m grid) used to
+  // occupy only key 12:10, so a 12:00 proposal overlapping it was
+  // offered as free — a double-book. Every grid cell the interval
+  // intersects is now consumed.
+  const anchor = minutes(args.workingFrom);
   const consume = (date: string, startMin: number, dur: number) => {
-    for (let t = startMin; t < startMin + dur; t += slot) {
+    const first =
+      anchor + Math.floor((startMin - anchor) / slot) * slot;
+    for (let t = first; t < startMin + dur; t += slot) {
       occupied.set(key(date, t), (occupied.get(key(date, t)) ?? 0) + 1);
     }
   };
