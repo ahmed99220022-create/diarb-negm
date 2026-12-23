@@ -26,6 +26,7 @@ import {
   subMoney,
   toPiasters,
   fromPiasters,
+  parsePiastersStrict,
 } from '../money';
 import { orderCollectedAmount } from '../refund-rules';
 
@@ -108,6 +109,44 @@ export function isCodPaymentMethod(method: string | null | undefined): boolean {
   return method === 'cash_on_delivery' || method === 'cash_on_site';
 }
 
+export type OrderMoneyException =
+  | 'INVALID_AMOUNT_DUE_NOW'
+  | 'INVALID_BALANCE_DUE'
+  | 'BALANCE_DUE_ZERO_CONTRADICTION'
+  | 'BALANCE_DUE_EXCEEDS_REMAINDER'
+  | 'PARTIAL_SUM_MISMATCH_STALE_BALANCE'
+  | 'REFUND_EXCEEDS_PAID'
+  | 'INVALID_REFUND'
+  | 'INVALID_TOTAL'
+  | 'REFUND_WITH_UNKNOWN_PAID'
+  | 'REFUNDED_WITHOUT_REFUND_AMOUNT'
+  | 'DEPOSIT_REFUNDED_BALANCE_STILL_DUE';
+
+/** decimal(10,2) ceiling in piasters — every order money column. */
+const MAX_ORDER_MONEY_PIASTERS = 9_999_999_999n;
+
+/** Strict money input for orderMoney: only a finite number or a plain
+ *  numeric string within decimal(10,2), >= 0. Anything else present
+ *  ('' / [] / true / NaN / Infinity / negative / above the column
+ *  ceiling / a positive sub-piaster value that would round to 0) is
+ *  corrupt — never coerced by Number() into invented money, and a
+ *  sub-piaster deposit never masquerades as the untracked C/G zero.
+ *  Absent (null/undefined) is distinct from corrupt. */
+function strictOrderMoney(v: unknown): {
+  state: 'absent' | 'valid' | 'invalid';
+  value: number;
+} {
+  if (v == null) return { state: 'absent', value: 0 };
+  if (typeof v !== 'number' && typeof v !== 'string')
+    return { state: 'invalid', value: 0 };
+  const p = parsePiastersStrict(v);
+  if (p === null || p < 0n || p > MAX_ORDER_MONEY_PIASTERS)
+    return { state: 'invalid', value: 0 };
+  if (p === 0n && /[1-9\u0661-\u0669]/.test(String(v)))
+    return { state: 'invalid', value: 0 };
+  return { state: 'valid', value: fromPiasters(p) };
+}
+
 /** أرقام المال لسطر طلب واحد (كلها جنيه، رقمين عشريين كحد أقصى).
  *  - paid: مال التاجر المؤكد استلامه فقط — paymentStatus 'paid' يعطي
  *    total؛ وCOD المدفوع نقدًا عند التسليم يعطي total عندما يصبح
@@ -169,7 +208,27 @@ export interface LineMoney {
   paidOnline?: number;
   paidCash?: number;
   holdOnline?: number;
-  holdCash?: number; /** صافي مبيعات السطر = مدفوع − مسترد (رصيد مبيعات التاجر لهذا
+  holdCash?: number;
+  /** orderMoney tracked-deposit additions (all additive): hold whose
+   *  balance method is not proven by a split snapshot — never
+   *  invented as online/cash. holdOnline+holdCash+holdUnknownMethod
+   *  = hold for every orderMoney row. */
+  holdUnknownMethod?: number;
+  /** Tracked deposit above the (shrunken/zero) total, still owed to
+   *  the customer after any refund allocated to it first. Its
+   *  destination (refund vs wallet credit) is Ahmed/Hassan's open
+   *  decision — shown here, not directed. */
+  depositSurplusLiability?: number;
+  /** total - paid - hold in tracked scope: money with no bucket,
+   *  shown instead of hidden or invented as a receivable. */
+  unbucketedBalance?: number;
+  /** Refund above the tracked paid amount (after surplus). */
+  excessRefund?: number;
+  /** false only when a present amountDueNow is corrupt, so the paid
+   *  amount is genuinely unknown (paid/netSales/commission = 0). */
+  paidKnown?: boolean;
+  exceptions?: OrderMoneyException[];
+  /** صافي مبيعات السطر = مدفوع − مسترد (رصيد مبيعات التاجر لهذا
    *  السطر؛ قد يكون سالبًا لو زادت المرتجعات عن المبيعات في الفترة). */
   netSales: number;
 }
@@ -186,25 +245,123 @@ export interface LineMoney {
 // فينزل صافي مبيعاته إلى سالب المبلغ بدل صفر). صافي المبيعات
 // netSales = paid − refunded.
 export function orderMoney(o: OrderMoneyInput): LineMoney {
-  const total = round2(o.total);
-  const subtotal = round2(o.subtotal);
-  const fee = Math.max(0, round2(o.cashOnDeliveryFee));
-  // Legacy sign-flipped refund/fee rows must never inflate net/gross.
-  const refunded = Math.max(0, round2(o.approvedRefundAmount));
+  const exceptions: OrderMoneyException[] = [];
+  // F5: a corrupt total/subtotal/paidTotal (negative, NaN, Infinity,
+  // above decimal(10,2)) never leaks negative/NaN money — it is
+  // zeroed and flagged. App write paths cannot store these (decimal
+  // (10,2) NOT NULL + CHECK >= 0); this is the pure-function guard.
+  const totalP = strictOrderMoney(o.total);
+  const subtotalP = strictOrderMoney(o.subtotal);
+  const paidTotalP =
+    o.paidTotal == null ? null : strictOrderMoney(o.paidTotal);
+  if (
+    totalP.state === 'invalid' ||
+    subtotalP.state === 'invalid' ||
+    paidTotalP?.state === 'invalid'
+  )
+    exceptions.push('INVALID_TOTAL');
+  const total = totalP.state === 'valid' ? totalP.value : 0;
+  const subtotal = subtotalP.state === 'valid' ? subtotalP.value : 0;
+  const feeP = strictOrderMoney(o.cashOnDeliveryFee);
+  const fee = feeP.state === 'valid' ? feeP.value : 0;
+  // F1/F5/F6: a corrupt refund ('' / NaN / Infinity / negative /
+  // above the column ceiling) is flagged and treated as 0 — it never
+  // silently vanishes into netSales nor leaks a non-finite excess.
+  const refundP = strictOrderMoney(o.approvedRefundAmount);
+  if (refundP.state === 'invalid') exceptions.push('INVALID_REFUND');
+  const refunded = refundP.state === 'valid' ? refundP.value : 0;
+  if (o.paymentStatus === 'refunded' && refundP.state === 'valid' && refunded === 0)
+    exceptions.push('REFUNDED_WITHOUT_REFUND_AMOUNT');
   const sold = isSoldOrderStatus(o.status);
   const cod = isCodPaymentMethod(o.paymentMethod);
-  const grossReceived = round2(o.paidTotal ?? total);
+  const grossReceived =
+    paidTotalP == null
+      ? total
+      : paidTotalP.state === 'valid'
+        ? paidTotalP.value
+        : 0;
   const split =
     o.paymentModeSnapshot === 'split_cash' ||
     o.paymentModeSnapshot === 'split_online';
+  // F1: present-but-corrupt amountDueNow (sub-piaster, '', [], true,
+  // NaN, Infinity, negative, above ceiling) is corruption, not the
+  // untracked-deposit C/G case. amountDueNow = 0 / null stays C/G
+  // byte-identical to legacy pending Ahmed/Hassan's decision.
+  const dueP = strictOrderMoney(o.amountDueNow);
+  const dueInvalid = dueP.state === 'invalid';
+  const dueNowTracked = dueP.state === 'valid' ? dueP.value : 0;
+  const balP = strictOrderMoney(o.balanceDue);
+  // Tracked-deposit scope: partially_paid before delivery, or
+  // refunded before delivery in ANY order status (F4: approveRefund
+  // and card full-refund mark 'refunded' without cancelling, so
+  // refunded+confirmed is reachable and must not phantom-net).
+  // Delivered rows stay legacy (balance-collection policy open);
+  // corruption there is still flagged below.
+  const trackedDepositState =
+    o.status !== 'delivered' &&
+    (o.paymentStatus === 'partially_paid' ||
+      o.paymentStatus === 'refunded');
+  const holdBuckets = (hold: number) => ({
+    holdOnline: o.paymentModeSnapshot === 'split_online' ? hold : 0,
+    holdCash: o.paymentModeSnapshot === 'split_cash' ? hold : 0,
+    holdUnknownMethod: split ? 0 : hold,
+  });
+  if (trackedDepositState && dueInvalid) {
+    exceptions.push('INVALID_AMOUNT_DUE_NOW');
+    if (balP.state === 'invalid') exceptions.push('INVALID_BALANCE_DUE');
+    // F3: a stale balance above the total is flagged, and the hold
+    // is capped — no receivable is invented beyond the total.
+    if (balP.state === 'valid' && balP.value > total)
+      exceptions.push('BALANCE_DUE_EXCEEDS_REMAINDER');
+    if (refunded > 0) exceptions.push('REFUND_WITH_UNKNOWN_PAID');
+    const hold =
+      o.status === 'cancelled' || balP.state !== 'valid'
+        ? 0
+        : round2(Math.min(balP.value, total));
+    return {
+      paid: 0,
+      supplied: sold ? subtotal : 0,
+      hold,
+      refunded,
+      commission: 0,
+      gross: round2(total + fee),
+      paidOnline: 0,
+      paidCash: 0,
+      ...holdBuckets(hold),
+      depositSurplusLiability: 0,
+      // F2: a cancelled order has no unbucketed balance — the total
+      // is not phantom "missing money"; the refund stays visible in
+      // `refunded` + REFUND_WITH_UNKNOWN_PAID above.
+      unbucketedBalance:
+        o.status === 'cancelled' ? 0 : round2(Math.max(0, total - hold)),
+      excessRefund: 0,
+      paidKnown: false,
+      exceptions,
+      netSales: 0,
+    };
+  }
+  if (dueInvalid && (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded'))
+    exceptions.push('INVALID_AMOUNT_DUE_NOW');
+  const partialConfirmed = trackedDepositState && dueNowTracked > 0;
   // المحصّل فعلًا (orderCollectedAmount هو القانوني، ونفس SQL
   // التقارير): جزئي قبل التسليم = العربون فقط، وcash_full قبل
   // التسليم = صفر (الكاش عند التسليم لسه ما اتحصّلش — كان هنا
   // يُحسب مدفوعًا بالإجمالي فيختلف عن SQL headline)، وأي لقطة
   // وضع دفع تُقيّد المحصّل بـamountDueNow. بلا لقطة: المستلم
-  // الأصلي كما كان.
-  const collectedCap =
-    o.paymentModeSnapshot != null ? orderCollectedAmount(o) : grossReceived;
+  // الأصلي كما كان. Tracked deposit (incl. snapshot=null / online_full
+  // / cash_full with a tracked due) caps at the deposit — the balance
+  // is hold/unbucketed, never paid. Sanitized inputs only, so a
+  // corrupt due/balance/total cannot be coerced inside the helper.
+  const collectedCap = partialConfirmed
+    ? Math.min(grossReceived, dueNowTracked)
+    : o.paymentModeSnapshot != null
+      ? orderCollectedAmount({
+          ...o,
+          total,
+          amountDueNow: dueNowTracked,
+          balanceDue: balP.state === 'valid' ? balP.value : 0,
+        })
+      : grossReceived;
   const paid =
     o.paymentStatus === 'paid' ||
     o.paymentStatus === 'partially_paid' ||
@@ -214,7 +371,63 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
         ? total
         : 0;
   const supplied = sold ? subtotal : 0;
-  const splitBalance =
+  // Amendment 4 + F5: tracked deposit above a shrunken/zero total is
+  // a liability owed to the customer. A refund returns the surplus
+  // first, then the sales portion; refund beyond both is
+  // excessRefund + exception, and netSales floors at 0. All inputs
+  // are strict-parsed above, so no NaN/Infinity can appear here.
+  const surplusGross = partialConfirmed
+    ? round2(Math.max(0, dueNowTracked - total))
+    : 0;
+  const refundToSurplus = Math.min(refunded, surplusGross);
+  const depositSurplusLiability = round2(surplusGross - refundToSurplus);
+  const salesPaid = Math.min(paid, total);
+  const netSalesRaw = round2(salesPaid - (refunded - refundToSurplus));
+  const excessRefund = partialConfirmed
+    ? round2(Math.max(0, -netSalesRaw))
+    : 0;
+  if (excessRefund > 0) exceptions.push('REFUND_EXCEEDS_PAID');
+  const netSales = partialConfirmed
+    ? round2(Math.max(0, netSalesRaw))
+    : round2(paid - refunded);
+  // Amendment 3b: in tracked scope balanceDue is evidence, not
+  // truth. Corrupt/stale values surface as exceptions +
+  // unbucketedBalance; nothing is invented (a zero balanceDue may be
+  // a waiver) and nothing silently disappears.
+  let trackedHold: number | null = null;
+  let unbucketedBalance = 0;
+  if (
+    partialConfirmed &&
+    o.status !== 'cancelled' &&
+    o.paymentStatus !== 'refunded'
+  ) {
+    const remainder = round2(Math.max(0, total - salesPaid));
+    if (balP.state === 'absent') {
+      trackedHold = remainder;
+    } else if (balP.state === 'invalid') {
+      exceptions.push('INVALID_BALANCE_DUE');
+      trackedHold = 0;
+    } else if (balP.value === 0 && remainder > 0) {
+      exceptions.push('BALANCE_DUE_ZERO_CONTRADICTION');
+      trackedHold = 0;
+    } else if (balP.value > remainder) {
+      exceptions.push('BALANCE_DUE_EXCEEDS_REMAINDER');
+      trackedHold = remainder;
+    } else {
+      trackedHold = balP.value;
+      if (trackedHold < remainder)
+        exceptions.push('PARTIAL_SUM_MISMATCH_STALE_BALANCE');
+    }
+    unbucketedBalance = round2(
+      Math.max(0, total - salesPaid - trackedHold),
+    );
+    // F6: the whole deposit was refunded while the order lives and
+    // a balance is still shown due — flag the contradiction; the
+    // hold itself stays visible, not silently dropped.
+    if (paid > 0 && refunded >= paid && trackedHold > 0)
+      exceptions.push('DEPOSIT_REFUNDED_BALANCE_STILL_DUE');
+  }
+  const legacySplitBalance =
     split &&
     (o.status !== 'delivered' ||
       (o.paymentModeSnapshot === 'split_online' &&
@@ -225,25 +438,39 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
       o.paymentStatus === 'refunded')
       ? Math.min(
           Math.max(0, round2(total - paid)),
-          Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid)))),
+          balP.state === 'absent'
+            ? Math.max(0, round2(total - paid))
+            : balP.state === 'valid'
+              ? balP.value
+              : 0,
         )
       : 0;
+  if (
+    trackedHold == null &&
+    balP.state === 'invalid' &&
+    split &&
+    o.status !== 'cancelled' &&
+    o.paymentStatus !== 'refunded' &&
+    (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid')
+  )
+    exceptions.push('INVALID_BALANCE_DUE');
+  const splitBalance = trackedHold ?? legacySplitBalance;
   const hold =
     o.status === 'cancelled'
       ? 0
-      : splitBalance > 0
-        ? splitBalance
-        : o.paymentStatus === 'receipt_submitted' ||
-            o.paymentStatus === 'awaiting_payment_confirmation'
-          ? total
-          : cod && o.status !== 'delivered'
+      : trackedHold != null
+        ? trackedHold
+        : splitBalance > 0
+          ? splitBalance
+          : o.paymentStatus === 'receipt_submitted' ||
+              o.paymentStatus === 'awaiting_payment_confirmation'
             ? total
-            : 0;
+            : cod && o.status !== 'delivered'
+              ? total
+              : 0;
   // تقسيمة الطلبات: الكاش أونلاين/كاش حسب طريقة الدفع (COD = كاش).
   // جزئي مسلَّم: العربون أونلاين والباقي حسب وسيلته (كاش/أونلاين).
-  const splitDeposit = split
-    ? Math.min(paid, Math.max(0, round2(Number(o.amountDueNow ?? 0))))
-    : 0;
+  const splitDeposit = split ? Math.min(paid, dueNowTracked) : 0;
   const paidOnline = split
     ? o.status === 'delivered' &&
       o.paymentModeSnapshot === 'split_online' &&
@@ -258,28 +485,48 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
     : paid > 0 && cod
       ? paid
       : 0;
-  const holdOnline =
-    splitBalance > 0
-      ? o.paymentModeSnapshot === 'split_online'
-        ? hold
-        : 0
-      : split && hold > 0
-        ? o.paymentModeSnapshot === 'split_online'
-          ? hold
-          : Math.min(hold, Math.max(0, round2(Number(o.amountDueNow ?? 0))))
-        : hold > 0 && !cod
+  // Amendment 1 (tracked scope): holdOnline is proven only by
+  // split_online, holdCash only by split_cash; any other snapshot
+  // (null / online_full / cash_full) lands in holdUnknownMethod.
+  // Legacy hold paths keep their existing online/cash split.
+  const buckets =
+    trackedHold != null
+      ? holdBuckets(hold)
+      : {
+          holdOnline:
+            splitBalance > 0
+              ? o.paymentModeSnapshot === 'split_online'
+                ? hold
+                : 0
+              : split && hold > 0
+                ? o.paymentModeSnapshot === 'split_online'
+                  ? hold
+                  : Math.min(hold, dueNowTracked)
+                : hold > 0 && !cod
+                  ? hold
+                  : 0,
+          holdCash: 0,
+          holdUnknownMethod: 0,
+        };
+  if (trackedHold == null)
+    buckets.holdCash =
+      split && hold > 0
+        ? round2(hold - buckets.holdOnline)
+        : hold > 0 && cod
           ? hold
           : 0;
-  const holdCash =
-    split && hold > 0 ? round2(hold - holdOnline) : hold > 0 && cod ? hold : 0;
   // قرار منتج 2 (Subs F2): عمولة الدفع عند الاستلام تستحق عند
   // التسليم لا عند الإنشاء — طلب COD ملغي لا عمولة عليه، والمسلَّم
   // عمولته كالمدفوع أونلاين تمامًا (نفس النسبة وعلى الإجمالي).
   // audit-decisions-6 (قاعدة أحمد: العمولة تتراكم مع كل دفعة
   // محصّلة): أساس العمولة هو المحصّل الصافي (paid − refunded) مش
   // الإجمالي — طلب مباع لسه ما اتدفعش (paid=0) عمولته صفر،
-  // والمدفوع كاملًا عمولته زي قبل بالظبط (paid=total).
-  const collected = Math.max(0, round2(paid - refunded));
+  // والمدفوع كاملًا عمولته زي قبل بالظبط (paid=total). In tracked
+  // scope the base is netSales, so a deposit surplus still owed to
+  // the customer never accrues commission.
+  const collected = partialConfirmed
+    ? Math.max(0, netSalesRaw)
+    : Math.max(0, round2(paid - refunded));
   const commission =
     sold &&
     o.commissionAccrues &&
@@ -295,9 +542,15 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
     gross: round2(total + fee),
     paidOnline,
     paidCash,
-    holdOnline,
-    holdCash,
-    netSales: round2(paid - refunded),
+    holdOnline: buckets.holdOnline,
+    holdCash: buckets.holdCash,
+    holdUnknownMethod: buckets.holdUnknownMethod,
+    depositSurplusLiability,
+    unbucketedBalance,
+    excessRefund,
+    paidKnown: true,
+    exceptions,
+    netSales,
   };
 }
 
@@ -533,6 +786,9 @@ export interface FinanceTotals {
   paidCash: number;
   holdOnline: number;
   holdCash: number;
+  /** Tracked-deposit hold with no proven balance method (additive):
+   *  hold = holdOnline + holdCash + holdUnknownMethod. */
+  holdUnknownMethod: number;
 }
 
 export const PROFIT_FORMULA =
@@ -585,6 +841,7 @@ export function computeTotals(
     paidCash: sum((l) => l.paidCash ?? 0),
     holdOnline: sum((l) => l.holdOnline ?? 0),
     holdCash: sum((l) => l.holdCash ?? 0),
+    holdUnknownMethod: sum((l) => l.holdUnknownMethod ?? 0),
   };
 }
 
