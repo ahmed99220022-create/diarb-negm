@@ -65,6 +65,63 @@ describe('assistant/AI adversarial 2026-12-22', () => {
     expect(jobsRegion).toContain('asstBizPublic');
   });
 
+  it('assistant reviewStatus gate is fail-closed (absent/unknown hidden)', () => {
+    const line = (re: RegExp) => {
+      const m = html.match(re);
+      if (!m) throw new Error(`missing ${re}`);
+      return m[0];
+    };
+    const factory = new Function(
+      'catOf',
+      'prodVisible',
+      `${line(/function asstBizPublic\(b\)\{[^\n]*/)}
+       ${line(/function asstProdPublic\(p\)\{[^\n]*/)}
+       return { asstBizPublic, asstProdPublic };`,
+    ) as (
+      catOf: () => { enabled: boolean },
+      prodVisible: (p: Record<string, unknown>) => boolean,
+    ) => {
+      asstBizPublic: (b: Record<string, unknown>) => boolean;
+      asstProdPublic: (p: Record<string, unknown>) => boolean;
+    };
+    const { asstBizPublic, asstProdPublic } = factory(
+      () => ({ enabled: true }),
+      (p) =>
+        p.active !== false &&
+        p.reviewStatus !== 'pending' &&
+        p.reviewStatus !== 'rejected',
+    );
+    for (const reviewStatus of [
+      undefined,
+      null,
+      '',
+      'pending',
+      'rejected',
+      'stopped',
+      'banned',
+      'APPROVED',
+      'garbage',
+      0,
+      false,
+    ]) {
+      expect(asstBizPublic({ active: true, reviewStatus })).toBe(false);
+      expect(asstProdPublic({ active: true, reviewStatus })).toBe(false);
+    }
+    // Legitimate producers all set explicit 'approved'.
+    expect(asstBizPublic({ active: true, reviewStatus: 'approved' })).toBe(
+      true,
+    );
+    expect(asstProdPublic({ active: true, reviewStatus: 'approved' })).toBe(
+      true,
+    );
+    expect(asstBizPublic({ active: false, reviewStatus: 'approved' })).toBe(
+      false,
+    );
+    expect(asstProdPublic({ active: false, reviewStatus: 'approved' })).toBe(
+      false,
+    );
+  });
+
   it('P2 money actions: assistant never executes, definition-time too', () => {
     const moneyLow: ActionDef = {
       id: 'wallet.adjust',

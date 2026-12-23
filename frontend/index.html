@@ -7469,7 +7469,7 @@ h += '<div class="sec-head"><h2>مناطق التغطية والرسوم</h2><sp
  + '</tbody></table></section>';
 /* قائمة الأماكن — مرتبة «الأقرب الأول» بالنسبة لمنطقة المستخدم، ومفلترة بالمنطقة/القسم */
 /* GEO-EXTRA P2-7: map list uses the public gates — active + approved + enabled section (owner/staff mirrors must not leak pending/disabled rows into a public-shaped view). */
-var list = S.businesses.filter(function(b){ var c = catOf(b.cat); return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); });
+var list = S.businesses.filter(function(b){ var c = catOf(b.cat); return b.active && b.reviewStatus==='approved' && (!c || c.enabled!==false); });
 if(mapCatFilter !== 'all') list = list.filter(function(b){ return b.cat === mapCatFilter; });
 if(mapZoneFilter !== 'all') list = list.filter(function(b){ return bizZoneId(b) === mapZoneFilter; });
 list = sortBizNearest(list, origin);
@@ -7510,8 +7510,8 @@ h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:6
  /* «فاتح دلوقتي» — شريحة واحدة تحت صندوق البحث: الفاتحين بس. */
  + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"><button class="btn btn-sm' + (searchOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="searchOpenNowOnly=!searchOpenNowOnly;render()">فاتح دلوقتي</button></div>';
 if(!q){ h += '<div class="empty">اكتب كلمة للبحث في الأنشطة والمنتجات.</div>'; return h; }
-var bizRes = S.businesses.filter(function(b){ return b.active && (b.name.indexOf(q)>-1 || b.desc.indexOf(q)>-1 || (catOf(b.cat)&&catOf(b.cat).name.indexOf(q)>-1)); });
-var prodRes = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || !b.active) return false; return p.name.indexOf(q)>-1 || p.desc.indexOf(q)>-1; });
+var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus==='approved' && (b.name.indexOf(q)>-1 || b.desc.indexOf(q)>-1 || (catOf(b.cat)&&catOf(b.cat).name.indexOf(q)>-1)); });
+var prodRes = S.products.filter(function(p){ var b = bizOf(p.biz); if(p.reviewStatus!=='approved' || !b || !b.active || b.reviewStatus!=='approved') return false; return p.name.indexOf(q)>-1 || p.desc.indexOf(q)>-1; });
 /* «فاتح دلوقتي» — الشريحة بتخفي المقفولين دلوقتي ومنتجاتهم معاهم. */
 if(searchOpenNowOnly){
 bizRes = bizRes.filter(function(b){ return isBizOpenNow(b); });
@@ -7563,7 +7563,7 @@ function lineUnit(c){ var p = prodOf(c.pid); return dnSizePrice(p, c.size) + (c.
 function addToCart(pid, extras, extrasTotal, note, size){
 var _pp = prodOf(pid);
 if(_pp && dnIsOwnBiz(_pp.biz)){ toast(dnSelfOrderMsgAr((bizOf(_pp.biz) || {}).name), true); return; }
-if(_pp && (_pp.reviewStatus==='pending' || _pp.reviewStatus==='rejected')){ toast('هذا المنتج قيد مراجعة الإدارة — مش متاح للطلب دلوقتي.', true); return; }
+if(_pp && _pp.reviewStatus!=='approved'){ toast('هذا المنتج قيد مراجعة الإدارة — مش متاح للطلب دلوقتي.', true); return; }
 var _szBb = _pp ? bizOf(_pp.biz) : null;
 if(_szBb && _szBb.cat==='fashion' && w8SizeOptions(_pp) && !(size||'')){ toast('اختار المقاس الأول.', true); return; }
 if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
@@ -13003,7 +13003,7 @@ p.name=name; p.price=price; p.oldPrice=(oldPrice&&oldPrice>price)?oldPrice:null;
 toast('تم حفظ تعديلات المنتج — ظهرت الآن في واجهة المستخدم.');
 editingProd = null;
  }else{
-S.products.unshift({id:'p'+Date.now(), biz:VENDOR_BIZ, name:name, price:price, oldPrice:(oldPrice&&oldPrice>price)?oldPrice:null, desc:desc, stock:isNaN(stock)?0:stock, color:color, icon:(catOf(bizOf(VENDOR_BIZ).cat)||{}).icon||'box', orders:0, img:img, cmp:(typeof w3CmpKey==='function' ? w3CmpKey(name) : '')});
+S.products.unshift({id:'p'+Date.now(), biz:VENDOR_BIZ, name:name, price:price, oldPrice:(oldPrice&&oldPrice>price)?oldPrice:null, desc:desc, stock:isNaN(stock)?0:stock, color:color, icon:(catOf(bizOf(VENDOR_BIZ).cat)||{}).icon||'box', orders:0, img:img, cmp:(typeof w3CmpKey==='function' ? w3CmpKey(name) : ''), reviewStatus:'pending'});
 toast('تمت إضافة المنتج — يظهر الآن في واجهة التصفح داخل نشاطك.');
  }
 if(typeof IMG_TMP!=='undefined') delete IMG_TMP.pf;
@@ -19733,20 +19733,18 @@ if(!dnCatalogReady()){ h += '<div class="sec-head" style="margin-top:10px"><h2>�
  therefore returned the whole cheap catalog (27 for «123», 79 for
  «xyz999») instead of the 0-result empty state. Search is text-only
  now: a term matches only by name/description/area/specialty text. */
-/* GEO-EXTRA P2-7: same public gates as the section pages inside
- global search — approved activity + enabled section for
- businesses/products/doctors/jobs, news only while visible. A
- doctor/job whose activity is not in the mirror keeps the
- server-gated row; one present-but-pending/disabled is hidden. */
-var dnBizPublic = function(b){ if(!b) return false; var c = catOf(b.cat); return !!b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); };
+/* GEO-EXTRA P2-7: global search uses the section pages' public
+ gates, fail-closed: explicit 'approved' only; a doctor/job/ad
+ whose referenced activity is absent is hidden, not shown. */
+var dnBizPublic = function(b){ if(!b) return false; var c = catOf(b.cat); return !!b.active && b.reviewStatus==='approved' && (!c || c.enabled!==false); };
 var dnCatOn = function(id){ var c = catOf(id); return !c || c.enabled!==false; };
 var bizRes = S.businesses.filter(function(b){ return dnBizPublic(b) && (matchAr(b.name,q) || matchAr(b.nameEn,q) || matchAr(b.desc,q) || matchAr(b.descEn,q) || matchAr(b.area,q) || matchAr(b.areaEn,q) || (catOf(b.cat)&&(matchAr(catOf(b.cat).name,q) || matchAr(catOf(b.cat).nameEn,q)))); });
 /* Design216 ease (g): cars + education products render ONLY under
  their own headings (vehRes/tchRes) — including them here too
  duplicated every car/lesson and double-counted the total. */
-var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!dnBizPublic(b)) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
-var docRes = S.doctors.filter(function(d){ var b = bizOf(d.biz); if(b && !dnBizPublic(b)) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.nameEn,q) || matchAr(d.spec,q) || matchAr(d.specEn,q) || matchAr('دكتور '+d.spec,q)); });
-var jobRes = S.jobsList.filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; if(b && !dnBizPublic(b)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.titleEn,q) || matchAr(j.spec,q) || matchAr(j.specEn,q) || matchAr(j.area,q) || matchAr(j.areaEn,q) || matchAr(j.employer,q) || matchAr(j.employerEn,q) || matchAr(j.desc,q) || matchAr(j.descEn,q)); });
+var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus!=='approved') return false; var b = bizOf(p.biz); if(!dnBizPublic(b)) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
+var docRes = S.doctors.filter(function(d){ if(!dnBizPublic(bizOf(d.biz))) return false; return dnCatOn('doctors') && (matchAr(d.name,q) || matchAr(d.nameEn,q) || matchAr(d.spec,q) || matchAr(d.specEn,q) || matchAr('دكتور '+d.spec,q)); });
+var jobRes = S.jobsList.filter(function(j){ if(!dnBizPublic(j.biz ? bizOf(j.biz) : null)) return false; return dnCatOn('jobs') && (matchAr(j.title,q) || matchAr(j.titleEn,q) || matchAr(j.spec,q) || matchAr(j.specEn,q) || matchAr(j.area,q) || matchAr(j.areaEn,q) || matchAr(j.employer,q) || matchAr(j.employerEn,q) || matchAr(j.desc,q) || matchAr(j.descEn,q)); });
 /* ADV5 catalog P1-3: listings obey their section gate too. */
 var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && dnCatOn(l.kind) && (matchAr(l.title,q) || matchAr(l.titleEn,q) || matchAr(l.desc,q) || matchAr(l.descEn,q) || matchAr(l.type,q) || matchAr(l.typeEn,q) || matchAr(l.areaName,q) || matchAr(l.areaEn,q)); });
 var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && dnBizPublic(b) && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
@@ -19760,7 +19758,7 @@ var newsRes = (S.settings && S.settings.newsVisible && dnCatOn('news')) ? (S.new
 /* ADV5 catalog P1-3: ads obey liveness (status + end date), the
  target-section gate, and the advertiser's public gate when the
  activity is in the mirror (server-gated row kept otherwise). */
-var adRes = (S.adCampaigns||[]).filter(function(a){ if(a.kind==='listing') return false; if(typeof adIsLive === 'function' ? !adIsLive(a) : a.status!=='active') return false; if(a.cat && !dnCatOn(a.cat)) return false; var b = a.biz ? bizOf(a.biz) : null; if(b && !dnBizPublic(b)) return false; return (matchAr(a.title,q) || matchAr(a.titleEn,q) || matchAr(a.text,q) || matchAr(a.textEn,q) || matchAr(a.descriptionEn,q) || matchAr(a.type,q) || matchAr(a.typeEn,q)); });
+var adRes = (S.adCampaigns||[]).filter(function(a){ if(a.kind==='listing') return false; if(typeof adIsLive === 'function' ? !adIsLive(a) : a.status!=='active') return false; if(a.cat && !dnCatOn(a.cat)) return false; if(a.biz && !dnBizPublic(bizOf(a.biz))) return false; return (matchAr(a.title,q) || matchAr(a.titleEn,q) || matchAr(a.text,q) || matchAr(a.textEn,q) || matchAr(a.descriptionEn,q) || matchAr(a.type,q) || matchAr(a.typeEn,q)); });
 /* GEO-EXTRA P2-8: hard cap per section — a crafted common-word
  link must not freeze the tab or render an unbounded DOM. */
 var dnCap50 = function(a){ return a.length > 50 ? a.slice(0,50) : a; };
@@ -24612,7 +24610,9 @@ return '<b>لا توجد نتيجة مطابقة</b> لسؤالك. المساع�
 (dnBizPublic) — assistant answers filtered on bare .active, so a
 pending/rejected activity or a disabled section present in the
 mirror leaked to guests/customers by name, area, hours and price. */
-function asstBizPublic(b){ if(!b) return false; var c = (typeof catOf==='function') ? catOf(b.cat) : null; return !!b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (!c || c.enabled!==false); }
+/* Fail-closed: only explicit 'approved' is public (all producers set it). */
+function asstBizPublic(b){ if(!b) return false; var c = (typeof catOf==='function') ? catOf(b.cat) : null; return !!b.active && b.reviewStatus==='approved' && (!c || c.enabled!==false); }
+function asstProdPublic(p){ return !!p && p.reviewStatus==='approved' && (typeof prodVisible!=='function' || prodVisible(p)); }
 function asstFieldBiz(){
 var list = (S.businesses||[]).filter(function(x){ return x.cat==='sports' && asstBizPublic(x) && S.fields && S.fields[x.id]; });
 if(list.length) return list[0];
@@ -24726,7 +24726,7 @@ return hd + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();go
  }
 /* Cheapest mobile shop */
 if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
-var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !asstBizPublic(b) || !prodVisible(p)) return false; if(p.qtyOut || p.stock===0) return false; return isFinite(Number(p.price)) && Number(p.price)>0; }).slice().sort(function(a,b2){ return a.price-b2.price; });
+var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !asstBizPublic(b) || !asstProdPublic(p)) return false; if(p.qtyOut || p.stock===0) return false; return isFinite(Number(p.price)) && Number(p.price)>0; }).slice().sort(function(a,b2){ return a.price-b2.price; });
 if(!phones.length) return asstNoResult();
 var best = phones[0]; var bb = bizOf(best.biz);
 return 'أقل سعر ظاهر حاليًا في قسم الموبايلات (من بين '+phones.length+' منتج معروض، حسب آخر تحديث ومن غير توصيل، والسعر النهائي عند الطلب): <b>'+escU(best.name)+'</b> بسعر <b>'+esc(egp(best.price))+'</b> في محل «'+escU(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+escJs(best.id)+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
@@ -24739,7 +24739,7 @@ if(Q.indexOf('كهربائي')>-1 || Q.indexOf('كهربا')>-1) svcHit = 'كه�
 if(svcHit){
 var provs = [];
 (S.businesses||[]).filter(function(b){ return b.cat==='homesvc' && asstBizPublic(b); }).forEach(function(b){
-  (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p) && normAr(p.name+' '+(p.desc||'')+' '+(b.desc||'')).indexOf(normAr(svcHit))>-1; }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
+  (S.products||[]).filter(function(p){ return p.biz===b.id && asstProdPublic(p) && normAr(p.name+' '+(p.desc||'')+' '+(b.desc||'')).indexOf(normAr(svcHit))>-1; }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
  });
 if(!provs.length) return asstNoResult();
 var h2 = 'مقدمو خدمة «'+esc(svcHit)+'» المسجلون على المنصة:<br />';
@@ -29455,7 +29455,7 @@ apiPatch('/vendors/' + vendorId + '/terms', revTermsBody(newModel, amt, cv)).the
 w2AskModelChange(oldModel, newModel, b.name, run);
 }
 /* REV-W2-END */
-function prodVisible(p){ return !!p && p.active!==false && p.reviewStatus!=='pending' && p.reviewStatus!=='rejected'; }
+function prodVisible(p){ return !!p && p.active!==false && p.reviewStatus==='approved'; }
 function trackSilent(kind, label, detail){
 S.tracking.unshift({id:'tr'+Date.now()+Math.floor(Math.random()*999), kind:kind, label:label, detail:detail||'', time:nowStr(), by:(S.account && S.account.name) || 'زائر'});
 if(S.tracking.length>300) S.tracking.length = 300;
@@ -30315,7 +30315,7 @@ var __nf='<div class="empty"><b>القسم غير موجود.</b><br /><br /><bu
 if(view.cat==='news'&&!(S.settings&&S.settings.newsVisible))return __nf;
 if(!dnCatalogReady()&&typeof dnLoadCatalog==='function')dnLoadCatalog();
 if(!c){if(!dnCatalogReady())return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>القسم</span></nav>'+dnCatalogStateHTML('جاري تحميل القسم… هيظهر أول ما البيانات توصل.');return __nf;}
-var list = S.businesses.filter(function(b){return b.cat===c.id && b.active && b.id!=='b-cls2' && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected';});
+var list = S.businesses.filter(function(b){return b.cat===c.id && b.active && b.id!=='b-cls2' && b.reviewStatus==='approved';});
 /* «فاتح دلوقتي» — شريحة الفلتر بتخفي المقفولين دلوقتي من القائمة. */
 if(catOpenNowOnly) list = list.filter(function(b){ return isBizOpenNow(b); });
 /* قسم الخروجات والألعاب: فلتر نوع المكان من شريحة الفلتر أعلاه. */
@@ -54127,9 +54127,8 @@ toast('أنت الآن في لوحة «' + target.name + '».');
 /* R16-MISC/P27J-1: إجابة الوظائف في المساعد — نفس نص الفرع السابق
 حرفيًا، تُبنى هنا لتصل سواء جاءت متزامنة أو بعد جلب عند الطلب */
 function asstJobsAnswer(){
-/* Assistant-AI adv 2026-12-22: jobs of a pending/rejected/disabled
-activity in the mirror stay hidden here exactly as in search. */
-var _jobs = (S.jobsList||[]).filter(function(j){ var b = j.biz ? bizOf(j.biz) : null; return !b || asstBizPublic(b); });
+/* Fail-closed: a job whose activity is absent/not approved is hidden. */
+var _jobs = (S.jobsList||[]).filter(function(j){ return asstBizPublic(j.biz ? bizOf(j.biz) : null); });
 if(!_jobs.length) return asstNoResult();
 var h5 = 'فيه '+_jobs.length+' وظيفة ظاهرة في آخر قائمة وصلت للتطبيق (ممكن تكون مفلترة أو اتغيرت — التأكيد في قسم الوظائف)، منها:<br />';
 _jobs.slice(0,3).forEach(function(j){ h5 += '<br /><b>'+escU(j.title)+'</b> — '+escU(j.employer)+' — '+esc(egp(j.salary)); });
