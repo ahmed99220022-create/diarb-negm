@@ -362,6 +362,20 @@ import { AiProductImageVariant } from '../entities';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Public-catalog liveness gate (SQL form, vendor alias `v`): a
+ *  frozen or activation-paused vendor's products never reach the
+ *  guest/customer on ANY public read — listProducts, comparePrices
+ *  and searchDrugs share this exact predicate (adv5 P2-14; the
+ *  compare/drug paths previously checked status only, so a frozen
+ *  vendor stayed discoverable there). SQL mirror of
+ *  activationPowersOn's state/trial core (pending-terms fee pause
+ *  is enforced exactly on getProduct/listVendorProducts). */
+const PUBLIC_VENDOR_LIVE_SQL = `COALESCE(v."activityFrozen", false) = false
+         AND (v."activationState" IS NULL OR v."activationState" = 'active'
+              OR (v."activationState" = 'trial'
+                  AND v."trialEndsAt" IS NOT NULL
+                  AND v."trialEndsAt" >= CURRENT_DATE))`;
+
 /** Quality batch 6 — typed view of the ledger summary enrichVendor
  *  consumes (PeopleService.buildSubscriptionSummary row, delivered
  *  through subscriptionSummariesFor's Record<string, any>). Only the
@@ -9013,6 +9027,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     caller?: AuthedUser,
     page?: { limit?: unknown; offset?: unknown; page?: unknown },
   ) {
+    const pgErr = paginationQueryError(page);
+    if (pgErr) throw new BadRequestException(pgErr);
     // R55: a non-UUID vendorId can match no vendor (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) return [];
@@ -9039,6 +9055,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
             v.id,
             'vendors.view',
           ))
+        )
+      )
+        return [];
+      // Frozen / activation-paused vendor: products hidden from
+      // guest/customer exactly as listProducts/getProduct (this
+      // path previously checked status only, so an approved but
+      // frozen vendor's shelf stayed public here). Owner/admin/
+      // scoped staff/team (privileged) keep reading their panel.
+      if (
+        isActivityFrozen(v) ||
+        !activationPowersOn(
+          v.activationState,
+          v.trialEndsAt,
+          dayStr(new Date())!,
+          v.status,
+          normalizePendingTerms(v.pendingTerms),
         )
       )
         return [];
@@ -9122,16 +9154,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE
           AND c.slug NOT IN ('government', 'news'))`);
       // adv5 P2-14: frozen / non-activated vendors' products stayed
-      // public while their ads/jobs hid. SQL mirror of
-      // activationPowersOn's state/trial core (pending-terms fee
-      // pause is enforced exactly on getProduct).
-      qb.andWhere(
-        `COALESCE(v."activityFrozen", false) = false
-         AND (v."activationState" IS NULL OR v."activationState" = 'active'
-              OR (v."activationState" = 'trial'
-                  AND v."trialEndsAt" IS NOT NULL
-                  AND v."trialEndsAt" >= CURRENT_DATE))`,
-      );
+      // public while their ads/jobs hid.
+      qb.andWhere(PUBLIC_VENDOR_LIVE_SQL);
     }
     if (opts?.favoritesFirst && caller) {
       qb.orderBy(
@@ -9722,6 +9746,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     nameAr: unknown,
     page?: { limit?: unknown; offset?: unknown; page?: unknown },
   ) {
+    const pgErr = paginationQueryError(page);
+    if (pgErr) throw new BadRequestException(pgErr);
     const name = scalarQueryParam(nameAr) ?? '';
     if (!name.trim())
       throw new BadRequestException('اكتب الاسم اللي بتدوّر عليه');
@@ -9769,6 +9795,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         // adv5-sections P1-3: directory sections publish no products.
         'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId"::text AND c."isActive" IS NOT FALSE AND c.slug NOT IN (\'government\', \'news\'))',
       )
+      // Frozen / activation-paused vendors are not discoverable
+      // here either (same gate as listProducts).
+      .andWhere(PUBLIC_VENDOR_LIVE_SQL)
       .orderBy('p.price', 'ASC')
       .addOrderBy('p.id', 'ASC');
     // ADV5 catalog P2-6: real pagination + truncation signal
@@ -9805,6 +9834,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     q?: unknown,
     page?: { limit?: unknown; offset?: unknown; page?: unknown },
   ) {
+    const pgErr = paginationQueryError(page);
+    if (pgErr) throw new BadRequestException(pgErr);
     const qText = scalarQueryParam(q);
     // Fix round 21, pass 2 (D1): only APPROVED pharmacies are
     // searchable — a pending pharmacy's drugs must not leak publicly.
@@ -9832,6 +9863,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .leftJoinAndSelect('p.vendor', 'v')
       .where('v."categoryId" = :pharmCat', { pharmCat: pharmCat!.id })
       .andWhere('v.status = :approved', { approved: 'approved' })
+      // Frozen / activation-paused pharmacies are not searchable
+      // (same gate as listProducts).
+      .andWhere(PUBLIC_VENDOR_LIVE_SQL)
       .andWhere(
         like
           ? `(${fold('p."nameAr"')} OR ${fold('p."nameEn"')} OR ${fold('p.description')} OR ${fold('p."descriptionEn"')} OR ${fold('p."descriptionAr"')})`
