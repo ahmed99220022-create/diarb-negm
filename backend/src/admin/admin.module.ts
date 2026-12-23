@@ -4463,15 +4463,63 @@ export class AdminService {
           .digest('hex')
           .slice(0, 32)}`;
     const repo = this.ds.getRepository(Notification);
+    // V4 (2026-12-23): content fingerprint bound to the explicit
+    // key. Computed over the CLEANED title/body (what bell rows
+    // actually store) + audience, and stamped into every new row's
+    // data, so reusing the same explicit key for DIFFERENT content
+    // is an explicit 409 below instead of a silent suppression (or
+    // a partial send of the new content to whoever was missing).
+    const probe = prepareNotification(
+      admin.id,
+      'broadcast',
+      titleAr,
+      bodyAr,
+      {},
+    );
+    const broadcastFingerprint = crypto
+      .createHash('sha256')
+      .update(`${dto.audience}\n${probe.titleAr}\n${probe.bodyAr}`)
+      .digest('hex')
+      .slice(0, 32);
     const already = new Set<string>();
     if (typeof this.ds.query === 'function') {
       try {
         if (explicitKey) {
-          const rows = await this.ds.query<Array<{ userId: string }>>(
-            `SELECT "userId" FROM notifications
+          const rows = await this.ds.query<
+            Array<{
+              userId: string;
+              titleAr?: string;
+              bodyAr?: string;
+              fingerprint?: string | null;
+              audience?: string | null;
+            }>
+          >(
+            `SELECT "userId", "titleAr", "bodyAr",
+                    data->>'broadcastFingerprint' AS fingerprint,
+                    data->>'audience' AS audience
+               FROM notifications
               WHERE type = 'broadcast' AND data->>'broadcastKey' = $1`,
             [broadcastKey],
           );
+          // V4: any prior row for this key whose fingerprint (new
+          // rows) or stored title/body/audience (legacy rows with
+          // no fingerprint) disagrees with this content means the
+          // key was reused for a different announcement — refuse
+          // loudly BEFORE sending anything. A row carrying neither
+          // fingerprint nor title cannot prove a mismatch and does
+          // not block a legitimate resume.
+          const mismatch = rows.some((r) =>
+            r.fingerprint
+              ? r.fingerprint !== broadcastFingerprint
+              : r.titleAr != null &&
+                (r.titleAr !== probe.titleAr ||
+                  r.bodyAr !== probe.bodyAr ||
+                  (r.audience != null && r.audience !== dto.audience)),
+          );
+          if (mismatch)
+            throw new ConflictException(
+              'مفتاح الإعلان ده مستخدم أصلًا لإعلان بمحتوى مختلف — ابدأ إعلان جديد بمفتاح جديد',
+            );
           for (const r of rows) already.add(String(r.userId));
         } else {
           const rows = await this.ds.query<unknown[]>(
@@ -4489,7 +4537,10 @@ export class AdminService {
             };
           }
         }
-      } catch {
+      } catch (e) {
+        // V4: the content-mismatch 409 is a verdict, not a read
+        // failure — never mask it as a retryable 503.
+        if (e instanceof ConflictException) throw e;
         // Coverage-mail P2-6: dedupe read failure fails CLOSED —
         // a duplicate broadcast to everyone is worse than a retry.
         throw new ServiceUnavailableException(
@@ -4521,12 +4572,31 @@ export class AdminService {
           'تعذّر التحقق من حد الإعلانات — حاول مرة أخرى بعد شوية',
         );
       }
+    } else {
+      // V12 (2026-12-23): no ds.query means no dedupe/cooldown/
+      // rate-limit truth — fail CLOSED with a loud log instead of
+      // the old silent legacy send to the whole audience.
+      // Production DataSource always has query; a missing one is a
+      // wiring defect, never a reason to broadcast unchecked.
+      console.error(
+        '[admin] broadcast refused: ds.query unavailable (fail-closed)',
+      );
+      throw new ServiceUnavailableException(
+        'تعذّر التحقق من عدم تكرار الإعلان — حاول مرة أخرى بعد شوية',
+      );
     }
     // Paged recipients (500/page, stable id order): the whole
     // audience is never loaded into memory at once, and each page's
     // bell rows + pushes complete before the next page loads.
     const PAGE = 500;
     let sent = 0;
+    // V1 (2026-12-23): one bell + one push per recipient per call,
+    // even if the audience query returns a user twice inside one
+    // page (join fan-out) or across overlapping pages. `seen`
+    // starts from the already-sent set and grows with every fresh
+    // recipient; `already` itself stays untouched for the audit /
+    // duplicate reporting below.
+    const seen = new Set(already);
     for (let skip = 0; ; skip += PAGE) {
       const recipients = await this.users.find({
         where: roles.map((role) => ({
@@ -4538,13 +4608,19 @@ export class AdminService {
         skip,
         take: PAGE,
       });
-      const fresh = recipients.filter((u) => !already.has(String(u.id)));
+      const fresh = recipients.filter((u) => {
+        const id = String(u.id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
       if (fresh.length) {
         const rows = fresh.map((u) => {
           const prep = prepareNotification(u.id, 'broadcast', titleAr, bodyAr, {
             senderName: 'مالك المنصة',
             audience: dto.audience,
             broadcastKey,
+            broadcastFingerprint,
           });
           return repo.create({
             userId: u.id,
@@ -4604,6 +4680,7 @@ export class AdminService {
           recipients: sent,
           alreadySent: already.size,
           broadcastKey,
+          broadcastFingerprint,
           titleAr,
         },
       }),

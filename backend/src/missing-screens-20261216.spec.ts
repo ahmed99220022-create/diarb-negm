@@ -38,7 +38,13 @@ function adminSvc(
   };
   type AdminInternals = {
     users: unknown;
-    ds: { getRepository: () => typeof repo };
+    ds: {
+      getRepository: () => typeof repo;
+      // V12 (2026-12-23): broadcast fails closed without ds.query,
+      // so the fake must model the production DataSource surface:
+      // no prior broadcast rows, rate-limit counters at zero.
+      query: (sql: string) => Promise<unknown[]>;
+    };
     audit: {
       create: (x: Row) => Row;
       save: (x: Row) => Promise<Row>;
@@ -47,7 +53,13 @@ function adminSvc(
   };
   const svc = Object.create(AdminService.prototype) as AdminInternals;
   svc.users = users;
-  svc.ds = { getRepository: () => repo };
+  svc.ds = {
+    getRepository: () => repo,
+    query: (sql: string) =>
+      Promise.resolve(
+        sql.includes('audit_log') ? [{ h: '0', d: '0' }] : [],
+      ),
+  };
   svc.audit = {
     create: (x: Row) => x,
     save: (x: Row) => {
