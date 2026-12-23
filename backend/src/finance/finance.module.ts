@@ -3344,6 +3344,12 @@ export class FinanceService {
       paidCash: number;
       holdOnline: number;
       holdCash: number;
+      holdUnknownMethod: number;
+      depositSurplusLiability: number;
+      unbucketedBalance: number;
+      excessRefund: number;
+      paidUnknownCount: number;
+      moneyExceptionCount: number;
     };
     const newByVendorRow = (
       id: string | null,
@@ -3372,6 +3378,12 @@ export class FinanceService {
       paidCash: 0,
       holdOnline: 0,
       holdCash: 0,
+      holdUnknownMethod: 0,
+      depositSurplusLiability: 0,
+      unbucketedBalance: 0,
+      excessRefund: 0,
+      paidUnknownCount: 0,
+      moneyExceptionCount: 0,
     });
     const byVendorMap = new Map<string, ByVendorRow>();
     for (const v of vendorRows) {
@@ -3395,6 +3407,18 @@ export class FinanceService {
       row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
       row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
       row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
+      row.holdUnknownMethod = round2(
+        row.holdUnknownMethod + (l.holdUnknownMethod ?? 0),
+      );
+      row.depositSurplusLiability = round2(
+        row.depositSurplusLiability + (l.depositSurplusLiability ?? 0),
+      );
+      row.unbucketedBalance = round2(
+        row.unbucketedBalance + (l.unbucketedBalance ?? 0),
+      );
+      row.excessRefund = round2(row.excessRefund + (l.excessRefund ?? 0));
+      if (l.paidKnown === false) row.paidUnknownCount += 1;
+      row.moneyExceptionCount += l.exceptions?.length ?? 0;
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
@@ -3457,6 +3481,12 @@ export class FinanceService {
         paidCash: number;
         holdOnline: number;
         holdCash: number;
+        holdUnknownMethod: number;
+        depositSurplusLiability: number;
+        unbucketedBalance: number;
+        excessRefund: number;
+        paidUnknownCount: number;
+        moneyExceptionCount: number;
       }
     >();
     const unattributedCustomer = {
@@ -3474,6 +3504,12 @@ export class FinanceService {
       paidCash: 0,
       holdOnline: 0,
       holdCash: 0,
+      holdUnknownMethod: 0,
+      depositSurplusLiability: 0,
+      unbucketedBalance: 0,
+      excessRefund: 0,
+      paidUnknownCount: 0,
+      moneyExceptionCount: 0,
     };
     for (const l of lines) {
       if (!l.customerId) {
@@ -3491,6 +3527,25 @@ export class FinanceService {
         unattributedCustomer.holdCash = round2(
           unattributedCustomer.holdCash + (l.holdCash ?? 0),
         );
+        unattributedCustomer.holdUnknownMethod = round2(
+          unattributedCustomer.holdUnknownMethod +
+            (l.holdUnknownMethod ?? 0),
+        );
+        unattributedCustomer.depositSurplusLiability = round2(
+          unattributedCustomer.depositSurplusLiability +
+            (l.depositSurplusLiability ?? 0),
+        );
+        unattributedCustomer.unbucketedBalance = round2(
+          unattributedCustomer.unbucketedBalance +
+            (l.unbucketedBalance ?? 0),
+        );
+        unattributedCustomer.excessRefund = round2(
+          unattributedCustomer.excessRefund + (l.excessRefund ?? 0),
+        );
+        if (l.paidKnown === false)
+          unattributedCustomer.paidUnknownCount += 1;
+        unattributedCustomer.moneyExceptionCount +=
+          l.exceptions?.length ?? 0;
         unattributedCustomer.supplied = round2(
           unattributedCustomer.supplied + l.supplied,
         );
@@ -3521,6 +3576,12 @@ export class FinanceService {
         paidCash: 0,
         holdOnline: 0,
         holdCash: 0,
+        holdUnknownMethod: 0,
+        depositSurplusLiability: 0,
+        unbucketedBalance: 0,
+        excessRefund: 0,
+        paidUnknownCount: 0,
+        moneyExceptionCount: 0,
       };
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
@@ -3528,6 +3589,18 @@ export class FinanceService {
       row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
       row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
       row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
+      row.holdUnknownMethod = round2(
+        row.holdUnknownMethod + (l.holdUnknownMethod ?? 0),
+      );
+      row.depositSurplusLiability = round2(
+        row.depositSurplusLiability + (l.depositSurplusLiability ?? 0),
+      );
+      row.unbucketedBalance = round2(
+        row.unbucketedBalance + (l.unbucketedBalance ?? 0),
+      );
+      row.excessRefund = round2(row.excessRefund + (l.excessRefund ?? 0));
+      if (l.paidKnown === false) row.paidUnknownCount += 1;
+      row.moneyExceptionCount += l.exceptions?.length ?? 0;
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
@@ -3563,6 +3636,12 @@ export class FinanceService {
       paidCash: number;
       holdOnline: number;
       holdCash: number;
+      holdUnknownMethod: number;
+      depositSurplusLiability: number;
+      unbucketedBalance: number;
+      excessRefund: number;
+      paidUnknownCount: number;
+      moneyExceptionCount: number;
     };
     const newBySectionRow = (
       id: string | null,
@@ -3584,6 +3663,12 @@ export class FinanceService {
       paidCash: 0,
       holdOnline: 0,
       holdCash: 0,
+      holdUnknownMethod: 0,
+      depositSurplusLiability: 0,
+      unbucketedBalance: 0,
+      excessRefund: 0,
+      paidUnknownCount: 0,
+      moneyExceptionCount: 0,
     });
     const catRows = await this.categories.find();
     const catNameById = new Map(catRows.map((c) => [c.id, c.nameAr]));
@@ -3609,6 +3694,18 @@ export class FinanceService {
       row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
       row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
       row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
+      row.holdUnknownMethod = round2(
+        row.holdUnknownMethod + (l.holdUnknownMethod ?? 0),
+      );
+      row.depositSurplusLiability = round2(
+        row.depositSurplusLiability + (l.depositSurplusLiability ?? 0),
+      );
+      row.unbucketedBalance = round2(
+        row.unbucketedBalance + (l.unbucketedBalance ?? 0),
+      );
+      row.excessRefund = round2(row.excessRefund + (l.excessRefund ?? 0));
+      if (l.paidKnown === false) row.paidUnknownCount += 1;
+      row.moneyExceptionCount += l.exceptions?.length ?? 0;
       if (l.kind === 'subscription' || l.kind === 'commission') {
         if (l.subKind === 'commission')
           row.commissionPaid = round2(row.commissionPaid + l.gross);
@@ -3718,6 +3815,12 @@ export class FinanceService {
         paidCash: number;
         holdOnline: number;
         holdCash: number;
+        holdUnknownMethod: number;
+        depositSurplusLiability: number;
+        unbucketedBalance: number;
+        excessRefund: number;
+        paidUnknownCount: number;
+        moneyExceptionCount: number;
       }
     >();
     const ensureDay = (date: string) => {
@@ -3733,6 +3836,12 @@ export class FinanceService {
           paidCash: 0,
           holdOnline: 0,
           holdCash: 0,
+          holdUnknownMethod: 0,
+          depositSurplusLiability: 0,
+          unbucketedBalance: 0,
+          excessRefund: 0,
+          paidUnknownCount: 0,
+          moneyExceptionCount: 0,
         });
       }
       return dailyMap.get(date)!;
@@ -3753,6 +3862,18 @@ export class FinanceService {
       row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
       row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
       row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
+      row.holdUnknownMethod = round2(
+        row.holdUnknownMethod + (l.holdUnknownMethod ?? 0),
+      );
+      row.depositSurplusLiability = round2(
+        row.depositSurplusLiability + (l.depositSurplusLiability ?? 0),
+      );
+      row.unbucketedBalance = round2(
+        row.unbucketedBalance + (l.unbucketedBalance ?? 0),
+      );
+      row.excessRefund = round2(row.excessRefund + (l.excessRefund ?? 0));
+      if (l.paidKnown === false) row.paidUnknownCount += 1;
+      row.moneyExceptionCount += l.exceptions?.length ?? 0;
       row.supplied = round2(row.supplied + l.supplied);
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
@@ -3804,6 +3925,29 @@ export class FinanceService {
       byVendorCommissionPaid: round2(
         byVendor.reduce((s, r) => s + r.commissionPaid, 0),
       ),
+      // OrderMoney supplement: unknown-method hold reconciles in
+      // every aggregation, never dropped from the split.
+      hold: totals.hold,
+      holdOnline: totals.holdOnline,
+      holdCash: totals.holdCash,
+      holdUnknownMethod: totals.holdUnknownMethod,
+      byVendorHoldUnknownMethod: round2(
+        byVendor.reduce((s, r) => s + r.holdUnknownMethod, 0),
+      ),
+      byCustomerHoldUnknownMethod: round2(
+        byCustomer.reduce((s, r) => s + r.holdUnknownMethod, 0),
+      ),
+      bySectionHoldUnknownMethod: round2(
+        bySection.reduce((s, r) => s + r.holdUnknownMethod, 0),
+      ),
+      dailyHoldUnknownMethod: round2(
+        daily.reduce((s, r) => s + r.holdUnknownMethod, 0),
+      ),
+      depositSurplusLiability: totals.depositSurplusLiability,
+      unbucketedBalance: totals.unbucketedBalance,
+      excessRefund: totals.excessRefund,
+      paidUnknownCount: totals.paidUnknownCount,
+      moneyExceptionCount: totals.moneyExceptionCount,
     };
     if (realCustomerScope) {
       for (const r of byVendor) {

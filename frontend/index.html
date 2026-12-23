@@ -26165,13 +26165,13 @@ function exportStatsCSV(){
  لا مصدر ثانٍ، فلا يختلف الملف عن الصفوف والإجماليات على الشاشة. */
 var st = wfinState('owner');
 if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل وبعدين أعد المحاولة.', true); return; }
-var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','خصم (ج.م)','كود الكوبون','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش']];
+var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','خصم (ج.م)','كود الكوبون','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش','معلّق غير معروف الطريقة','فائض عربون مستحق للعميل','رصيد غير مصنّف']];
 wfinBucketFilter(st.data.lines || [], st.bucket).forEach(function(l){
-rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.discount != null ? l.discount : '', l.couponCode || '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status ? statusLabelAr(l.status) : '', l.bucket ? wfinBucketAr(l.bucket) : '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0]);
+rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.discount != null ? l.discount : '', l.couponCode || '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status ? statusLabelAr(l.status) : '', l.bucket ? wfinBucketAr(l.bucket) : '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0, l.holdUnknownMethod || 0, l.depositSurplusLiability || 0, l.unbucketedBalance || 0]);
  });
 var t = st.data.totals || {};
 rows.push([]);
-rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
+rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0, t.holdUnknownMethod || 0, t.depositSurplusLiability || 0, t.unbucketedBalance || 0]);
 rows.push(['الربح (عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
 var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); if(/^[\t\r\n \ufeff\u00a0]*[=+\-@|%]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
 var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
@@ -56749,23 +56749,27 @@ h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td
   + (opts.hideVendor ? '' : '<td>' + escU(l.vendorName || '—') + '</td>')
   + (opts.hideCustomer ? '' : '<td>' + escU((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
   + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(l.itemsAmount != null ? l.itemsAmount : l.amount) + '</td><td>' + egp(l.discount) + (l.couponCode ? ' <span class="small muted">(' + esc(l.couponCode) + ')</span>' : '') + '</td><td>' + egp(l.deliveryFee) + '</td><td><b>' + egp(l.amount) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(l.deliveryFee) + '</b></td>' : '') + '<td>' + esc(statusLabelAr(l.status)) + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
-  + '<td>' + egp(l.paid) + wfinSplitSub(l.paidOnline, l.paidCash) + '</td><td>' + egp(l.supplied) + '</td><td>' + egp(l.hold) + wfinSplitSub(l.holdOnline, l.holdCash) + '</td><td>' + egp(l.refunded) + '</td></tr>';
+  + '<td>' + egp(l.paid) + wfinSplitSub(l.paidOnline, l.paidCash) + '</td><td>' + egp(l.supplied) + '</td><td>' + egp(l.hold) + wfinSplitSub(l.holdOnline, l.holdCash, l.holdUnknownMethod) + '</td><td>' + egp(l.refunded) + '</td></tr>';
  });
 h += '</tbody></table></div>';
 return h;
 }
 /* سياسة دفع التاجر — تفصيلة التقسيمة في التقرير: «أونلاين X — كاش Y»
 (تظهر بس لو فيه كاش أصلًا — سطر أونلاين خالص بيفضل نضيف). */
-function wfinSplitSub(online, cash){
-var o = Number(online || 0), c = Number(cash || 0);
-if(c <= 0) return '';
-return '<br /><span class="small muted">أونلاين ' + egp(o) + ' — كاش ' + egp(c) + '</span>';
+function wfinSplitSub(online, cash, unknown){
+var o = Number(online || 0), c = Number(cash || 0), u = Number(unknown || 0);
+if(c <= 0 && u <= 0) return '';
+var parts = ['أونلاين ' + egp(o)];
+if(c > 0) parts.push('كاش ' + egp(c));
+if(u > 0) parts.push('غير معروف الطريقة ' + egp(u));
+return '<br /><span class="small muted">' + parts.join(' — ') + '</span>';
 }
-function wfinTotalsSplitText(online, cash, isHold){
+function wfinTotalsSplitText(online, cash, isHold, unknown){
 if(dnDashNum(online) === null || dnDashNum(cash) === null) return '';
-var o = Number(online), c = Number(cash);
-if(!(o > 0 || c > 0)) return '';
+var o = Number(online), c = Number(cash), u = Number(unknown || 0);
+if(!(o > 0 || c > 0 || u > 0)) return '';
 var s = ' — منها أونلاين ' + egp(o) + ' — كاش ' + egp(c);
+if(u > 0) s += ' — معلّق غير معروف الطريقة ' + egp(u);
 if(isHold && c > 0) s += ' (الكاش عند التسليم/الحضور)';
 return s;
 }
@@ -56776,7 +56780,7 @@ var _f = function(v){ return dnDashFmt(v) || 'غير متاح'; };
 return '<div class="grid stat-grid">'
 + statCard('wallet', 'مدفوع (مؤكد)', dnDashEgp(t.paid), 'أموال مستلمة فعلًا في الفترة' + wfinTotalsSplitText(t.paidOnline, t.paidCash, false))
 + statCard('box', 'مورَّد (اتورد)', dnDashEgp(t.supplied), 'قيمة ما سُلّم فعلًا من سلع/خدمات')
-+ statCard('clock', 'معلّق (Hold)', dnDashEgp(t.hold), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد' + wfinTotalsSplitText(t.holdOnline, t.holdCash, true))
++ statCard('clock', 'معلّق (Hold)', dnDashEgp(t.hold), 'بانتظار تأكيد الدفع — ليس إيرادًا بعد' + wfinTotalsSplitText(t.holdOnline, t.holdCash, true, t.holdUnknownMethod))
 + statCard('x', 'مسترد', dnDashEgp(t.refunded), 'استردادات معتمدة في الفترة')
 + statCard('wallet', 'صافي المبيعات', dnDashEgp(t.netSales), 'مدفوع − مسترد — رصيد مبيعات الفترة (قد يكون سالبًا لو زادت المرتجعات)')
 + statCard('users', 'سطور التقرير', dnDashFmt(t.count), _f(t.soldCount) + ' مباعة — ' + _f(t.pendingCount) + ' بانتظار — ' + _f(t.refundedCount) + ' مستردة')
@@ -56804,12 +56808,12 @@ if(!rows || !rows.length) return '';
 var extra = (kind === 'vendor' || kind === 'section');
 var extraNet = (kind === 'vendor'); // صافي المبيعات: للتاجر بس — صفوف «حسب القسم» بلا netSales من الخادم.
 var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:start;padding:6px 0">'+esc(title)+'</caption><thead><tr><th scope="col">' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : (kind === 'section' ? 'القسم' : 'اليوم'))) + '</th><th scope="col">السطور</th><th scope="col">مدفوع</th><th scope="col">مورَّد</th><th scope="col">معلّق</th><th scope="col">مسترد</th>' + (extraNet ? '<th scope="col">صافي المبيعات</th>' : '') + (extra ? '<th scope="col">عمولة</th><th scope="col">الإجمالي</th><th scope="col">اشتراك</th><th scope="col">عمولة مسددة</th><th scope="col">إعلانات</th>' : '') + '</tr></thead><tbody>';
-var tp = 0, ts = 0, th = 0, tr = 0, tn = 0, tc = 0, tg = 0, tsub = 0, tad = 0, tcp = 0, tpo = 0, tpc = 0, tho = 0, thc = 0;
+var tp = 0, ts = 0, th = 0, tr = 0, tn = 0, tc = 0, tg = 0, tsub = 0, tad = 0, tcp = 0, tpo = 0, tpc = 0, tho = 0, thc = 0, thu = 0;
 rows.forEach(function(r){
-tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tn += Number(r.netSales || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0); tcp += Number(r.commissionPaid || 0); tpo += Number(r.paidOnline || 0); tpc += Number(r.paidCash || 0); tho += Number(r.holdOnline || 0); thc += Number(r.holdCash || 0);
-h += '<tr><td><b>' + escU(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(r.paid) + wfinSplitSub(r.paidOnline, r.paidCash) + '</td><td>' + egp(r.supplied) + '</td><td>' + egp(r.hold) + wfinSplitSub(r.holdOnline, r.holdCash) + '</td><td>' + egp(r.refunded) + '</td>' + (extraNet ? '<td>' + egp(r.netSales) + '</td>' : '') + (extra ? '<td>' + egp(r.commission) + '</td><td>' + egp(r.gross) + '</td><td>' + egp(r.subscription) + '</td><td>' + egp(r.commissionPaid) + '</td><td>' + egp(r.adRevenue) + '</td>' : '') + '</tr>';
+tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tn += Number(r.netSales || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0); tcp += Number(r.commissionPaid || 0); tpo += Number(r.paidOnline || 0); tpc += Number(r.paidCash || 0); tho += Number(r.holdOnline || 0); thc += Number(r.holdCash || 0); thu += Number(r.holdUnknownMethod || 0);
+h += '<tr><td><b>' + escU(r.name || r.date || '—') + '</b>' + (r.phone ? '<br /><span class="small muted" dir="ltr">' + esc(r.phone) + '</span>' : '') + '</td><td>' + fmt(Number(r.count || 0)) + '</td><td>' + egp(r.paid) + wfinSplitSub(r.paidOnline, r.paidCash) + '</td><td>' + egp(r.supplied) + '</td><td>' + egp(r.hold) + wfinSplitSub(r.holdOnline, r.holdCash, r.holdUnknownMethod) + '</td><td>' + egp(r.refunded) + '</td>' + (extraNet ? '<td>' + egp(r.netSales) + '</td>' : '') + (extra ? '<td>' + egp(r.commission) + '</td><td>' + egp(r.gross) + '</td><td>' + egp(r.subscription) + '</td><td>' + egp(r.commissionPaid) + '</td><td>' + egp(r.adRevenue) + '</td>' : '') + '</tr>';
  });
-h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b>' + wfinSplitSub(tpo, tpc) + '</td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b>' + wfinSplitSub(tho, thc) + '</td><td><b>' + egp(tr) + '</b></td>' + (extraNet ? '<td><b>' + egp(tn) + '</b></td>' : '') + (extra ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tcp) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
+h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(rows.reduce(function(a, r){ return a + Number(r.count || 0); }, 0)) + '</b></td><td><b>' + egp(tp) + '</b>' + wfinSplitSub(tpo, tpc) + '</td><td><b>' + egp(ts) + '</b></td><td><b>' + egp(th) + '</b>' + wfinSplitSub(tho, thc, thu) + '</td><td><b>' + egp(tr) + '</b></td>' + (extraNet ? '<td><b>' + egp(tn) + '</b></td>' : '') + (extra ? '<td><b>' + egp(tc) + '</b></td><td><b>' + egp(tg) + '</b></td><td><b>' + egp(tsub) + '</b></td><td><b>' + egp(tcp) + '</b></td><td><b>' + egp(tad) + '</b></td>' : '') + '</tr>';
 return h + '</tbody></table></div>';
 }
 function wfinByProductHTML(rows){

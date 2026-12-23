@@ -146,6 +146,12 @@ export interface ExportReportInput {
     /** عمولة الموظفين (إحالة) — مصروف في معادلة الربح؛ غيابها كان
      *  يخلي أرقام الملف لا تتصالح مع صافي الربح المنسوخ. */
     employeeCommission?: number;
+    holdUnknownMethod?: number;
+    depositSurplusLiability?: number;
+    unbucketedBalance?: number;
+    excessRefund?: number;
+    paidUnknownCount?: number;
+    moneyExceptionCount?: number;
     profit: number;
     profitFormula: string;
   };
@@ -267,6 +273,24 @@ export function reportExportRows(
   rows.push(['مدفوع', fmtMoney(t.paid)]);
   rows.push(['مورَّد', fmtMoney(t.supplied)]);
   rows.push(['معلَّق', fmtMoney(t.hold)]);
+  // OrderMoney supplement: unknown-method hold / surplus liability /
+  // unbucketed / excess refund / unknown-paid flags are shown when
+  // present, never silently dropped from the file.
+  if ((t.holdUnknownMethod ?? 0) > 0)
+    rows.push(['معلَّق غير معروف الطريقة', fmtMoney(t.holdUnknownMethod!)]);
+  if ((t.depositSurplusLiability ?? 0) > 0)
+    rows.push([
+      'فائض عربون مستحق للعميل',
+      fmtMoney(t.depositSurplusLiability!),
+    ]);
+  if ((t.unbucketedBalance ?? 0) > 0)
+    rows.push(['رصيد غير مصنّف', fmtMoney(t.unbucketedBalance!)]);
+  if ((t.excessRefund ?? 0) > 0)
+    rows.push(['استرداد زائد عن المدفوع', fmtMoney(t.excessRefund!)]);
+  if ((t.paidUnknownCount ?? 0) > 0)
+    rows.push(['سطور مدفوعها غير معروف', t.paidUnknownCount!]);
+  if ((t.moneyExceptionCount ?? 0) > 0)
+    rows.push(['تنبيهات مال (استثناءات)', t.moneyExceptionCount!]);
   rows.push(['مسترد', fmtMoney(t.refunded)]);
   rows.push(['إجمالي (بضاعة + توصيل)', fmtMoney(t.gross)]);
   rows.push(['عمولة مستحقة', fmtMoney(t.commission)]);

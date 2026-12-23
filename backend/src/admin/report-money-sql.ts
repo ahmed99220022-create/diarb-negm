@@ -40,7 +40,7 @@ export const BOOKING_ACCRUES_SQL = `CASE WHEN th.kind = 'trial' THEN FALSE WHEN 
 // التسليم وحده لا يحصّل باقيًا أونلاين (عكس split_cash: كاش عند
 // الباب). كان SQL يحسب الإجمالي كاملًا فعمولة headline ‏20 مقابل
 // finance ‏8 لنفس الطلب، وspec التكافؤ نفسه كان يفشل على المرشح.
-export const COLLECTED_ORDER_TOTAL_SQL = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'partially_paid', 'refunded') THEN (CASE WHEN o."paymentModeSnapshot" IN ('split_cash', 'split_online') THEN (CASE WHEN o.status = 'delivered' AND o."paymentModeSnapshot" = 'split_online' AND o."balancePaidAt" IS NULL AND o."paymentStatus" <> 'paid' THEN (CASE WHEN COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE o.total END) WHEN o.status = 'delivered' THEN GREATEST(o.total, COALESCE(o."amountDueNow", 0) + COALESCE(o."balanceDue", 0)) ELSE o."amountDueNow" END) WHEN o.status <> 'delivered' AND o."paymentModeSnapshot" = 'cash_full' THEN 0 WHEN o.status <> 'delivered' AND COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE COALESCE(rf.orig, o.total) END) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
+export const COLLECTED_ORDER_TOTAL_SQL = `CASE WHEN o.status <> 'delivered' AND o."paymentStatus" IN ('partially_paid', 'refunded') AND COALESCE(o."amountDueNow", 0) > 0 THEN GREATEST(0, LEAST(LEAST(COALESCE(rf.orig, o.total), o."amountDueNow"), o.total) - GREATEST(0, COALESCE(rf.amt, 0) - GREATEST(0, o."amountDueNow" - o.total))) ELSE GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'partially_paid', 'refunded') THEN (CASE WHEN o."paymentModeSnapshot" IN ('split_cash', 'split_online') THEN (CASE WHEN o.status = 'delivered' AND o."paymentModeSnapshot" = 'split_online' AND o."balancePaidAt" IS NULL AND o."paymentStatus" <> 'paid' THEN (CASE WHEN COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE o.total END) WHEN o.status = 'delivered' THEN GREATEST(o.total, COALESCE(o."amountDueNow", 0) + COALESCE(o."balanceDue", 0)) ELSE o."amountDueNow" END) WHEN o.status <> 'delivered' AND o."paymentModeSnapshot" = 'cash_full' THEN 0 WHEN o.status <> 'delivered' AND COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE COALESCE(rf.orig, o.total) END) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0)) END`;
 export const refundJoinSql = (idExpr: string) =>
   `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
 // R2-D102: ROUND لكل سطر قبل الجمع — نفس commissionOf في money.ts.
@@ -138,6 +138,27 @@ export interface CollectedOrderInput {
   refundOrig?: number | null;
 }
 export function collectedOrderTotalTs(o: CollectedOrderInput): number {
+  // Tracked deposit (orderMoney partialConfirmed): any snapshot incl.
+  // cash_full/null/online_full with a tracked due before delivery.
+  // Surplus above the total is a customer liability, never commission
+  // base; a refund returns the surplus first. C/G due=0 stays legacy.
+  if (
+    o.status !== 'delivered' &&
+    (o.paymentStatus === 'partially_paid' ||
+      o.paymentStatus === 'refunded') &&
+    num(o.amountDueNow) > 0
+  ) {
+    const due = num(o.amountDueNow);
+    const salesPaid = Math.min(
+      Math.min(o.refundOrig ?? o.total, due),
+      o.total,
+    );
+    const surplus = Math.max(0, due - o.total);
+    return Math.max(
+      0,
+      round2(salesPaid - Math.max(0, num(o.refundAmt) - surplus)),
+    );
+  }
   let base: number;
   if (['paid', 'partially_paid', 'refunded'].includes(o.paymentStatus)) {
     if (

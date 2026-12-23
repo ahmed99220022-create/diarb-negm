@@ -789,6 +789,17 @@ export interface FinanceTotals {
   /** Tracked-deposit hold with no proven balance method (additive):
    *  hold = holdOnline + holdCash + holdUnknownMethod. */
   holdUnknownMethod: number;
+  /** Tracked deposit above the total, still owed to customers
+   *  (additive; destination is Ahmed/Hassan's open decision). */
+  depositSurplusLiability: number;
+  /** Tracked-scope money with no bucket (additive, shown not hidden). */
+  unbucketedBalance: number;
+  /** Refund above tracked paid (additive). */
+  excessRefund: number;
+  /** Lines whose paid amount is genuinely unknown (corrupt due). */
+  paidUnknownCount: number;
+  /** Total OrderMoney exception flags across lines. */
+  moneyExceptionCount: number;
 }
 
 export const PROFIT_FORMULA =
@@ -842,6 +853,15 @@ export function computeTotals(
     holdOnline: sum((l) => l.holdOnline ?? 0),
     holdCash: sum((l) => l.holdCash ?? 0),
     holdUnknownMethod: sum((l) => l.holdUnknownMethod ?? 0),
+    depositSurplusLiability: sum((l) => l.depositSurplusLiability ?? 0),
+    unbucketedBalance: sum((l) => l.unbucketedBalance ?? 0),
+    excessRefund: sum((l) => l.excessRefund ?? 0),
+    paidUnknownCount: input.lines.filter((l) => l.paidKnown === false)
+      .length,
+    moneyExceptionCount: input.lines.reduce(
+      (s, l) => s + (l.exceptions?.length ?? 0),
+      0,
+    ),
   };
 }
 
