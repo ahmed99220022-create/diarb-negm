@@ -2983,6 +2983,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
     if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
     if (publicOnly) qb.andWhere(activeCategoryGate);
+    // Frozen activity (commission freeze): its products/resources/
+    // jobs/ads already hide publicly (adv5 P2-14) — the vendor card
+    // itself must hide too, or guest/stranger search still leaks the
+    // frozen business (name/owner/area/GPS, phone to signed-in) with
+    // active=true. Owner-scope and privileged reads keep the row
+    // (read-only panel / platform management).
+    if (publicOnly)
+      qb.andWhere('COALESCE(v."activityFrozen", false) = false');
     if (q?.trim()) {
       // PERF — the search used to load EVERY vendor AND every user and
       // filter in JS. Push it to the DB: vendor name/phone ILIKE, or the
@@ -3347,6 +3355,30 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // yes, registered names and subscription money no (one
     // fullVendorIdsFor call serves both checks — N4).
     const fullIds = await this.fullVendorIdsFor(requester, meRow);
+    // Frozen activity direct link: same 404 as a missing vendor for
+    // guests/strangers (products already 404 frozen, getProduct).
+    // Exempt: the activity owner (read-only panel), platform owner /
+    // vendor-managing staff (maySee), scoped staff, and a customer
+    // with a live order/booking (fullIds) who still needs the
+    // payment details for that existing transaction.
+    if (
+      isActivityFrozen(v) &&
+      requester?.id !== v.ownerId &&
+      fullIds !== null &&
+      !fullIds.has(v.id) &&
+      !(await maySee()) &&
+      !(
+        requester &&
+        (await scopedStaffMayAccessVendor(
+          this.ds,
+          requester,
+          v.id,
+          'vendors.view',
+        ))
+      )
+    ) {
+      throw new NotFoundException('النشاط غير موجود');
+    }
     const full = await this.canSeeVendorFull(v, requester, fullIds);
     const priv = await this.seesVendorPrivate(v, requester, fullIds);
     const row = await this.enrichVendorRow(
