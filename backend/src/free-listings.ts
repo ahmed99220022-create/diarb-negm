@@ -10,9 +10,11 @@
 // - النطاق: عقارات بأنواعها (شقة/أرض/عقار/محل/مكتب + قسم العقارات)
 //   وسيارات مستعملة بس — السيارات الجديدة خارج النطاق (تفضل على
 //   قاعدتها القائمة)، وباقي المبوبة المدفوعة D-05 لا تتأثر.
-// - الإعلان المرفوض من المالك أو المحذوف لا يستهلك مرة (العميل
-//   ما نشرش فعليًا)؛ المعلّق للمراجعة والمعتمَد والموقوف يستهلك
-//   (منع إغراق قائمة المراجعة ثم الحذف وإعادة النشر بلا حد).
+// - الإعلان المرفوض/المحظور لا يستهلك مرة (العميل ما نشرش فعليًا)؛
+//   المعلّق للمراجعة والمعتمَد (حتى بعد انتهاء مدته) والموقوف يستهلك،
+//   وحذفه لا يعيد فتح المرة: deleteAd يكتب tombstone في audit_log
+//   داخل معاملة الحذف وassertFreeListingsLimit يعدّه (منع إغراق
+//   قائمة المراجعة ثم الحذف وإعادة النشر بلا حد).
 // - التاجر المفعّلة صلاحياته (نشاط معتمَد وصلاحياته شغالة) خارج
 //   الحد تمامًا — يكمل نشر بلا حد المرتين حسب اشتراكه/عمولته.
 // دوال نقية بلا imports عشان اختبارات الوحدة تغطيها.
@@ -65,8 +67,74 @@ export function isFreeTwoScope(
   return false;
 }
 
-/** عدّ مرات العميل المستهلكة من إعلاناته السابقة في النطاق.
- *  المرفوض/المحظور لا يستهلك؛ المحذوف مش موجود أصلًا فلا يستهلك. */
+/** عدّ مرات العميل المستهلكة من إعلاناته الحية في النطاق.
+ *  المرفوض/المحظور لا يستهلك؛ المحذوف المستهلِك يعدّه tombstone
+ *  الـ audit في assertFreeListingsLimit (مش هنا). */
+/** صف إعلان كامل بما يكفي لحكم الاستهلاك وكتابة tombstone. */
+export interface FreeTwoAdShape extends FreeListingShape {
+  id?: string | null;
+  createdById?: string | null;
+  vendorId?: string | null;
+  titleAr?: string | null;
+}
+
+/** هل الصف الحي يستهلك خانة مجانية الآن؟ kind=null (صف قديم قبل
+ *  عمود kind) شاهد مثل kind='listing' بالضبط؛ campaign/أي kind آخر
+ *  لا يستهلك. المرفوض/المحظور لا يستهلك (قاعدة صريحة: لم يُنشر). */
+export function isFreeTwoConsuming(
+  ad: FreeTwoAdShape,
+  estateCatId?: string | null,
+  carsCatId?: string | null,
+): boolean {
+  return (
+    !!ad.createdById &&
+    ad.status !== 'rejected' &&
+    ad.status !== 'banned' &&
+    isFreeTwoScope(ad, estateCatId, carsCatId)
+  );
+}
+
+/** مرشح tombstone عند حذف جماعي/cascade بلا معرفة قسمي العقارات/
+ *  السيارات: أي صف listing أو kind=null غير مرفوض/محظور بمنشئ.
+ *  الحسم الدقيق للنطاق عند العدّ في assertFreeListingsLimit من
+ *  details المحفوظة، فلا يستهلك صف خارج النطاق خطأ. */
+export function mayConsumeFreeTwo(ad: FreeTwoAdShape): boolean {
+  return (
+    !!ad.createdById &&
+    (ad.kind == null || ad.kind === 'listing') &&
+    ad.status !== 'rejected' &&
+    ad.status !== 'banned'
+  );
+}
+
+/** صف audit الذي يبقي الخانة مستهلَكة بعد حذف الصف أو انتقاله
+ *  لمرفوض/محظور بعد اعتماد/إيقاف. action='ad.deleted' للحذف،
+ *  و'ad.free_two_consumed' لانتقال الحالة؛ العدّ يوحّد بالـresourceId
+ *  فلا ازدواج لو اجتمعا على نفس الإعلان. */
+export function freeTwoAuditRow(
+  actorId: string,
+  ad: FreeTwoAdShape,
+  action: 'ad.deleted' | 'ad.free_two_consumed',
+) {
+  return {
+    actorId,
+    action,
+    resourceType: 'ad_campaign',
+    resourceId: ad.id ?? undefined,
+    resourceName: ad.titleAr ?? null,
+    details: {
+      vendorId: ad.vendorId ?? null,
+      titleAr: ad.titleAr ?? null,
+      createdById: ad.createdById,
+      kind: ad.kind ?? null,
+      adType: ad.adType ?? null,
+      targetSectionId: ad.targetSectionId ?? null,
+      status: ad.status ?? null,
+      freeTwoConsumed: true,
+    },
+  };
+}
+
 export function countFreeListingsUsed(
   ads: FreeListingShape[],
   estateCatId?: string | null,

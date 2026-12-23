@@ -428,6 +428,9 @@ function receiptSvc(kind: 'subscription' | 'commission', priorAudit: Row[]) {
       save: jest.fn((x: Row) => Promise.resolve(x)),
       find: jest.fn(() => Promise.resolve(priorAudit)),
     },
+    // Commission confirm caps at max(owed, open-statement
+    // remaining); no open statements here, owed summary is 0.
+    commissionStatements: { find: jest.fn(() => Promise.resolve([])) },
     finalizeSubscriptionPayment: jest.fn(() => Promise.resolve(undefined)),
     recordPayment: jest.fn(() => Promise.resolve(undefined)),
     applyCommissionPaymentToStatements: jest.fn(() => Promise.resolve([])),
@@ -528,6 +531,17 @@ function opsSvc(updateAffected: number, dsExtra: Partial<Ds> = {}) {
     findOne: () =>
       Promise.resolve({ id: V2, ownerId: 'u-owner', nameAr: 'نشاط' }),
   };
+  // Delegated (non-self) update/delete reads the actor row for the
+  // ads.manage veto; deleteAd also resolves free-two categories and
+  // writes its tombstone through audit when consuming.
+  s.users = {
+    findOne: () => Promise.resolve({ id: 'owner-1', role: 'admin' }),
+  };
+  s.categories = { findOne: () => Promise.resolve(null) };
+  s.audit = {
+    create: (x: Row) => x,
+    save: jest.fn((x: Row) => Promise.resolve(x)),
+  };
   s.log = jest.fn(() => Promise.resolve(undefined));
   s.notify = jest.fn(() => Promise.resolve(undefined));
   return s;
@@ -613,6 +627,10 @@ function recurringSvc(over: Row = {}) {
     save: jest.fn((x: Row) => Promise.resolve(x)),
   };
   s.commerce = { quoteDeliveryFees: () => Promise.resolve({ totalFee: 20 }) };
+  // Category gate is fail-closed: generate needs an active category.
+  s.cats = {
+    findOne: () => Promise.resolve({ id: V3, isActive: true }),
+  };
   Object.assign(s, over);
   return s;
 }
@@ -690,7 +708,12 @@ describe('gap4: recurring sweep + lazy activation are CAS-guarded', () => {
       },
       vendors: {
         findOne: () =>
-          Promise.resolve({ id: V2, status: 'approved', nameAr: 'نشاط' }),
+          Promise.resolve({
+            id: V2,
+            status: 'approved',
+            nameAr: 'نشاط',
+            categoryId: V3,
+          }),
       },
       products: {
         find: () =>
@@ -735,7 +758,12 @@ describe('gap4: recurring sweep + lazy activation are CAS-guarded', () => {
       },
       vendors: {
         findOne: () =>
-          Promise.resolve({ id: V2, status: 'approved', nameAr: 'نشاط' }),
+          Promise.resolve({
+            id: V2,
+            status: 'approved',
+            nameAr: 'نشاط',
+            categoryId: V3,
+          }),
       },
       products: {
         find: () =>

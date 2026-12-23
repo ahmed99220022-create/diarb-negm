@@ -155,6 +155,7 @@ import {
 } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
+import { freeTwoAuditRow, mayConsumeFreeTwo } from '../free-listings';
 import type { Response } from 'express';
 import {
   PermissionsGuard,
@@ -6125,6 +6126,24 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       // way: uuid = text). The id is v.id READ BACK from the vendors
       // table (a uuid column), asserted to UUID shape first, and bound
       // as a parameter per statement below.
+      // Free-two tombstones: cascade-deleting this vendor's ads
+      // must not reopen creators' free slots (resident listings
+      // under the merged activity included; kind=null witnesses
+      // too). Written inside the cascade transaction before the
+      // raw deletes; scope is re-decided at count time from the
+      // stored details, so out-of-scope rows consume nothing.
+      {
+        const doomedAds = await tx
+          .getRepository(AdCampaign)
+          .find({ where: { vendorId: id } });
+        const auditRepo = tx.getRepository(AuditLog);
+        for (const doomed of doomedAds) {
+          if (mayConsumeFreeTwo(doomed))
+            await auditRepo.save(
+              auditRepo.create(freeTwoAuditRow(admin.id, doomed, 'ad.deleted')),
+            );
+        }
+      }
       const vid = v.id;
       if (
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(

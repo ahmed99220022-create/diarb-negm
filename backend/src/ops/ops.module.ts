@@ -278,6 +278,8 @@ import {
   FREE_LISTINGS_LIMIT_MESSAGE_AR,
   FREE_LISTINGS_LIMIT_STEPS_AR,
   isFreeTwoScope,
+  isFreeTwoConsuming,
+  freeTwoAuditRow,
   countFreeListingsUsed,
   NEW_CAR_AD_TYPE,
   USED_CAR_AD_TYPE,
@@ -5355,10 +5357,55 @@ export class OpsService {
     });
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
     const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
-    const mine = await repo.find({
-      where: { createdById: user.id, kind: 'listing' },
-    });
-    const used = countFreeListingsUsed(mine, estateCat?.id, carsCat?.id);
+    // kind=null legacy witnesses count exactly like kind='listing'
+    // (isFreeTwoScope decides; campaign/other kinds never consume).
+    // Filtering kind='listing' here used to hide null rows entirely:
+    // two legacy free ads + delete reopened the slot for a third.
+    const mine = await repo.find({ where: { createdById: user.id } });
+    let used = countFreeListingsUsed(mine, estateCat?.id, carsCat?.id);
+    const liveConsumingIds = new Set(
+      mine
+        .filter((a) => isFreeTwoConsuming(a, estateCat?.id, carsCat?.id))
+        .map((a) => a.id),
+    );
+    // Deleting a consuming free ad must not reopen the slot (flood
+    // the review queue, delete, repost forever): deleteAd writes a
+    // freeTwoConsumed tombstone into audit_log inside the delete
+    // transaction, and it keeps consuming here. Expired approved
+    // ads already consume via their live row above.
+    const auditQuery =
+      mgr && typeof mgr.query === 'function'
+        ? mgr.query.bind(mgr)
+        : typeof this.ds?.query === 'function'
+          ? this.ds.query.bind(this.ds)
+          : null;
+    if (auditQuery) {
+      // Tombstones (ad.deleted) + consumed markers
+      // (ad.free_two_consumed after approved/stopped -> rejected/
+      // banned), deduped by ad id and never double-counted against
+      // a still-live consuming row (re-approved after a marker).
+      // Scope is re-decided from the stored details, so a cascade
+      // tombstone for an out-of-scope listing consumes nothing.
+      const rows = await auditQuery(
+        `SELECT "resourceId", details FROM audit_log
+          WHERE action IN ('ad.deleted', 'ad.free_two_consumed')
+            AND details->>'freeTwoConsumed' = 'true'
+            AND details->>'createdById' = $1`,
+        [user.id],
+      );
+      const seen = new Set<string>();
+      for (const row of rows ?? []) {
+        const rid = row?.resourceId ? String(row.resourceId) : null;
+        if (rid && (liveConsumingIds.has(rid) || seen.has(rid))) continue;
+        if (rid) seen.add(rid);
+        const d = (row?.details ?? {}) as {
+          kind?: string | null;
+          adType?: string | null;
+          targetSectionId?: string | null;
+        };
+        if (isFreeTwoScope(d, estateCat?.id, carsCat?.id)) used += 1;
+      }
+    }
     if (used >= FREE_LISTINGS_LIMIT) {
       throw new ForbiddenException({
         error: 'FREE_LISTINGS_LIMIT',
@@ -5774,7 +5821,10 @@ export class OpsService {
       contactPhone?: string | null;
     },
   ): Promise<void> {
-    if (user.role !== 'admin') {
+    // Ownership holds for EVERY caller, admin included — same
+    // contract as the createAd pre-check; a raced replay must not
+    // leak another account's ad to an admin via its key.
+    {
       let owns = prior.createdById != null && prior.createdById === user.id;
       if (!owns && prior.createdById == null && prior.vendorId) {
         const v = await this.vendors.findOne({
@@ -5804,10 +5854,15 @@ export class OpsService {
     // Coverage P2-12: idempotent replay FIRST (before the rate
     // limiter and gates), scoped to the caller — another user's
     // key (admin included) never replays their ad, and a changed
-    // payload under the same key is a conflict.
-    if (dto.idempotencyKey) {
+    // payload under the same key is a conflict. The stored key is
+    // trimmed, so normalize ONCE here and use it for every replay
+    // lookup and the insert — a padded retry must find its winner,
+    // and a whitespace-only key is no key at all (never a lookup
+    // for '' beside a null insert).
+    const idempotencyKey = dto.idempotencyKey?.trim() || null;
+    if (idempotencyKey) {
       const prior = await this.ads.findOne({
-        where: { idempotencyKey: dto.idempotencyKey },
+        where: { idempotencyKey },
       });
       if (prior) {
         if (prior.createdById !== user.id) {
@@ -6220,22 +6275,41 @@ export class OpsService {
         );
       }
       const adsRepo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
-      // R4-D409 — atomic cross-type claim in the same transaction as
-      // the campaign insert (a rollback frees it; the idempotent
-      // replay was already re-checked inside the lock above, and a
-      // same-owner claim is held, never double-claimed).
-      if (paidReceipt) {
-        await claimPaymentReference(mgr ?? this.ds.manager, {
-          method: dto.paymentMethod!.trim(),
-          receiptNumber: dto.receiptNumber!.trim(),
-          ownerId: user.id,
-          kind: 'ad',
-          recordId: null,
-        });
-      }
       let replayed = false;
-      const ad = await adsRepo
-        .save(
+      // A 23505 (idempotency-key / receipt-norm race) inside the
+      // create transaction aborts it in Postgres: the catch below
+      // then 500s with 25P02 on its own replay lookup instead of
+      // returning the winner / the Arabic 409. Guard claim+insert
+      // with a SAVEPOINT (before the claim, so rolling back also
+      // undoes this attempt's receipt claim — never an orphan
+      // claim beside a replayed winner) and roll back to it on
+      // failure so the tx stays usable (same pattern as
+      // claimPaymentReference / ad-review healLedger).
+      const createSavepoint =
+        mgr &&
+        typeof mgr.query === 'function' &&
+        mgr.queryRunner?.isTransactionActive
+          ? mgr.query.bind(mgr)
+          : null;
+      if (createSavepoint)
+        await createSavepoint('SAVEPOINT ad_create');
+      let ad!: AdCampaign;
+      try {
+        // R4-D409 — atomic cross-type claim in the same transaction
+        // as the campaign insert (a rollback frees it; the
+        // idempotent replay was already re-checked inside the lock
+        // above, and a same-owner claim is held, never
+        // double-claimed).
+        if (paidReceipt) {
+          await claimPaymentReference(mgr ?? this.ds.manager, {
+            method: dto.paymentMethod!.trim(),
+            receiptNumber: dto.receiptNumber!.trim(),
+            ownerId: user.id,
+            kind: 'ad',
+            recordId: null,
+          });
+        }
+        ad = await adsRepo.save(
           adsRepo.create({
             vendorId: vendorId,
             package: dto.package,
@@ -6283,7 +6357,7 @@ export class OpsService {
                 : paid > 0
                   ? 'receipt_submitted'
                   : 'unpaid',
-            idempotencyKey: dto.idempotencyKey?.trim() || null,
+            idempotencyKey,
             // Paid at creation (the customer pays while creating the ad).
             paidAmount:
               dto.paymentMethod?.trim() === 'card_gateway'
@@ -6298,43 +6372,50 @@ export class OpsService {
                   ? new Date()
                   : null,
           }),
-        )
-        .catch(async (e: unknown) => {
-          const errCode =
-            e && typeof e === 'object'
-              ? (e as { code?: unknown }).code
-              : undefined;
-          const errMessage =
-            e && typeof e === 'object'
-              ? scalarText((e as { message?: unknown }).message)
-              : '';
-          // Unique-key race: two concurrent posts with the same key —
-          // return the winner instead of a 500.
-          if (errCode === '23505' || /duplicate key/i.test(errMessage)) {
-            if (dto.idempotencyKey) {
-              const prior = await (
-                mgr ? mgr.getRepository(AdCampaign) : this.ads
-              ).findOne({ where: { idempotencyKey: dto.idempotencyKey } });
-              if (prior) {
-                /* OFF-14: same createdBy guard as the pre-check — the
-                 race path must not leak another account's ad. */
-                await this.assertAdReplay(prior, user, dto);
-                replayed = true;
-                return prior;
-              }
-            }
-            // R3-D130 — any other unique clash on a receipt-backed
-            // create is the duplicate-reference rule: Arabic 409,
-            // never a bare 500.
-            if (paidReceipt) {
-              throw new ConflictException({
-                error: 'DUPLICATE_RECEIPT_NUMBER',
-                message: RECEIPT_CONFLICT_AR.duplicateReference,
-              });
+        );
+        if (createSavepoint)
+          await createSavepoint('RELEASE SAVEPOINT ad_create');
+      } catch (e: unknown) {
+        if (createSavepoint) {
+          await createSavepoint('ROLLBACK TO SAVEPOINT ad_create');
+          await createSavepoint('RELEASE SAVEPOINT ad_create');
+        }
+        const errCode =
+          e && typeof e === 'object'
+            ? ((e as { driverError?: { code?: unknown } }).driverError
+                ?.code ?? (e as { code?: unknown }).code)
+            : undefined;
+        const errMessage =
+          e && typeof e === 'object'
+            ? scalarText((e as { message?: unknown }).message)
+            : '';
+        // Unique-key race: two concurrent posts with the same key —
+        // return the winner instead of a 500.
+        if (errCode === '23505' || /duplicate key/i.test(errMessage)) {
+          if (idempotencyKey) {
+            const prior = await (
+              mgr ? mgr.getRepository(AdCampaign) : this.ads
+            ).findOne({ where: { idempotencyKey } });
+            if (prior) {
+              /* OFF-14: same createdBy guard as the pre-check — the
+               race path must not leak another account's ad. */
+              await this.assertAdReplay(prior, user, dto);
+              replayed = true;
+              ad = prior;
             }
           }
-          throw e;
-        });
+          // R3-D130 — any other unique clash on a receipt-backed
+          // create is the duplicate-reference rule: Arabic 409,
+          // never a bare 500.
+          if (paidReceipt && !replayed) {
+            throw new ConflictException({
+              error: 'DUPLICATE_RECEIPT_NUMBER',
+              message: RECEIPT_CONFLICT_AR.duplicateReference,
+            });
+          }
+        }
+        if (!replayed) throw e;
+      }
       // Fix round 7, N7 — the payment is REAL money received at creation,
       // so it goes to the ads ledger (ad_payments) at once — R35 F-Ads
       // (D8): ONLY when receipt-backed (paidAmount > 0 + receiptNumber).
@@ -6349,6 +6430,22 @@ export class OpsService {
       // reject+resubmit double-counted one (or zero) transfers.
       return { ad, isNew };
     };
+    // Multi-instance race: the prior check inside the in-process
+    // lock can miss a winner committed by another instance; re-check
+    // inside the transaction (after the advisory lock) so a retry
+    // replays instead of hitting the free-two limit / duplicate
+    // receipt 409 against its own first attempt.
+    const replayInTx = async (
+      mgr: EntityManager,
+    ): Promise<{ ad: AdCampaign; isNew: boolean } | null> => {
+      if (!idempotencyKey) return null;
+      const prior = await mgr
+        .getRepository(AdCampaign)
+        .findOne({ where: { idempotencyKey } });
+      if (!prior) return null;
+      await this.assertAdReplay(prior, user, dto);
+      return { ad: prior, isNew: false };
+    };
     let created: { ad: AdCampaign; isNew: boolean };
     if (!paidReceipt && freeTwoGuard) {
       // عدّاد المرتين check-then-act: قفل لكل عميل + إعادة العدّ جوه
@@ -6356,9 +6453,9 @@ export class OpsService {
       created = await runReceiptSerialized(
         [`free-listings:${user.id}`],
         async () => {
-          if (dto.idempotencyKey) {
+          if (idempotencyKey) {
             const prior = await this.ads.findOne({
-              where: { idempotencyKey: dto.idempotencyKey },
+              where: { idempotencyKey },
             });
             if (prior) {
               await this.assertAdReplay(prior, user, dto);
@@ -6369,6 +6466,8 @@ export class OpsService {
             await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
               `free-listings:${user.id}`,
             ]);
+            const replay = await replayInTx(mgr);
+            if (replay) return replay;
             await this.assertFreeListingsLimit(user, mgr);
             return createLocked(mgr);
           });
@@ -6388,9 +6487,9 @@ export class OpsService {
           // concurrent retry with the same key returns the original
           // campaign — it must not fall into the duplicate-reference
           // 409 against its own first attempt.
-          if (dto.idempotencyKey) {
+          if (idempotencyKey) {
             const prior = await this.ads.findOne({
-              where: { idempotencyKey: dto.idempotencyKey },
+              where: { idempotencyKey },
             });
             if (prior) {
               await this.assertAdReplay(prior, user, dto);
@@ -6405,8 +6504,14 @@ export class OpsService {
               await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
                 `free-listings:${user.id}`,
               ]);
-              await this.assertFreeListingsLimit(user, mgr);
             }
+            // After BOTH locks the winner is committed and visible
+            // on the transaction manager; replay before the free
+            // limit so a retry of the second free ad (or a paid
+            // retry) replays instead of FREE_LISTINGS_LIMIT / 409.
+            const replay = await replayInTx(mgr);
+            if (replay) return replay;
+            if (freeTwoGuard) await this.assertFreeListingsLimit(user, mgr);
             return createLocked(mgr);
           });
         },
@@ -7369,6 +7474,7 @@ export class OpsService {
           adPayments: this.adPayments,
           vendors: this.vendors,
           categories: this.categories,
+          audit: this.audit,
         },
         { adId: id, status, reviewerId: user.id, expectedPrevStatus: a.status },
       );
@@ -7552,6 +7658,7 @@ export class OpsService {
         adPayments: this.adPayments,
         vendors: this.vendors,
         categories: this.categories,
+        audit: this.audit,
       },
       {
         adId: id,
@@ -7820,6 +7927,28 @@ export class OpsService {
             );
         }
       }
+      // A consuming free-two row cannot be reclassified out of
+      // scope by editing adType (estate/used-car -> mobiles etc.):
+      // that freed the slot without deletion, bypassing the
+      // tombstone. Classification is fixed once consuming, the
+      // mirror of the paid->free block above. Rejected/banned rows
+      // never consumed, so their type stays editable; edits that
+      // stay in scope (incl. estate-section rows) are unaffected.
+      if (adType != null && adType !== a.adType && a.createdById) {
+        const estateCat = await this.categories.findOne({
+          where: { slug: 'real-estate' },
+        });
+        const carsCat = await this.categories.findOne({
+          where: { slug: 'cars' },
+        });
+        if (
+          isFreeTwoConsuming(a, estateCat?.id, carsCat?.id) &&
+          !isFreeTwoScope({ ...a, adType }, estateCat?.id, carsCat?.id)
+        )
+          throw new BadRequestException(
+            'ماينفعش تغيّر نوع إعلان مستهلِك من مرتي النشر المجاني لنوع خارج النطاق — النوع ثابت بعد النشر، احذف الإعلان واعمل طلب تاجر لو خلصت مرتيك',
+          );
+      }
       // Coverage P1-10: adType cannot be nulled out (that erased
       // the paid/free classification).
       if (adType == null && a.adType != null) {
@@ -7971,6 +8100,27 @@ export class OpsService {
     // re-read and nothing is touched. reviewAd's CAS blocks on the
     // row lock, then fails its status claim once the row is gone.
     const prevStatus = a.status;
+    // Free-two tombstone: a pending/approved/stopped free-scope
+    // listing consumed one of the two free slots; hard-deleting the
+    // row must not hand the slot back. The tombstone is the
+    // 'ad.deleted' audit row itself, written INSIDE the delete
+    // transaction (fail-closed: if it cannot be written the delete
+    // rolls back), and assertFreeListingsLimit counts it.
+    // Rejected/banned never consumed, so they leave no tombstone.
+    const _estateCat = await this.categories
+      ?.findOne({ where: { slug: 'real-estate' } })
+      .catch(() => null);
+    const _carsCat = await this.categories
+      ?.findOne({ where: { slug: 'cars' } })
+      .catch(() => null);
+    // kind=null legacy rows consume exactly like kind='listing'
+    // (isFreeTwoScope excludes campaign/other kinds).
+    const freeTwoConsumed = isFreeTwoConsuming(
+      a,
+      _estateCat?.id,
+      _carsCat?.id,
+    );
+    const tombstone = freeTwoAuditRow(user.id, a, 'ad.deleted');
     let ledgerRows: AdPayment[] = [];
     if (typeof this.ds?.transaction === 'function') {
       await this.ds.transaction(async (mgr: EntityManager) => {
@@ -7993,6 +8143,10 @@ export class OpsService {
         await mgr
           .getRepository(PaymentReceipt)
           .delete({ kind: 'ad', adId: id });
+        if (freeTwoConsumed) {
+          const auditRepo = mgr.getRepository(AuditLog);
+          await auditRepo.save(auditRepo.create(tombstone));
+        }
         await mgr.getRepository(AdCampaign).remove(locked);
       });
     } else {
@@ -8010,6 +8164,8 @@ export class OpsService {
       ledgerRows = await this.adPayments.find({ where: { adId: id } });
       if (ledgerRows.length) await this.adPayments.remove(ledgerRows);
       await this.adReceipts.delete({ kind: 'ad', adId: id });
+      if (freeTwoConsumed && this.audit)
+        await this.audit.save(this.audit.create(tombstone));
       await this.ads.remove(a);
     }
     const reversedAmount = ledgerRows.reduce((s, p) => s + Number(p.amount), 0);
@@ -8028,10 +8184,13 @@ export class OpsService {
         { vendorId: a.vendorId, senderName: 'مالك المنصة' },
       );
     }
-    await this.log(user.id, 'ad.deleted', 'ad_campaign', id, {
-      vendorId: a.vendorId,
-      titleAr: a.titleAr,
-    });
+    // When a tombstone was written it IS the ad.deleted audit row;
+    // logging again would double-count the consumed slot.
+    if (!freeTwoConsumed)
+      await this.log(user.id, 'ad.deleted', 'ad_campaign', id, {
+        vendorId: a.vendorId,
+        titleAr: a.titleAr,
+      });
     if (ledgerRows.length) {
       await this.log(user.id, 'ad.ledger_reversed', 'ad_campaign', id, {
         vendorId: a.vendorId,

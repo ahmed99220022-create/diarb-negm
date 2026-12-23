@@ -353,7 +353,7 @@ export class ReportsService {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             `user-report-open:${user.id}:${dto.kind}:${targetId}`,
           ]);
-          const dup = await tx.getRepository(Report).findOne({
+          const racedDup = await tx.getRepository(Report).findOne({
             where: {
               reporterId: user.id,
               kind: dto.kind,
@@ -361,7 +361,7 @@ export class ReportsService {
               status: 'new',
             },
           });
-          if (dup) return { report: dup, deduped: true };
+          if (racedDup) return { report: racedDup, deduped: true };
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
             'user-report-number',
           ]);
@@ -526,6 +526,7 @@ export class ReportsService {
                 adPayments: this.ds.getRepository(AdPayment),
                 vendors: this.vendors,
                 categories: this.ds.getRepository(Category),
+                audit: this.ds.getRepository(AuditLog),
               },
               {
                 adId: r.targetId,

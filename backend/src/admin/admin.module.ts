@@ -175,6 +175,7 @@ import {
   refundJoinSql,
 } from './report-money-sql';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
+import { freeTwoAuditRow, mayConsumeFreeTwo } from '../free-listings';
 import type { AuthedUser } from '../common';
 import {
   PermissionsGuard,
@@ -3372,6 +3373,24 @@ export class AdminService {
                 .delete({ vendorId: v.id })
             ).affected,
           );
+          // Free-two tombstones before the cascade delete: other
+          // creators' ads under this vendor keep consuming their
+          // slots (kind=null witnesses included); scope re-decided
+          // at count time from stored details.
+          {
+            const doomedAds = await tx
+              .getRepository(AdCampaign)
+              .find({ where: { vendorId: v.id } });
+            const auditRepo = tx.getRepository(AuditLog);
+            for (const doomed of doomedAds) {
+              if (mayConsumeFreeTwo(doomed))
+                await auditRepo.save(
+                  auditRepo.create(
+                    freeTwoAuditRow(admin.id, doomed, 'ad.deleted'),
+                  ),
+                );
+            }
+          }
           bump(
             'adCampaigns',
             (await tx.getRepository(AdCampaign).delete({ vendorId: v.id }))
@@ -3523,7 +3542,7 @@ export class AdminService {
         // تذهب لحساب محذوف. (إعلانات أنشطته حُذفت في حلقة الأنشطة.)
         const myAds = await tx
           .getRepository(AdCampaign)
-          .find({ where: { createdById: id }, select: { id: true } });
+          .find({ where: { createdById: id } });
         if (myAds.length) {
           const myAdIds = myAds.map((a) => a.id);
           bump(
@@ -3539,6 +3558,21 @@ export class AdminService {
                 .delete({ kind: 'ad', adId: In(myAdIds) })
             ).affected,
           );
+          // Tombstones keyed by the deleted creator id: they bind
+          // if the same id is ever restored; a brand-new account is
+          // a new identity the free-two rule cannot see (explicit
+          // limit, not a silent reopen for surviving creators).
+          {
+            const auditRepo = tx.getRepository(AuditLog);
+            for (const doomed of myAds) {
+              if (mayConsumeFreeTwo(doomed))
+                await auditRepo.save(
+                  auditRepo.create(
+                    freeTwoAuditRow(admin.id, doomed, 'ad.deleted'),
+                  ),
+                );
+            }
+          }
           bump(
             'adCampaigns',
             (await tx.getRepository(AdCampaign).delete({ createdById: id }))

@@ -21,7 +21,8 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { QueryFailedError } from 'typeorm';
 import type { DataSource, EntityManager, Repository } from 'typeorm';
-import { AdCampaign, AdPayment, Category, Vendor } from './entities';
+import { AdCampaign, AdPayment, AuditLog, Category, Vendor } from './entities';
+import { freeTwoAuditRow, isFreeTwoConsuming } from './free-listings';
 
 export type AdReviewStatus = 'approved' | 'rejected' | 'stopped' | 'banned';
 
@@ -133,9 +134,22 @@ async function healLedger(
           .execute();
         rows.push({ adId: ad.id } as AdPayment);
         if (res.identifiers?.length) changed = true;
-      } else
+      } else {
+        // Fallback insert (no QueryBuilder on the repo): catching a
+        // 23505 from save() inside a live Postgres transaction leaves
+        // the tx ABORTED, so the next statement 500s even though
+        // exactly-once held. Guard the insert with a SAVEPOINT when
+        // the caller supplied an active transaction, and roll back
+        // to it on failure so the tx stays usable (adv8 P2-1).
+        const savepoint =
+          typeof mgr.query === 'function' &&
+          mgr.queryRunner?.isTransactionActive
+            ? mgr.query.bind(mgr)
+            : null;
+        if (savepoint) await savepoint('SAVEPOINT ad_ledger_heal');
         try {
           await payments.save(payments.create(row));
+          if (savepoint) await savepoint('RELEASE SAVEPOINT ad_ledger_heal');
           rows.push({ adId: ad.id } as AdPayment);
           changed = true;
         } catch (e) {
@@ -144,9 +158,14 @@ async function healLedger(
           const code =
             (e as { driverError?: { code?: string } }).driverError?.code ??
             (e as { code?: string }).code;
+          if (savepoint) {
+            await savepoint('ROLLBACK TO SAVEPOINT ad_ledger_heal');
+            await savepoint('RELEASE SAVEPOINT ad_ledger_heal');
+          }
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
           rows.push({ adId: ad.id } as AdPayment);
         }
+      }
     }
     // adv8 P2-2(a): 'verified' must never claim confirmed payment
     // with no ledger row behind it (rejected→stopped used to set
@@ -251,6 +270,53 @@ export async function applyAdReviewInTx(
   // instead of blindly deduping (adv7 P1-3).
   healed = (await healLedger(mgr, ad, opts.status)) || healed;
 
+  // Free-two consumed marker: approved/stopped -> rejected/banned
+  // must not hand the slot back (the ad was published/consuming).
+  // Pending -> rejected/banned frees it (never published, the
+  // documented rule). Written inside this transaction, fail-closed;
+  // assertFreeListingsLimit dedupes by ad id against live rows and
+  // delete tombstones. kind=null legacy rows count like 'listing'.
+  const markConsumed = async (
+    row: AdCampaign,
+    rowPrevStatus: string,
+  ): Promise<void> => {
+    if (
+      (rowPrevStatus !== 'approved' && rowPrevStatus !== 'stopped') ||
+      (opts.status !== 'rejected' && opts.status !== 'banned') ||
+      !row.createdById ||
+      (row.kind != null && row.kind !== 'listing')
+    )
+      return;
+    const cats = mgr.getRepository(Category);
+    const estateCat =
+      typeof cats?.findOne === 'function'
+        ? await cats.findOne({ where: { slug: 'real-estate' } })
+        : null;
+    const carsCat =
+      typeof cats?.findOne === 'function'
+        ? await cats.findOne({ where: { slug: 'cars' } })
+        : null;
+    if (
+      !isFreeTwoConsuming(
+        { ...row, status: rowPrevStatus },
+        estateCat?.id,
+        carsCat?.id,
+      )
+    )
+      return;
+    const auditRepo = mgr.getRepository(AuditLog);
+    await auditRepo.save(
+      auditRepo.create(
+        freeTwoAuditRow(
+          opts.reviewerId,
+          { ...row, status: rowPrevStatus },
+          'ad.free_two_consumed',
+        ),
+      ),
+    );
+  };
+  if (!deduped) await markConsumed(ad, prevStatus);
+
   const bannedSiblings: { id: string; vendorId: string }[] = [];
   let banOwnerSkippedNoIdentity = false;
   if (opts.status === 'banned' && opts.banOwner) {
@@ -323,6 +389,7 @@ export async function applyAdReviewInTx(
           sib.reviewedBy = opts.reviewerId;
           sib.reviewNote = sibNote;
           await healLedger(mgr, sib, 'banned');
+          await markConsumed(sib, sibPrev);
           bannedSiblings.push({ id: sib.id, vendorId: sib.vendorId });
         }
       }
@@ -348,6 +415,7 @@ export async function applyAdReview(
     adPayments: Repository<AdPayment>;
     vendors: Repository<Vendor>;
     categories?: Repository<Category>;
+    audit?: Repository<AuditLog>;
   },
   opts: ApplyAdReviewOpts,
 ): Promise<AdReviewTxResult> {
@@ -359,6 +427,7 @@ export async function applyAdReview(
     [AdPayment, fallback.adPayments],
     [Vendor, fallback.vendors],
     [Category, fallback.categories],
+    [AuditLog, fallback.audit],
   ]);
   const mgr: Mgr = {
     getRepository: ((entity: unknown) => {
