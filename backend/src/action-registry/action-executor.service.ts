@@ -827,6 +827,10 @@ export class ActionExecutorService {
     let handlerStarted = false;
     let handlerResult: unknown = null;
     try {
+      // Owner/permission FIRST: a non-owner gets 403 even with a
+      // malformed envelope or no previewHash, never a 400 that
+      // leaks the validation order (import/apply sweep rule).
+      const { db: actor, actorKind } = await this.assertActor(def, user);
       // Strict envelope: a client-supplied risk/actor/stepUp field is
       // an attempt to renegotiate the server-side definition — refuse.
       for (const key of Object.keys(envelope ?? {})) {
@@ -839,7 +843,6 @@ export class ActionExecutorService {
             `خانة غير مسموحة في طلب التنفيذ «${key}»`,
           );
       }
-      const { db: actor, actorKind } = await this.assertActor(def, user);
       const input = validateActionInput(def, envelope?.input ?? {});
       const handler = this.handlerOr500(def);
 

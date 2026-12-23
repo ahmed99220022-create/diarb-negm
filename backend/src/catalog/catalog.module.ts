@@ -7940,8 +7940,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** بوابات الاستيراد المشتركة (معاينة وتأكيد بنفس الحكم). */
-  private async assertImportGates(
+  /** Owner/permission gate alone, callable by the controller BEFORE
+   *  it validates import options (fingerprint/mapping/onlyRows):
+   *  a non-owner gets 403 even with malformed options, never a 400
+   *  that leaks the validation order (same rule as the permissions
+   *  import apply). */
+  async assertImportOwnerGate(
     vendorId: string,
     ownerId: string,
     isAdmin: boolean,
@@ -7957,6 +7961,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
+    return v;
+  }
+
+  /** بوابات الاستيراد المشتركة (معاينة وتأكيد بنفس الحكم). */
+  private async assertImportGates(
+    vendorId: string,
+    ownerId: string,
+    isAdmin: boolean,
+  ) {
+    const v = await this.assertImportOwnerGate(vendorId, ownerId, isAdmin);
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
     if (v.status === 'suspended')
       throw new BadRequestException(
@@ -11216,13 +11230,15 @@ export class VendorsController {
     }),
   )
   @Post(':id/products/import/preview')
-  previewImport(
+  async previewImport(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @UploadedFile()
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     @Body() body: ImportOptionsBodyDto,
   ) {
+    // Owner/permission BEFORE options validation (403, never 400).
+    await this.svc.assertImportOwnerGate(id, u.id, u.role === 'admin');
     return this.svc.previewImportProducts(
       id,
       u.id,
@@ -11249,13 +11265,15 @@ export class VendorsController {
     }),
   )
   @Post(':id/products/import')
-  importProducts(
+  async importProducts(
     @Param('id') id: string,
     @CurrentUser() u: AuthedUser,
     @UploadedFile()
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     @Body() body: ImportOptionsBodyDto,
   ) {
+    // Owner/permission BEFORE fingerprint/options validation.
+    await this.svc.assertImportOwnerGate(id, u.id, u.role === 'admin');
     const allow =
       body?.allowDuplicates === true ||
       body?.allowDuplicates === 'true' ||
