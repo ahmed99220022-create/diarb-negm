@@ -281,6 +281,31 @@ export function ifNoneMatchMatches(
   });
 }
 
+/** Single-flight leader for one cache key. `path` is explicit (never
+ *  derived from the key string) so invalidation prefix-matching is
+ *  exact whatever the key format becomes. `done` resolves when the
+ *  leader settles; `changed` also resolves when it is detached by an
+ *  invalidation, so joiners re-check immediately instead of waiting
+ *  for a pre-invalidation leader they must not be served from. */
+export interface PublicCacheFlight {
+  key: string;
+  path: string;
+  done: Promise<void>;
+  changed: Promise<void>;
+  detached: boolean;
+}
+interface InternalFlight extends PublicCacheFlight {
+  wakeDone: () => void;
+  wakeChanged: () => void;
+  settled: boolean;
+}
+/** Cap on concurrent upstream leaders per key: the current leader
+ *  plus at most one detached pre-invalidation leader. Beyond that,
+ *  new requests WAIT for a slot — they are never attached to an old
+ *  leader (that would re-open serving pre-invalidation bodies) and
+ *  never spawn unbounded leaders under repeated invalidations. */
+export const MAX_CONCURRENT_FLIGHTS_PER_KEY = 2;
+
 interface CacheEntry {
   body: Buffer;
   gzipped?: Buffer;
@@ -295,6 +320,78 @@ interface CacheEntry {
 export class PublicResponseCache {
   private entries = new Map<string, CacheEntry>();
   private totalBytes = 0;
+  // Single-flight registry lives here, not in the middleware closure,
+  // so EVERY invalidation path detaches leaders synchronously in the
+  // same tick as the entry drop: local mutation deleteByPrefixes/
+  // clear AND the cross-replica clear() called from main.ts.
+  private flights = new Map<string, InternalFlight>();
+  private allFlights = new Map<string, Set<InternalFlight>>();
+  private generation = 0;
+
+  /** Bumped by every invalidation, even one dropping 0 entries: a
+   *  response whose upstream read started before it must not store. */
+  get gen(): number {
+    return this.generation;
+  }
+
+  currentFlight(key: string): PublicCacheFlight | undefined {
+    return this.flights.get(key);
+  }
+
+  concurrentFlights(key: string): number {
+    return this.allFlights.get(key)?.size ?? 0;
+  }
+
+  flightDonePromises(key: string): Promise<void>[] {
+    return [...(this.allFlights.get(key) ?? [])].map((f) => f.done);
+  }
+
+  /** Caller must have checked currentFlight/cap in the same tick —
+   *  check+lead/join is atomic because nothing here awaits. */
+  beginFlight(key: string, path: string): PublicCacheFlight {
+    let wakeDone!: () => void;
+    let wakeChanged!: () => void;
+    const flight: InternalFlight = {
+      key,
+      path,
+      detached: false,
+      settled: false,
+      done: new Promise<void>((r) => (wakeDone = r)),
+      changed: new Promise<void>((r) => (wakeChanged = r)),
+      wakeDone,
+      wakeChanged,
+    };
+    this.flights.set(key, flight);
+    let set = this.allFlights.get(key);
+    if (!set) this.allFlights.set(key, (set = new Set()));
+    set.add(flight);
+    return flight;
+  }
+
+  /** Identity-checked cleanup: a detached leader finishing late must
+   *  not evict the fresh leader that replaced it. Idempotent. */
+  settleFlight(flight: PublicCacheFlight): void {
+    const f = flight as InternalFlight;
+    if (f.settled) return;
+    f.settled = true;
+    if (this.flights.get(f.key) === f) this.flights.delete(f.key);
+    const set = this.allFlights.get(f.key);
+    if (set) {
+      set.delete(f);
+      if (set.size === 0) this.allFlights.delete(f.key);
+    }
+    f.wakeChanged();
+    f.wakeDone();
+  }
+
+  private detachFlights(match: (path: string) => boolean): void {
+    for (const f of [...this.flights.values()]) {
+      if (!match(f.path)) continue;
+      f.detached = true;
+      if (this.flights.get(f.key) === f) this.flights.delete(f.key);
+      f.wakeChanged();
+    }
+  }
 
   constructor(
     private maxEntries = 200,
@@ -351,13 +448,22 @@ export class PublicResponseCache {
   }
 
   clear(): void {
+    // One synchronous block, no await: generation + entries + flight
+    // detach — no window where a post-invalidation request can join
+    // a pre-invalidation leader.
+    this.generation++;
     this.entries.clear();
     this.totalBytes = 0;
+    this.detachFlights(() => true);
   }
 
   /** Capacity P2-6: drop only entries whose path starts with one of
    *  `prefixes` (keys are `path?query`); returns how many dropped. */
   deleteByPrefixes(prefixes: string[]): number {
+    this.generation++;
+    this.detachFlights((path) =>
+      prefixes.some((pre) => path === pre || path.startsWith(`${pre}/`)),
+    );
     let dropped = 0;
     for (const key of [...this.entries.keys()]) {
       const path = key.split('?')[0];
@@ -396,7 +502,7 @@ interface HttpPerfRequest {
   path?: string;
   url?: string;
   headers?: Record<string, HeaderValue>;
-  __dnCacheWaited?: boolean;
+  __dnCacheWaitUntil?: number;
 }
 interface HttpPerfResponse {
   statusCode: number;
@@ -476,13 +582,18 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
   const cache = options.cache ?? new PublicResponseCache();
   const onInvalidate = options.onInvalidate;
   const cdn = options.cdn;
-  // PHASE3-PERF single-flight: on a cache miss/expiry every concurrent
-  // guest request used to run the full controller+DB path (thundering
-  // herd at each 30s TTL boundary). The first miss leads; identical
-  // concurrent GETs wait for it to populate the cache, then serve the
-  // hit. A leader that errors / does not cache wakes waiters, which
-  // then proceed normally; a 10s cap bounds the wait either way.
-  const inFlight = new Map<string, Promise<void>>();
+  // PHASE3-PERF single-flight (registry on the cache, see above): on
+  // a cache miss/expiry every concurrent guest request used to run
+  // the full controller+DB path (thundering herd at each 30s TTL
+  // boundary). The first miss leads; identical concurrent GETs wait
+  // for it to populate the cache, then serve the hit. Invalidation
+  // detaches the leader: joiners wake and re-check (lead/join fresh,
+  // or wait for a slot at the per-key cap) — never served the old
+  // leader's body. A leader that errors / does not cache wakes
+  // waiters, which then proceed normally; a 10s total deadline
+  // bounds waiting either way, after which the request reads
+  // upstream itself (fresh) but stores only if no invalidation
+  // landed meanwhile.
   const publicCc = (rule: PublicCacheRule) =>
     publicCacheControl(rule.maxAgeSec, rule.swrSec, cdn);
   const cdnHeaders = (): Record<string, string> | undefined =>
@@ -523,6 +634,8 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         ? publicCacheRule(path)
         : undefined;
     const cacheKey = rule ? normalizeCacheKey(path, rawQuery) : undefined;
+    const startGen = cache.gen;
+    let flight: PublicCacheFlight | undefined;
     const acceptEncoding = req.headers?.['accept-encoding'];
     const wantGzip = acceptsGzip(
       typeof acceptEncoding === 'string' ? acceptEncoding : undefined,
@@ -568,29 +681,35 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         });
         return;
       }
-      // PHASE3-PERF single-flight (see inFlight above): wait for the
-      // leader once, then re-enter — normally a HIT; if the leader
-      // failed to cache, this request proceeds as a normal miss
-      // (the flag prevents a second wait / livelock).
-      const leader = inFlight.get(cacheKey);
-      if (leader && !req.__dnCacheWaited) {
-        req.__dnCacheWaited = true;
+      // Check + join/lead in this one synchronous tick (no await
+      // between reading the registry and registering): after any
+      // wait the request re-enters and re-checks from scratch, so an
+      // invalidation landing during the wait is always honoured.
+      const leader = cache.currentFlight(cacheKey);
+      const concurrent = cache.concurrentFlights(cacheKey);
+      const now = Date.now();
+      const deadline = req.__dnCacheWaitUntil ?? now + 10_000;
+      if (
+        (leader || concurrent >= MAX_CONCURRENT_FLIGHTS_PER_KEY) &&
+        now < deadline
+      ) {
+        req.__dnCacheWaitUntil = deadline;
+        // Joining waits on `changed` (settle OR detach); cap-waiting
+        // waits only for a slot to settle. Neither attaches this
+        // request to an old leader's body — it re-enters and
+        // re-checks cache/registry fresh.
+        const waits = leader
+          ? [leader.changed]
+          : cache.flightDonePromises(cacheKey);
         void Promise.race([
-          leader,
-          new Promise<void>((r) => setTimeout(r, 10_000).unref?.()),
+          ...waits,
+          new Promise<void>((r) => setTimeout(r, deadline - now).unref?.()),
         ]).then(() => httpPerf(req, res, next));
         return;
       }
-      if (!leader) {
-        let wake!: () => void;
-        const done = new Promise<void>((r) => {
-          wake = r;
-        });
-        inFlight.set(cacheKey, done);
-        const release = () => {
-          if (inFlight.get(cacheKey) === done) inFlight.delete(cacheKey);
-          wake();
-        };
+      if (!leader && concurrent < MAX_CONCURRENT_FLIGHTS_PER_KEY) {
+        flight = cache.beginFlight(cacheKey, path);
+        const release = () => cache.settleFlight(flight!);
         res.once?.('finish', release);
         res.once?.('close', release);
       }
@@ -714,24 +833,32 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         return origEnd(body, cb);
       }
 
+      // A leader detached by an invalidation (or an unled request
+      // whose read straddled one) may hold a pre-invalidation body:
+      // never store it over the fresh entry, and downgrade to
+      // private, no-store so browsers/CDNs do not keep it either.
+      // The requester itself still gets its (pre-invalidation) body.
+      const staleFlight = flight ? flight.detached : startGen !== cache.gen;
       const cacheable = Boolean(
-        rule && cacheKey && method === 'GET' && status === 200,
+        rule && cacheKey && method === 'GET' && status === 200 && !staleFlight,
       );
       if (cacheable && rule && cacheKey) {
         cache.set(cacheKey, { body, contentType, maxAgeSec: rule.maxAgeSec });
       }
       const cacheControl =
-        isSensitivePrivatePath(path) && !cacheable
+        staleFlight && rule && method === 'GET' && status === 200
           ? 'private, no-store'
-          : existingCc
-            ? existingCc
-            : cacheable && rule
-              ? publicCc(rule)
-              : status >= 400 ||
-                  !isGetLike ||
-                  path.toLowerCase().startsWith('/auth/')
-                ? 'no-store'
-                : 'private, no-cache';
+          : isSensitivePrivatePath(path) && !cacheable
+            ? 'private, no-store'
+            : existingCc
+              ? existingCc
+              : cacheable && rule
+                ? publicCc(rule)
+                : status >= 400 ||
+                    !isGetLike ||
+                    path.toLowerCase().startsWith('/auth/')
+                  ? 'no-store'
+                  : 'private, no-cache';
 
       void serveBody(req, res, {
         body,
