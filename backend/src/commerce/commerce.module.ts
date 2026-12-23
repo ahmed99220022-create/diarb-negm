@@ -16196,6 +16196,24 @@ export class CommerceService {
     return piasters > 0n ? fromPiasters(piasters) : 0;
   }
 
+  /** Remaining-zero fix: ledger remaining is never spendable/payable
+   *  above the request amount (legacy duplicate credit/reversal rows
+   *  can push the raw sum past it). Missing amount (legacy fixture)
+   *  stays uncapped; a real amount caps every debit sized from
+   *  remaining. Excess above amount stays held in the ledger for
+   *  owner/Hassan accounting review — never paid out here. */
+  private cappedRemaining(
+    r: { amount?: unknown },
+    remaining: number,
+  ): number {
+    const amt = Number(r.amount);
+    const cap =
+      r.amount != null && Number.isFinite(amt) && amt >= 0
+        ? round2(amt)
+        : remaining;
+    return round2(Math.min(Math.max(0, remaining), cap));
+  }
+
   /** Refund loop (2026-12-08) — حالة الدفع المشتقة للعرض: أين وصلت
    *  فلوس الاسترداد بين التاجر والعميل (الواجهة تعرضها نصًا
    *  وأزرارًا حسبها). 'disputed' مالها لسه معلّق — الرصيد نزل
@@ -17148,8 +17166,13 @@ export class CommerceService {
     // القفل قبل قراءة الرصيد: طلبان متزامنان لنفس العميل عند نفس
     // النشاط يتسلسلان، والتاني يقرأ الرصيد بعد خصم الأول.
     await this.lockWallet(tx, userId, vendorId);
-    const balance = await this.walletBalance(userId, vendorId, tx);
-    if (balance <= 0 || round2(total) <= 0) return 0;
+    const balanceP = await this.walletBalancePiasters(userId, vendorId, tx);
+    // D-3: a negative raw ledger alarms (above) and plans no spends.
+    if (balanceP < 0n) return 0;
+    const balance = fromPiasters(balanceP);
+    // Remaining-zero: no zero-balance early return — approved
+    // requests whose remaining already hit 0 are swept to
+    // settled_wallet below even when nothing is left to spend.
     // Wallet-extra P2-6: per-request remaining via SQL aggregate —
     // the old plan loaded every ledger entry of the wallet.
     const remainingRows = await tx.query<
@@ -17170,10 +17193,9 @@ export class CommerceService {
       where: { userId, vendorId, status: 'approved', cashHold: false },
       order: { createdAt: 'ASC' },
     });
-    const plan: { r: RefundRequest; take: number }[] = [];
-    let toSpend = Math.min(balance, round2(total));
+    const plan: { r: RefundRequest; take: number; settle: boolean }[] = [];
+    let toSpend = Math.min(balance, Math.max(0, round2(total)));
     for (const r of requests) {
-      if (toSpend <= 0) break;
       const remainingP = remainingByRequest.get(r.id) ?? 0n;
       if (remainingP < 0n) {
         await this.alarmNegativeLedger(
@@ -17182,16 +17204,30 @@ export class CommerceService {
         );
       }
       const remaining = fromPiasters(remainingP);
-      if (remaining <= 0) continue;
-      const take = Math.min(remaining, toSpend);
-      plan.push({ r, take });
+      if (remaining <= 0) {
+        // Terminal exit: nothing owed on this request anymore.
+        r.status = 'settled_wallet';
+        r.settledAt = new Date();
+        await tx.save(r);
+        continue;
+      }
+      if (toSpend <= 0) continue;
+      const capped = this.cappedRemaining(r, remaining);
+      if (capped <= 0) {
+        r.status = 'settled_wallet';
+        r.settledAt = new Date();
+        await tx.save(r);
+        continue;
+      }
+      const take = Math.min(capped, toSpend);
+      plan.push({ r, take, settle: take >= capped });
       toSpend = round2(toSpend - take);
     }
     const applied = plan.reduce((s, p) => s + p.take, 0);
     if (applied <= 0) return 0;
     const vendorName = await this.merchantNameOf(vendorId);
     let running = balance;
-    for (const { r, take } of plan) {
+    for (const { r, take, settle } of plan) {
       running = round2(running - take);
       await tx.save(
         tx.create(WalletLedgerEntry, {
@@ -17213,7 +17249,7 @@ export class CommerceService {
       const remaining = fromPiasters(
         (remainingByRequest.get(r.id) ?? 0n) - toPiasters(take),
       );
-      if (remaining <= 0) {
+      if (remaining <= 0 || settle) {
         r.status = 'settled_wallet';
         r.settledAt = new Date();
         await tx.save(r);
@@ -17361,14 +17397,26 @@ export class CommerceService {
     let running = await this.walletBalancePiasters(userId, vendorId, tx);
     const vendorName = await this.merchantNameOf(vendorId);
     let reversed = 0;
-    for (const { spend, amount: back } of toReverse) {
-      reversed = round2(reversed + back);
-      running += toPiasters(back);
+    for (const { spend, amount: plannedBack } of toReverse) {
       const r = spend.refundRequestId
         ? await tx.findOne(RefundRequest, {
             where: { id: spend.refundRequestId },
           })
         : null;
+      let back = plannedBack;
+      if (r && spend.refundRequestId && r.amount != null) {
+        const amt = Number(r.amount);
+        if (Number.isFinite(amt) && amt >= 0) {
+          const before = await this.remainingForRequest(
+            spend.refundRequestId,
+            tx,
+          );
+          back = round2(Math.min(back, Math.max(0, round2(amt) - before)));
+        }
+      }
+      if (back <= 0) continue;
+      reversed = round2(reversed + back);
+      running += toPiasters(back);
       await tx.save(
         tx.create(WalletLedgerEntry, {
           userId,
@@ -18536,40 +18584,49 @@ export class CommerceService {
       // Prio-money: nor may it reuse a customer/dues receipt photo.
       await this.assertPayoutProofFreeCrossTable('', null, photoSha, user.id);
     }
+    let zeroSettled = false;
     await this.mutateApprovedRefund(
       r,
       'إثبات الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
+        if (zeroSettled) {
+          fresh.status = 'settled_wallet';
+          fresh.settledAt = new Date();
+          fresh.cashHold = false;
+          return true;
+        }
         fresh.status = 'cash_pending_admin';
         fresh.proofImageUrl = dto.proofImageUrl;
         fresh.proofImageSha = photoSha;
         fresh.proofNote = dto.proofNote ?? null;
         return true;
       },
-      photoSha
-        ? async (tx) => {
-            await tx.query(
-              'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-              [`refund-proof-photo:${photoSha}`],
-            );
-            const clash = await tx.find(RefundRequest, {
-              where: { proofImageSha: photoSha },
-            });
-            if (clash.some((x) => x.id !== r.id)) {
-              throw new ConflictException(
-                'صورة إثبات الكاش دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إثباتها الخاص',
-              );
-            }
-            await this.assertPayoutProofFreeCrossTable(
-              '',
-              null,
-              photoSha,
-              user.id,
-              tx,
-            );
-          }
-        : undefined,
+      async (tx) => {
+        zeroSettled =
+          (await this.remainingForRequest(r.id, tx)) <= 0;
+        if (zeroSettled || !photoSha) return;
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`refund-proof-photo:${photoSha}`],
+        );
+        const clash = await tx.find(RefundRequest, {
+          where: { proofImageSha: photoSha },
+        });
+        if (clash.some((x) => x.id !== r.id)) {
+          throw new ConflictException(
+            'صورة إثبات الكاش دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إثباتها الخاص',
+          );
+        }
+        await this.assertPayoutProofFreeCrossTable(
+          '',
+          null,
+          photoSha,
+          user.id,
+          tx,
+        );
+      },
     );
+    if (zeroSettled) return this.presentRefund(r);
     await this.audit.save(
       this.audit.create({
         actorId: user.id,
@@ -18637,15 +18694,26 @@ export class CommerceService {
         'حجز الاسترداد للدفع النقدي لطلب معتمد بس — الطلب ده لسه مش معتمد.',
       );
     }
+    let zeroSettled = false;
     const holdChanged = await this.mutateApprovedRefund(
       r,
       'حجز الاسترداد للدفع النقدي لطلب معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
+        if (zeroSettled) {
+          fresh.status = 'settled_wallet';
+          fresh.settledAt = new Date();
+          fresh.cashHold = false;
+          return true;
+        }
         if (fresh.cashHold) return false;
         fresh.cashHold = true;
         return true;
       },
+      async (tx) => {
+        zeroSettled = (await this.remainingForRequest(r.id, tx)) <= 0;
+      },
     );
+    if (zeroSettled) return this.presentRefund(r);
     if (!holdChanged) return this.presentRefund(r);
     await this.audit.save(
       this.audit.create({
@@ -18695,10 +18763,17 @@ export class CommerceService {
         'فك حجز الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
       );
     }
+    let zeroSettled = false;
     const releaseChanged = await this.mutateApprovedRefund(
       r,
       'فك حجز الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
+        if (zeroSettled) {
+          fresh.status = 'settled_wallet';
+          fresh.settledAt = new Date();
+          fresh.cashHold = false;
+          return true;
+        }
         if (!fresh.cashHold) return false;
         // Finance audit #13: once payout proof is submitted the
         // transfer may already have landed — releasing the hold
@@ -18711,7 +18786,11 @@ export class CommerceService {
         fresh.cashHold = false;
         return true;
       },
+      async (tx) => {
+        zeroSettled = (await this.remainingForRequest(r.id, tx)) <= 0;
+      },
     );
+    if (zeroSettled) return this.presentRefund(r);
     if (!releaseChanged) return this.presentRefund(r);
     await this.audit.save(
       this.audit.create({
@@ -18791,35 +18870,37 @@ export class CommerceService {
       }
       r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
       await this.lockWallet(qr.manager, r.userId, r.vendorId);
-      remaining = await this.remainingForRequest(r.id, qr.manager);
-      if (remaining <= 0) {
-        throw new BadRequestException(
-          'مفيش مبلغ متبقي يتدفع على طلب الاسترداد ده.',
+      // Remaining-zero: already-claimed settled_cash commits with
+      // no debit instead of rolling back into cash_pending_admin.
+      remaining = this.cappedRemaining(
+        r,
+        await this.remainingForRequest(r.id, qr.manager),
+      );
+      if (remaining > 0) {
+        const rawBalance = await this.walletBalancePiasters(
+          r.userId,
+          r.vendorId,
+          qr.manager,
+        );
+        await qr.manager.save(
+          WalletLedgerEntry,
+          qr.manager.create(WalletLedgerEntry, {
+            userId: r.userId,
+            vendorId: r.vendorId,
+            refundRequestId: r.id,
+            // Fix round 21 (Z4): snapshot the vendor name — the history
+            // must keep it after the business is deleted.
+            vendorName: await this.merchantNameOf(r.vendorId),
+            // Fix round 25 (Z4): snapshot the request number too.
+            requestNumber: r.requestNumber,
+            kind: 'cash_payout',
+            amount: -remaining,
+            // D-3: RAW sum minus payout, clamped only for the CHECK.
+            balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
+            note: `استرداد نقدي ${r.requestNumber} — بإثبات صورة مرفقة`,
+          }),
         );
       }
-      const rawBalance = await this.walletBalancePiasters(
-        r.userId,
-        r.vendorId,
-        qr.manager,
-      );
-      await qr.manager.save(
-        WalletLedgerEntry,
-        qr.manager.create(WalletLedgerEntry, {
-          userId: r.userId,
-          vendorId: r.vendorId,
-          refundRequestId: r.id,
-          // Fix round 21 (Z4): snapshot the vendor name — the history
-          // must keep it after the business is deleted.
-          vendorName: await this.merchantNameOf(r.vendorId),
-          // Fix round 25 (Z4): snapshot the request number too.
-          requestNumber: r.requestNumber,
-          kind: 'cash_payout',
-          amount: -remaining,
-          // D-3: RAW sum minus payout, clamped only for the CHECK.
-          balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
-          note: `استرداد نقدي ${r.requestNumber} — بإثبات صورة مرفقة`,
-        }),
-      );
       await qr.commitTransaction();
     } catch (e) {
       if (qr.isTransactionActive)
@@ -19102,10 +19183,18 @@ export class CommerceService {
       photoSha,
       user.id,
     );
+    let zeroSettled = false;
     await this.mutateApprovedRefund(
       r,
       'إثبات دفع الاسترداد لطلب معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
+        if (zeroSettled) {
+          // No proof stored and no notification: nothing is owed.
+          fresh.status = 'settled_wallet';
+          fresh.settledAt = new Date();
+          fresh.cashHold = false;
+          return true;
+        }
         fresh.receiptNumber = receiptNumber;
         fresh.payoutMethod = method;
         fresh.proofImageUrl = proofImageUrl;
@@ -19116,6 +19205,8 @@ export class CommerceService {
         return true;
       },
       async (tx) => {
+        zeroSettled = (await this.remainingForRequest(r.id, tx)) <= 0;
+        if (zeroSettled) return;
         // Phase4 money: re-check receipt/photo dedup INSIDE the
         // transaction under per-proof advisory locks — two
         // concurrent submissions for different refunds (different
@@ -19168,6 +19259,7 @@ export class CommerceService {
         );
       },
     );
+    if (zeroSettled) return this.presentRefund(r);
     await this.audit.save(
       this.audit.create({
         actorId: user.id,
@@ -19189,7 +19281,7 @@ export class CommerceService {
     const _ppRemaining = await this.remainingForRequest(r.id).catch(() =>
       Number(r.amount),
     );
-    const _ppAmount = _ppRemaining > 0 ? _ppRemaining : Number(r.amount);
+    const _ppAmount = this.cappedRemaining(r, _ppRemaining);
     await this.notify(
       r.userId,
       'refund',
@@ -19297,32 +19389,33 @@ export class CommerceService {
         throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
       }
       await this.lockWallet(qr.manager, r.userId, r.vendorId);
-      remaining = await this.remainingForRequest(r.id, qr.manager);
-      if (remaining <= 0) {
-        throw new BadRequestException(
-          'مفيش مبلغ متبقي يتسوى على طلب الاسترداد ده.',
+      // Remaining-zero: claimed settled_customer commits, no debit.
+      remaining = this.cappedRemaining(
+        r,
+        await this.remainingForRequest(r.id, qr.manager),
+      );
+      if (remaining > 0) {
+        const rawBalance = await this.walletBalancePiasters(
+          r.userId,
+          r.vendorId,
+          qr.manager,
+        );
+        await qr.manager.save(
+          WalletLedgerEntry,
+          qr.manager.create(WalletLedgerEntry, {
+            userId: r.userId,
+            vendorId: r.vendorId,
+            refundRequestId: r.id,
+            vendorName: await this.merchantNameOf(r.vendorId),
+            requestNumber: r.requestNumber,
+            kind: 'vendor_payout',
+            amount: -remaining,
+            // D-3: RAW sum minus payout, clamped only for the CHECK.
+            balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
+            note: `استرداد مدفوع من النشاط ${r.requestNumber} — أكّد العميل الاستلام`,
+          }),
         );
       }
-      const rawBalance = await this.walletBalancePiasters(
-        r.userId,
-        r.vendorId,
-        qr.manager,
-      );
-      await qr.manager.save(
-        WalletLedgerEntry,
-        qr.manager.create(WalletLedgerEntry, {
-          userId: r.userId,
-          vendorId: r.vendorId,
-          refundRequestId: r.id,
-          vendorName: await this.merchantNameOf(r.vendorId),
-          requestNumber: r.requestNumber,
-          kind: 'vendor_payout',
-          amount: -remaining,
-          // D-3: RAW sum minus payout, clamped only for the CHECK.
-          balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
-          note: `استرداد مدفوع من النشاط ${r.requestNumber} — أكّد العميل الاستلام`,
-        }),
-      );
       await qr.commitTransaction();
     } catch (e) {
       if (qr.isTransactionActive)
@@ -19700,32 +19793,33 @@ export class CommerceService {
         throw new BadRequestException('طلب الاسترداد ده مش معترض عليه دلوقتي.');
       }
       await this.lockWallet(qr.manager, r.userId, r.vendorId);
-      remaining = await this.remainingForRequest(r.id, qr.manager);
-      if (remaining <= 0) {
-        throw new BadRequestException(
-          'مفيش مبلغ متبقي يتسوى على طلب الاسترداد ده.',
+      // Remaining-zero: claimed settled_customer commits, no debit.
+      remaining = this.cappedRemaining(
+        r,
+        await this.remainingForRequest(r.id, qr.manager),
+      );
+      if (remaining > 0) {
+        const rawBalance = await this.walletBalancePiasters(
+          r.userId,
+          r.vendorId,
+          qr.manager,
+        );
+        await qr.manager.save(
+          WalletLedgerEntry,
+          qr.manager.create(WalletLedgerEntry, {
+            userId: r.userId,
+            vendorId: r.vendorId,
+            refundRequestId: r.id,
+            vendorName: await this.merchantNameOf(r.vendorId),
+            requestNumber: r.requestNumber,
+            kind: 'vendor_payout',
+            amount: -remaining,
+            // D-3: RAW sum minus payout, clamped only for the CHECK.
+            balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
+            note: `استرداد مدفوع من النشاط ${r.requestNumber} — حسم المالك النزاع لصالح التاجر`,
+          }),
         );
       }
-      const rawBalance = await this.walletBalancePiasters(
-        r.userId,
-        r.vendorId,
-        qr.manager,
-      );
-      await qr.manager.save(
-        WalletLedgerEntry,
-        qr.manager.create(WalletLedgerEntry, {
-          userId: r.userId,
-          vendorId: r.vendorId,
-          refundRequestId: r.id,
-          vendorName: await this.merchantNameOf(r.vendorId),
-          requestNumber: r.requestNumber,
-          kind: 'vendor_payout',
-          amount: -remaining,
-          // D-3: RAW sum minus payout, clamped only for the CHECK.
-          balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
-          note: `استرداد مدفوع من النشاط ${r.requestNumber} — حسم المالك النزاع لصالح التاجر`,
-        }),
-      );
       await qr.commitTransaction();
     } catch (e) {
       if (qr.isTransactionActive)
