@@ -75,7 +75,6 @@ import { Observable, map } from 'rxjs';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsIn } from 'class-validator';
-import { randomUUID } from 'crypto';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -651,6 +650,54 @@ export function isBucketAlreadyExistsBody(bodyText: string): boolean {
     scalarText(parsed.statusCode) === '409' && /already exists/i.test(text)
   );
 }
+/** Same 400-on-the-wire renderer for an object POST with
+ *  x-upsert:false onto an existing path: HTTP 400 + body
+ *  {"statusCode":"409","code":"Duplicate","message":"The resource
+ *  already exists"}. */
+export function isDuplicateObjectBody(bodyText: string): boolean {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = asRecord(JSON.parse(bodyText) as unknown);
+  } catch {
+    return false;
+  }
+  if (!parsed) return false;
+  if (parsed.code === 'Duplicate') return true;
+  if (parsed.code === 'BucketAlreadyExists') return false;
+  const text = `${scalarText(parsed.error)} ${scalarText(parsed.message)}`;
+  return (
+    scalarText(parsed.statusCode) === '409' && /already exists/i.test(text)
+  );
+}
+
+/** Idempotent upload name: a retry (network drop after the object
+ *  landed, double tap, concurrent resubmit) must land on the SAME
+ *  object, not mint a fresh randomUUID orphan every attempt. The
+ *  name is a UUID-shaped HMAC of kind + owner + sanitized bytes,
+ *  keyed with the storage service key — deterministic for the
+ *  owner, unguessable for anyone else (a plain content hash would
+ *  let whoever holds the exact bytes compute a private document's
+ *  path), and distinct per owner/kind so identical bytes from
+ *  another user never resolve to this user's file. UUID shape is
+ *  load-bearing: parseVerificationDocumentRef/parseOwnReceiptPhotoRef
+ *  only accept app-issued `<uuid>.<ext>` filenames. */
+function deterministicPhotoName(
+  key: string,
+  kind: PhotoKind,
+  userId: string,
+  clean: Buffer,
+): string {
+  const digest = createHmac('sha256', key)
+    .update(`${kind}/${userId}/`)
+    .update(clean)
+    .digest();
+  const b = Buffer.from(digest.subarray(0, 16));
+  b[6] = (b[6] & 0x0f) | 0x50; // version 5 (name-based)
+  b[8] = (b[8] & 0x3f) | 0x80; // RFC 4122 variant
+  const h = b.toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
 @Catch()
 export class MulterErrorFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
@@ -1257,15 +1304,23 @@ export class UploadsService {
     await this.assertKindAllowed(opts.actor, kind);
     if (!opts.rateAlreadyCounted) await this.assertUploadRate(userId);
     const cfg = this.requireConfigured();
-    const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
+    const path = `${kind}/${userId}/${deterministicPhotoName(cfg.key, kind, userId, clean)}.${ext}`;
     const sensitive = isSensitivePhotoKind(kind);
     const bucket = sensitive ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET;
+    const result = {
+      url: sensitive
+        ? `${cfg.url}/storage/v1/object/${bucket}/${path}`
+        : `${cfg.url}/storage/v1/object/public/${bucket}/${path}`,
+      path,
+      bucket,
+      private: sensitive,
+    };
     // P1-2: cumulative per-user quota, checked and consumed under
     // a per-user lock so parallel uploads cannot all pass the same
     // pre-upload total (single-replica lock; the listing itself is
     // the durable truth across restarts/replicas).
     return this.withUserUploadLock(userId, async () => {
-      await this.assertStorageQuota(userId, clean.length);
+      await this.assertStorageQuota(userId, clean.length, path);
       await this.ensureBucket(bucket, !sensitive);
       const res = await this.storageFetch(
         `${cfg.url}/storage/v1/object/${bucket}/${path}`,
@@ -1280,21 +1335,21 @@ export class UploadsService {
         },
       );
       if (!res.ok) {
-        await this.logStorageError('object upload', res);
+        const body = await this.readBodyText(res);
+        // Retry of an upload that already landed (same owner, kind
+        // and sanitized bytes ⇒ same deterministic path): the
+        // object is already stored, so this is success with the
+        // same URL — never a duplicate orphan, never a 502 the
+        // client would retry into yet another copy.
+        if (isDuplicateObjectBody(body)) return result;
+        this.logStorageErrorText('object upload', res.status, body);
         throw new BadGatewayException({
           statusCode: 502,
           code: 'photo-storage-error',
           message: `رفع الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
         });
       }
-      return {
-        url: sensitive
-          ? `${cfg.url}/storage/v1/object/${bucket}/${path}`
-          : `${cfg.url}/storage/v1/object/public/${bucket}/${path}`,
-        path,
-        bucket,
-        private: sensitive,
-      };
+      return result;
     });
   }
 
@@ -1362,13 +1417,23 @@ export class UploadsService {
     return out;
   }
 
-  async assertStorageQuota(userId: string, incomingBytes: number) {
+  async assertStorageQuota(
+    userId: string,
+    incomingBytes: number,
+    existingPath?: string,
+  ) {
     // No DataSource = unit fakes with a scripted storage server;
     // the real app always injects it. Listing failure fails
     // closed (502 from walkBucketObjects) rather than waving the
     // upload through uncounted.
     if (!this.ds?.getRepository) return;
-    const own = await this.listOwnObjects(userId);
+    // A retry of an already-stored object (deterministic path)
+    // adds nothing: exclude that object so a user at quota can
+    // still complete the retry instead of being 429'd for bytes
+    // he already owns.
+    const own = (await this.listOwnObjects(userId)).filter(
+      (e) => e.path !== existingPath,
+    );
     const used = own.reduce((a, e) => a + (e.sizeBytes ?? MAX_PHOTO_BYTES), 0);
     if (
       own.length >= MAX_USER_PHOTO_OBJECTS ||

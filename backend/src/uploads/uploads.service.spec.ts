@@ -176,6 +176,57 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     });
   });
 
+  it('uploadPhoto() retry is idempotent: same owner+kind+bytes ⇒ same path, one object, no 502', async () => {
+    // Stateful fake: x-upsert:false onto an existing path answers
+    // the real Supabase wire shape (HTTP 400 + Duplicate body).
+    const objects = new Set<string>();
+    const fetchFn = jest.fn((url: string, init?: RequestInit) => {
+      if (url.includes('/storage/v1/bucket/') && !init?.method) {
+        const isPrivate = url.endsWith(PRIVATE_PHOTO_BUCKET);
+        return Promise.resolve(
+          okResponse(200, {
+            id: isPrivate ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET,
+            public: !isPrivate,
+            file_size_limit: 5 * 1024 * 1024,
+            allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+          }),
+        );
+      }
+      if (init?.method === 'POST' && url.includes('/storage/v1/object/')) {
+        if (objects.has(url))
+          return Promise.resolve(
+            okResponse(400, {
+              statusCode: '409',
+              code: 'Duplicate',
+              message: 'The resource already exists',
+            }),
+          );
+        objects.add(url);
+        return Promise.resolve(okResponse(200, { Key: 'x' }));
+      }
+      return Promise.resolve(okResponse(404, {}));
+    });
+    const svc = new UploadsService(fetchFn);
+    const first = await svc.uploadPhoto('user-42', file, 'document');
+    const retry = await svc.uploadPhoto('user-42', file, 'document');
+    const [c1, c2] = await Promise.all([
+      svc.uploadPhoto('user-42', file, 'document'),
+      svc.uploadPhoto('user-42', file, 'document'),
+    ]);
+    expect(first.path).toMatch(
+      /^document\/user-42\/[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.jpg$/,
+    );
+    expect(retry).toEqual(first);
+    expect(c1).toEqual(first);
+    expect(c2).toEqual(first);
+    expect(objects.size).toBe(1);
+    // Identical bytes from another user: his own object, never user-42's.
+    const other = await svc.uploadPhoto('user-99', file, 'document');
+    expect(other.path.startsWith('document/user-99/')).toBe(true);
+    expect(other.path).not.toBe(first.path);
+    expect(objects.size).toBe(2);
+  });
+
   it('uploadPhoto() creates the bucket when missing, then uploads and returns a public URL', async () => {
     const { svc, calls } = serviceWithFakeStorage(false);
     const res = await svc.uploadPhoto('user-42', file, 'product');
