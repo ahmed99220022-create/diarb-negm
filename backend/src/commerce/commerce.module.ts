@@ -64,6 +64,14 @@ import { returningRows } from '../returning-rows';
 import { restoreWriteGateActive } from '../backup/restore-write-gate';
 import { createHash, randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
+import {
+  cleanId,
+  cleanText,
+  deliveryAffiliation,
+  hasAcceptSnapshot,
+  resolveCompanyTarget,
+  stripCompanyPrefix,
+} from '../delivery-snapshot';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -3111,18 +3119,31 @@ export class CommerceService {
     try {
       if (!courierId) return;
       const courier = await this.couriers.findOne({ where: { id: courierId } });
-      if (!courier?.companyId) return;
+      // fix2: مع علامة قبول في صف المهمة الهدف شركة القبول
+      // (cleanId(companyIdSnapshot)) حصرًا — اسم-بلا-id/حر = بلا
+      // نسخة، ولا fallback لشركة المندوب الحالية B؛ ومندوب محذوف
+      // لا يحرم شركة القبول. بلا علامة (قبل القبول) الحالي كما هو.
+      const deliveryId = cleanId(data.deliveryId);
+      const job = deliveryId
+        ? await this.deliveries.findOne({ where: { id: deliveryId } })
+        : null;
+      const hasSnapshot = hasAcceptSnapshot(job);
+      if (!courier && !hasSnapshot) return;
+      const companyId = resolveCompanyTarget(job, courier?.companyId);
+      if (!companyId) return;
       const company = await this.ds
         .getRepository(DeliveryCompany)
-        .findOne({ where: { id: courier.companyId } });
+        .findOne({ where: { id: companyId } });
       const ownerId = company?.ownerUserId ?? null;
       if (
         !ownerId ||
-        ownerId === courier.userId ||
+        ownerId === courier?.userId ||
         excludeUserIds.includes(ownerId)
       )
         return;
-      const courierName = await this.customerNameOf(courier.userId);
+      const courierName = courier
+        ? await this.customerNameOf(courier.userId)
+        : cleanText(job?.courierNameSnapshot) || null;
       await this.notify(
         ownerId,
         'delivery',
@@ -3130,9 +3151,9 @@ export class CommerceService {
         `مندوبك «${courierName ?? 'مسؤول التوصيل'}»: ${bodyAr}`,
         {
           ...data,
-          courierId: courier.id,
+          courierId: courier?.id ?? courierId,
           courierName,
-          actorId: courier.userId,
+          actorId: courier?.userId ?? null,
         },
       );
     } catch {
@@ -3474,6 +3495,10 @@ export class CommerceService {
       ? await this.couriers.findOne({ where: { id: d.courierId } })
       : null;
     const cu = c ? await this.users.findOne({ where: { id: c.userId } }) : null;
+    // fix2: وسم الانتماء من علامة القبول الموحّدة — snapshot
+    // القبول يحكم (شركة/«حر») ولا يتسرّب الانتماء الحالي B، واسم
+    // بلا id صالح = «حر». بلا علامة: الحالي كما هو بعد التنظيف.
+    const _affil = deliveryAffiliation(d, c);
     // Fix round 16 (R-33): the pool payload carried no customer field at
     // all, so the courier task row could only show the generic fallback
     // «صاحب الطلب». The order's user is the customer — load him here so
@@ -3658,32 +3683,8 @@ export class CommerceService {
       // DESIGN216 tracking: affiliation is visible to the customer on
       // his own order (company name or «حر») — same label rule as the
       // vendor courier list; null only when no courier is assigned.
-      courierCompany: c?.company?.trim()
-        ? c.company
-            .trim()
-            .replace(/^شركة\s+/, '')
-            .trim()
-        : d.companyNameSnapshot?.trim()
-          ? d.companyNameSnapshot
-              .trim()
-              .replace(/^شركة\s+/, '')
-              .trim()
-          : null,
-      courierAffiliationLabel: c
-        ? c.company?.trim()
-          ? `شركة ${c.company
-              .trim()
-              .replace(/^شركة\s+/, '')
-              .trim()}`
-          : 'حر'
-        : d.companyNameSnapshot?.trim()
-          ? `شركة ${d.companyNameSnapshot
-              .trim()
-              .replace(/^شركة\s+/, '')
-              .trim()}`
-          : d.courierNameSnapshot
-            ? 'حر'
-            : null,
+      courierCompany: _affil.courierCompany,
+      courierAffiliationLabel: _affil.courierAffiliationLabel,
       paymentStatus: o?.paymentStatus ?? null,
       // Display-audit: courier must know exact cash to collect.
       receiptStatus: o?.receiptStatus ?? null,
@@ -35850,10 +35851,22 @@ export class CommerceService {
       // Gap-ops D: accept-time snapshot — company billing and the
       // delivered history follow THIS affiliation/name, whatever
       // the courier does later (switch company, get deleted).
-      d.companyIdSnapshot = c.companyId ?? null;
-      d.companyNameSnapshot = c.company ?? null;
+      // fix2: القيمة المقصوصة نفسها تُخزَّن؛ id غير صالح (فارغ/
+      // مسافات/ZWSP/غير نصي) = حر ويُهمل اسم الشركة القديم؛ اسم
+      // «شركة» وحدها/فارغ/ZWSP مع id صالح ← «شركة التوصيل»؛ واسم
+      // المندوب دائمًا غير فارغ فهو علامة قبول موثوقة.
+      const _coId = cleanId(c.companyId) || null;
+      d.companyIdSnapshot = _coId;
+      const _coName = cleanText(c.company);
+      d.companyNameSnapshot = _coId
+        ? stripCompanyPrefix(_coName)
+          ? _coName
+          : 'شركة التوصيل'
+        : null;
       d.courierNameSnapshot =
-        (await tx.findOne(User, { where: { id: c.userId } }))?.fullName ?? null;
+        cleanText(
+          (await tx.findOne(User, { where: { id: c.userId } }))?.fullName,
+        ) || 'مسؤول التوصيل';
       c.availability = 'busy';
       c.availabilitySource = 'delivery';
       await tx.save(d);
@@ -35884,10 +35897,12 @@ export class CommerceService {
       const _accCourier = await this.couriers.findOne({
         where: { id: accepted.courierId },
       });
-      const _accCompany = _accCourier?.companyId
+      // fix2: هدف نسخة القبول من الـsnapshot المقصوص نفسه.
+      const _accCompanyId = cleanId(accepted.d.companyIdSnapshot) || null;
+      const _accCompany = _accCompanyId
         ? await this.ds
             .getRepository(DeliveryCompany)
-            .findOne({ where: { id: _accCourier.companyId } })
+            .findOne({ where: { id: _accCompanyId } })
         : null;
       const _accCompanyOwner = _accCompany?.ownerUserId ?? null;
       if (

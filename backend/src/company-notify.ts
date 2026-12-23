@@ -46,6 +46,11 @@ import {
   teamMembershipActive,
   teamRowGrantsWithToggles,
 } from './rbac';
+import {
+  cleanId,
+  hasAcceptSnapshot,
+  resolveCompanyTarget,
+} from './delivery-snapshot';
 
 /** Scalar id text: strings pass, numbers stringify, objects never
  *  become '[object Object]' in a comparison or an event key (same
@@ -303,55 +308,105 @@ export async function mirrorOwnersForWorkNotification(
     const courier = await ds
       .getRepository(Courier)
       .findOne({ where: { userId } });
-    if (courier?.companyId) {
-      const companyId = String(courier.companyId);
-      const explicitCompany = scalarIdText(
-        data.companyId ?? data.deliveryCompanyId,
-      );
+    if (courier) {
+      // fix2: علامة قبول موحّدة (hasAcceptSnapshot) على صف المهمة
+      // أو على data نفسه تحسم هدف المرآة: شركة القبول
+      // cleanId(companyIdSnapshot) حصرًا — حر/اسم-بلا-id = بلا
+      // مرآة، ولا fallback لشركته الحالية B مهما انتقل. بلا علامة
+      // (قبل القبول/صف قديم) السلوك الحالي بنطاقه كما هو.
       const namedCourier = scalarIdText(data.courierId);
-      let inScope =
-        explicitCompany === companyId ||
-        (namedCourier !== '' && namedCourier === String(courier.id));
-      if (
-        !inScope &&
-        (type === 'delivery' ||
-          type === 'courier' ||
-          type === 'courier_company')
+      const namedMe =
+        namedCourier !== '' && namedCourier === String(courier.id);
+      let snapTarget: string | null | undefined;
+      if (hasAcceptSnapshot(data)) {
+        snapTarget =
+          namedCourier === '' || namedMe
+            ? resolveCompanyTarget(data, null)
+            : null;
+      } else if (
+        type === 'delivery' ||
+        type === 'courier' ||
+        type === 'courier_company'
       ) {
-        const deliveryId = scalarIdText(data.deliveryId);
+        const deliveryId = cleanId(data.deliveryId);
         if (deliveryId) {
           const delivery = await ds
             .getRepository(Delivery)
             .findOne({ where: { id: deliveryId } });
-          if (delivery) {
-            const snap = scalarIdText(
-              (delivery as { companyIdSnapshot?: unknown }).companyIdSnapshot,
-            );
-            inScope =
-              snap === companyId ||
-              !delivery.courierId ||
-              String(delivery.courierId) === String(courier.id);
+          if (delivery && hasAcceptSnapshot(delivery)) {
+            // مرآة مهمة مقبولة لصاحبها وحده: المستلم هو مندوبها
+            // (أو مسمّى في الإشعار)، لا مندوب آخر عند نفس الشركة.
+            snapTarget =
+              String(delivery.courierId ?? '') === String(courier.id) ||
+              namedMe
+                ? resolveCompanyTarget(delivery, null)
+                : null;
           }
-        } else if (namedCourier !== '') {
-          inScope = namedCourier === String(courier.id);
         }
-      }
-      if (!inScope && type === 'order_chat') {
+      } else if (type === 'order_chat') {
         const orderId = scalarIdText(data.orderId);
         if (orderId) {
           const rows = await ds
             .getRepository(Delivery)
             .find({ where: { orderId } });
-          inScope = rows.some(
+          const mine = rows.find(
             (d) => String(d.courierId ?? '') === String(courier.id),
           );
+          if (mine && hasAcceptSnapshot(mine))
+            snapTarget = resolveCompanyTarget(mine, null);
         }
       }
-      if (inScope) {
-        const company = await ds
-          .getRepository(DeliveryCompany)
-          .findOne({ where: { id: courier.companyId } });
-        if (company?.ownerUserId) owners.add(company.ownerUserId);
+      if (snapTarget !== undefined) {
+        if (snapTarget) {
+          const company = await ds
+            .getRepository(DeliveryCompany)
+            .findOne({ where: { id: snapTarget } });
+          if (company?.ownerUserId) owners.add(company.ownerUserId);
+        }
+      } else if (cleanId(courier.companyId)) {
+        const companyId = cleanId(courier.companyId);
+        const explicitCompany = cleanId(
+          data.companyId ?? data.deliveryCompanyId,
+        );
+        let inScope = explicitCompany === companyId || namedMe;
+        if (
+          !inScope &&
+          (type === 'delivery' ||
+            type === 'courier' ||
+            type === 'courier_company')
+        ) {
+          const deliveryId = cleanId(data.deliveryId);
+          if (deliveryId) {
+            const delivery = await ds
+              .getRepository(Delivery)
+              .findOne({ where: { id: deliveryId } });
+            if (delivery) {
+              inScope =
+                cleanId(delivery.companyIdSnapshot) === companyId ||
+                !delivery.courierId ||
+                String(delivery.courierId) === String(courier.id);
+            }
+          } else if (namedCourier !== '') {
+            inScope = namedMe;
+          }
+        }
+        if (!inScope && type === 'order_chat') {
+          const orderId = scalarIdText(data.orderId);
+          if (orderId) {
+            const rows = await ds
+              .getRepository(Delivery)
+              .find({ where: { orderId } });
+            inScope = rows.some(
+              (d) => String(d.courierId ?? '') === String(courier.id),
+            );
+          }
+        }
+        if (inScope) {
+          const company = await ds
+            .getRepository(DeliveryCompany)
+            .findOne({ where: { id: companyId } });
+          if (company?.ownerUserId) owners.add(company.ownerUserId);
+        }
       }
     }
     // موظف فريق نشاط: صاحب النشاط المذكور في الإشعار وحده ياخد
