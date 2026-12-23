@@ -423,14 +423,16 @@ describe('5+6) OTP crypto generation + atomic attempts', () => {
     const msgs = results.map((r) =>
       r.status === 'rejected' ? String((r.reason as Error).message) : 'ok',
     );
-    expect(msgs.filter((m) => m.includes('غير صحيح'))).toHaveLength(5);
-    expect(msgs.filter((m) => m.includes('محاولات خاطئة كثيرة'))).toHaveLength(
-      15,
-    );
+    // Enumeration-safe: wrong, exhausted and no/expired code all
+    // answer the identical generic message — a distinct exhausted
+    // reply proved a live code row (hence a real account) exists.
+    expect(
+      msgs.filter((m) => m === 'كود التفعيل غير صحيح أو منتهي الصلاحية'),
+    ).toHaveLength(20);
     expect(otp.attempts).toBe(5);
     // الكود الصحيح نفسه ميت بعد استنفاد المحاولات
     await expect(svc.verifyEmail('t@example.com', '123456')).rejects.toThrow(
-      'محاولات خاطئة كثيرة',
+      'كود التفعيل غير صحيح أو منتهي الصلاحية',
     );
   });
 });

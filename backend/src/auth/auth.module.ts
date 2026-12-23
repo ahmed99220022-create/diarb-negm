@@ -2305,9 +2305,15 @@ export class AuthService {
    *  collected 5 wrong guesses is dead: the caller must request a new
    *  one. Applied to every verify path (verifyOtp, verifyPhoneOtp,
    *  verifyEmail). */
-  private assertOtpAttempts(otp: OtpCode) {
+  private assertOtpAttempts(otp: OtpCode, genericMessage: string) {
     if (otp.attempts >= 5) {
-      throw new BadRequestException('محاولات خاطئة كثيرة — اطلب كودًا جديدًا');
+      // Enumeration: the exhausted-code answer must be byte-identical
+      // to the no-code/expired answer. A distinct "too many attempts"
+      // reply proved a live code row exists — and since forgot/resend
+      // only create that row for a real account, probing verify/reset
+      // after triggering issuance enumerated accounts despite the
+      // generic issuance response.
+      throw new BadRequestException(genericMessage);
     }
   }
 
@@ -2316,14 +2322,17 @@ export class AuthService {
    *  فعشرات التخمينات المتزامنة تعدي الفحص كله قبل ما أي زيادة
    *  تتسجل. دلوقتي UPDATE مشروط واحد (attempts<5 وغير مستخدم)
    *  بيحجز الخانة: 5 محاولات بس بتتقارن فعلًا مهما كان التزامن. */
-  private async reserveOtpAttempt(otp: OtpCode): Promise<void> {
-    this.assertOtpAttempts(otp);
+  private async reserveOtpAttempt(
+    otp: OtpCode,
+    genericMessage: string,
+  ): Promise<void> {
+    this.assertOtpAttempts(otp, genericMessage);
     const r = await this.otps.update(
       { id: otp.id, usedAt: IsNull(), attempts: LessThan(5) },
       { attempts: () => '"attempts" + 1' },
     );
     if ((r.affected ?? 0) !== 1) {
-      throw new BadRequestException('محاولات خاطئة كثيرة — اطلب كودًا جديدًا');
+      throw new BadRequestException(genericMessage);
     }
   }
 
@@ -3790,9 +3799,17 @@ export class AuthService {
         'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
       );
     }
-    await this.reserveOtpAttempt(otp);
+    // Wrong code, exhausted code and no/expired code all answer the
+    // SAME generic message (see assertOtpAttempts): any distinction
+    // enumerates accounts after a forgot-password probe.
+    await this.reserveOtpAttempt(
+      otp,
+      'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
+    );
     if (!(await otpCodeMatches(code, otp.codeHash, 'password_reset', em))) {
-      throw new BadRequestException('كود إعادة التعيين غير صحيح');
+      throw new BadRequestException(
+        'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
+      );
     }
     const u = await this.findUserWithHash({ email: em });
     if (!u)
@@ -3897,9 +3914,12 @@ export class AuthService {
     // R35 (D-67): 5 wrong guesses kill the code — request a new one.
     // The attempt is reserved atomically BEFORE any comparison, and a
     // password-binding mismatch counts against the same budget.
-    await this.reserveOtpAttempt(otp);
+    await this.reserveOtpAttempt(
+      otp,
+      'كود التفعيل غير صحيح أو منتهي الصلاحية',
+    );
     if (!(await otpCodeMatches(code, otp.codeHash, 'activation', em))) {
-      throw new BadRequestException('كود التفعيل غير صحيح');
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     const u = await this.findUserWithHash({ email: em });
     if (!u)
@@ -4769,9 +4789,12 @@ export class AuthService {
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
-    await this.reserveOtpAttempt(otp);
+    await this.reserveOtpAttempt(
+      otp,
+      'كود التفعيل غير صحيح أو منتهي الصلاحية',
+    );
     if (!(await otpCodeMatches(code, otp.codeHash, 'activation', phone))) {
-      throw new BadRequestException('كود التفعيل غير صحيح');
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     const u = await this.findUserWithHash({ phone });
     if (!u)
