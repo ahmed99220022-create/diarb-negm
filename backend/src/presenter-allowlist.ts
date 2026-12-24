@@ -96,6 +96,9 @@ export const ORDER_FIELDS: Record<PresenterViewer, string[]> = {
     'receiptPhotoUrl',
     'purchaseReceiptPhotoUrl',
     'reviewSubmittedAt',
+    // The customer's own multi-vendor cart group id (he supplied it
+    // at checkout; the UI groups his legs by it).
+    'deliveryGroupId',
   ]),
   vendor: uniq(ORDER_COMMON, [
     'addressId',
@@ -110,6 +113,7 @@ export const ORDER_FIELDS: Record<PresenterViewer, string[]> = {
     'couponValue',
     'couponMinSubtotal',
     'courierCashSettledAt',
+    'deliveryGroupId',
   ]),
   owner: uniq(ORDER_COMMON, [
     'userId',
