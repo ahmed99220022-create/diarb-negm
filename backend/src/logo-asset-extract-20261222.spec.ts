@@ -64,8 +64,12 @@ describe('logo asset extraction', () => {
   it('CSP img-src self covers the asset; _headers caches fingerprinted webp hard', () => {
     expect(HTML).toContain("img-src 'self' https: data:;");
     expect(HEADERS).toContain("img-src 'self' https: data:;");
+    // D24-14: immutable only for the fingerprinted logo itself,
+    // never a blanket /*.webp rule (unfingerprinted webp uploads
+    // must not be cached for a year).
     expect(HEADERS).toContain(
-      '/*.webp\n  Cache-Control: public, max-age=31536000, immutable',
+      '/logo-54008947910a.webp\n  Cache-Control: public, max-age=31536000, immutable',
     );
+    expect(HEADERS).not.toContain('\n/*.webp\n');
   });
 });
