@@ -16,6 +16,45 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(240000);
 const log = (...a: unknown[]) => console.log('[M1]', ...a);
 
+// Response body shape asserted by this slice (fields read below).
+interface Body {
+  [key: string]: unknown;
+  id: string;
+  code: string;
+  token: string;
+  slug: string;
+  nameAr: unknown;
+  nameEn: unknown;
+  description: unknown;
+  totalRows: unknown;
+  validCount: unknown;
+  failedCount: unknown;
+  mapping: unknown;
+  createdCount: unknown;
+  created: Array<{ id: string }>;
+  errors: unknown[];
+  items?: Body[];
+  products?: Body[];
+  rows?: Body[];
+  onlinePayableTotal?: unknown;
+  total: unknown;
+  all: { revenue: unknown; orders: unknown };
+  totals: { revenue: unknown };
+  byVendor: Array<{ revenue: unknown }>;
+  action: unknown;
+  status: unknown;
+  sha256: unknown;
+  rowsTotal: unknown;
+}
+type BodyOrList = Body & Body[];
+const asRows = (b: BodyOrList): Body[] => {
+  const list: Body[] = b;
+  const obj: Body = b;
+  return Array.isArray(b)
+    ? list
+    : (obj.items ?? obj.products ?? obj.rows ?? []);
+};
+
 async function req(
   method: string,
   path: string,
@@ -31,11 +70,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: BodyOrList;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as BodyOrList;
   } catch {
-    body = txt;
+    body = txt as unknown as BodyOrList;
   }
   return { status: res.status, body, txt };
 }
@@ -55,11 +94,11 @@ async function upload(
     body: fd,
   });
   const txt = await res.text();
-  let body: any;
+  let body: BodyOrList;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as BodyOrList;
   } catch {
-    body = txt;
+    body = txt as unknown as BodyOrList;
   }
   return { status: res.status, body, txt };
 }
@@ -70,13 +109,13 @@ const uniqRef = () => `M1-${Date.now()}-${seq++}`;
 describe('Milestone 1 slice', () => {
   let admin = '';
   const cats: Record<string, string> = {};
-  let owner: any;
-  let vendor: any;
-  let cust: any;
-  let stranger: any;
-  let otherOwner: any;
-  let product: any;
-  let order: any;
+  let owner: Awaited<ReturnType<typeof freshUser>>;
+  let vendor: Body;
+  let cust: Awaited<ReturnType<typeof freshUser>>;
+  let stranger: Awaited<ReturnType<typeof freshUser>>;
+  let otherOwner: Awaited<ReturnType<typeof freshUser>>;
+  let product: Body;
+  let order: Body;
   const receiptRef = uniqRef();
 
   async function freshUser(name: string) {
@@ -94,9 +133,9 @@ describe('Milestone 1 slice', () => {
     });
     expect([200, 201]).toContain(v.status);
     return {
-      id: r.body.id as string,
+      id: r.body.id,
       phone,
-      token: v.body.token as string,
+      token: v.body.token,
       name,
     };
   }
@@ -281,13 +320,11 @@ describe('Milestone 1 slice', () => {
       `/vendors/${vendor.id}/products?limit=100`,
       owner.token,
     );
-    const rows = Array.isArray(list.body)
-      ? list.body
-      : (list.body.items ?? list.body.products ?? []);
-    const cheese = rows.find((r: any) => r.nameAr === 'جبنة بيضاء');
+    const rows = asRows(list.body);
+    const cheese = rows.find((r) => r.nameAr === 'جبنة بيضاء');
     expect(cheese).toBeTruthy();
-    log('imported cheese en', cheese.nameEn);
-    expect(String(cheese.nameEn)).toContain('Cheese');
+    log('imported cheese en', cheese?.nameEn);
+    expect(String(cheese?.nameEn)).toContain('Cheese');
 
     // second batch then undo it (step 11)
     const csv2 = [
@@ -305,7 +342,7 @@ describe('Milestone 1 slice', () => {
       'POST',
       `/vendors/${vendor.id}/products/import/undo`,
       owner.token,
-      { productIds: imp2.body.created.map((c: any) => c.id) },
+      { productIds: imp2.body.created.map((c) => c.id) },
     );
     expect([200, 201]).toContain(undo.status);
     log('undo', JSON.stringify(undo.body).slice(0, 300));
@@ -398,7 +435,7 @@ describe('Milestone 1 slice', () => {
     const rev = await req('GET', `/admin/reports/revenue?${qs}`, admin);
     expect(rev.status).toBe(200);
     const headline = Number(rev.body.all.revenue);
-    const detailSum = (rev.body.byVendor as any[]).reduce(
+    const detailSum = rev.body.byVendor.reduce(
       (a, r) => a + Number(r.revenue),
       0,
     );
@@ -443,10 +480,8 @@ describe('Milestone 1 slice', () => {
   it('8) audit log has entries for the slice actions', async () => {
     const a = await req('GET', '/admin/audit-log?limit=200', admin);
     expect(a.status).toBe(200);
-    const rows = Array.isArray(a.body)
-      ? a.body
-      : (a.body.items ?? a.body.rows ?? []);
-    const actions = [...new Set(rows.map((r: any) => r.action))];
+    const rows = asRows(a.body);
+    const actions = [...new Set(rows.map((r) => r.action))];
     log(
       'audit actions sample',
       JSON.stringify(actions).slice(0, 500),
@@ -478,16 +513,19 @@ describe('Milestone 1 slice', () => {
       log('backup is encrypted envelope, sha256 OK, rows', b.body.rowsTotal);
       return;
     }
-    const doc = JSON.parse(gunzipSync(buf).toString('utf8'));
-    const names = doc.manifest.tables.map((t: any) => t.name);
+    const doc = JSON.parse(gunzipSync(buf).toString('utf8')) as {
+      manifest: { tables: Array<{ name: string; row_count: number }> };
+      tables: Record<string, Array<{ id?: string }>>;
+    };
+    const names = doc.manifest.tables.map((t) => t.name);
     log('backup tables', names.length, 'rows', b.body.rowsTotal);
     for (const t of doc.manifest.tables) {
       expect(doc.tables[t.name]).toHaveLength(t.row_count);
     }
     const orderRows = doc.tables['orders'] ?? [];
-    expect(orderRows.some((r: any) => r.id === order.id)).toBe(true);
+    expect(orderRows.some((r) => r.id === order.id)).toBe(true);
     const productRows = doc.tables['products'] ?? [];
-    expect(productRows.some((r: any) => r.id === product.id)).toBe(true);
+    expect(productRows.some((r) => r.id === product.id)).toBe(true);
     log('backup contains slice order+product OK');
   });
 });
