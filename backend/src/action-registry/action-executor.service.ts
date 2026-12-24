@@ -469,6 +469,30 @@ export class ActionExecutorService {
     };
   }
 
+  /** Run one action_idempotency_records write, self-healing ONLY a
+   *  proven missing table/column (42P01/42703 — fresh sync DBs lack
+   *  the migration-only table): ensure (full schema verification,
+   *  fail-closed on mismatch) then retry the write exactly once.
+   *  The previous unconditional ensure on every claim/preview ran
+   *  DDL + catalog verification per request and broke every unit
+   *  fake that implements the table's INSERT/DELETE contract but
+   *  not pg_catalog (B1-09/B1-10 regression). Any other error, or a
+   *  failed ensure/retry, propagates — fail closed unchanged. */
+  private async withIdempotencyTable<T>(op: () => Promise<T>): Promise<T> {
+    try {
+      return await op();
+    } catch (e) {
+      const err = e as {
+        code?: string;
+        driverError?: { code?: string };
+      } | null;
+      const code = err?.code ?? err?.driverError?.code;
+      if (code !== '42P01' && code !== '42703') throw e;
+      await ensureActionIdempotencyTable(this.ds);
+      return op();
+    }
+  }
+
   /** Durable idempotency claim (Hassan P0): the DB row is the
    *  cross-replica arbiter — INSERT ... ON CONFLICT DO NOTHING wins
    *  exactly once per (actor, action, key). The fingerprint binds the
@@ -496,8 +520,8 @@ export class ActionExecutorService {
         [actorId, def.id, key, fingerprint],
       );
     try {
-      await ensureActionIdempotencyTable(this.ds);
-      if (returningRows(await insert()).length) return { claimed: true };
+      if (returningRows(await this.withIdempotencyTable(insert)).length)
+        return { claimed: true };
       const rows = await q(
         `SELECT fingerprint, status, result,
                 (expires_at <= now()) AS expired,
@@ -602,10 +626,10 @@ export class ActionExecutorService {
     hash: string,
   ): Promise<void> {
     try {
-      // Fresh sync DBs lack the migration-only table; self-heal
-      // (same DDL restore uses) instead of 500ing every preview.
-      await ensureActionIdempotencyTable(this.ds);
-      await this.ds.query(
+      // Fresh sync DBs lack the migration-only table; self-heal on
+      // proven 42P01/42703 only (same DDL restore uses).
+      await this.withIdempotencyTable(() =>
+        this.ds.query(
         `INSERT INTO action_idempotency_records
            (actor_id, action_id, idempotency_key, fingerprint, status,
             result, expires_at)
@@ -621,7 +645,8 @@ export class ActionExecutorService {
           hash,
           previewHash(def.id, input, null),
           String(PREVIEW_APPROVAL_TTL_MINUTES),
-        ],
+          ],
+        ),
       );
     } catch {
       throw new HttpException(
