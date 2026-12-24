@@ -1,8 +1,8 @@
 // orderMoney tracked-deposit patch (N1-N22) + F1-F6 hardening.
 // Synthetic pure-function cases only — no DB, no Nest.
-import { orderMoney, computeTotals } from './finance-buckets';
+import { orderMoney, computeTotals, OrderMoneyInput } from './finance-buckets';
 
-const base: any = {
+const base: OrderMoneyInput = {
   status: 'confirmed',
   paymentMethod: 'vodafone_cash',
   paymentStatus: 'partially_paid',
@@ -16,7 +16,7 @@ const base: any = {
   amountDueNow: 300,
   balanceDue: 700,
 };
-const om = (over: Record<string, unknown> = {}) =>
+const om = (over: Partial<OrderMoneyInput> = {}) =>
   orderMoney({ ...base, ...over });
 
 describe('orderMoney tracked deposit (N1-N22 base)', () => {

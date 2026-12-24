@@ -2,6 +2,7 @@
 // Synthetic only. Each case failed before its fix.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { runInNewContext } from 'vm';
 import { aiPromptBlocked, buildAiImagePrompt } from './ai-product-image';
 import {
   ActionDef,
@@ -71,26 +72,23 @@ describe('assistant/AI adversarial 2026-12-22', () => {
       if (!m) throw new Error(`missing ${re}`);
       return m[0];
     };
-    const factory = new Function(
-      'catOf',
-      'prodVisible',
+    // Extracted frontend gates run in an isolated vm context (only the
+    // named helpers are in scope), not via the Function constructor.
+    const { asstBizPublic, asstProdPublic } = runInNewContext(
       `${line(/function asstBizPublic\(b\)\{[^\n]*/)}
        ${line(/function asstProdPublic\(p\)\{[^\n]*/)}
-       return { asstBizPublic, asstProdPublic };`,
-    ) as (
-      catOf: () => { enabled: boolean },
-      prodVisible: (p: Record<string, unknown>) => boolean,
-    ) => {
+       ({ asstBizPublic, asstProdPublic });`,
+      {
+        catOf: () => ({ enabled: true }),
+        prodVisible: (p: Record<string, unknown>) =>
+          p.active !== false &&
+          p.reviewStatus !== 'pending' &&
+          p.reviewStatus !== 'rejected',
+      },
+    ) as unknown as {
       asstBizPublic: (b: Record<string, unknown>) => boolean;
       asstProdPublic: (p: Record<string, unknown>) => boolean;
     };
-    const { asstBizPublic, asstProdPublic } = factory(
-      () => ({ enabled: true }),
-      (p) =>
-        p.active !== false &&
-        p.reviewStatus !== 'pending' &&
-        p.reviewStatus !== 'rejected',
-    );
     for (const reviewStatus of [
       undefined,
       null,

@@ -7,6 +7,7 @@
 // doctors/jobs/ads in search and jobs in the assistant.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { runInNewContext } from 'vm';
 
 const html = readFileSync(
   join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -33,18 +34,19 @@ const BAD: unknown[] = [
 ];
 
 function gates() {
-  const factory = new Function(
-    'catOf',
+  // Extracted frontend gates run in an isolated vm context (only the
+  // named helpers are in scope), not via the Function constructor.
+  return runInNewContext(
     `${lineWith('var dnBizPublic = function')}
      ${lineWith('function prodVisible(p)')}
      ${lineWith('function asstBizPublic(b)')}
-     return { dnBizPublic, prodVisible, asstBizPublic };`,
-  ) as (c: () => { enabled: boolean }) => {
+     ({ dnBizPublic, prodVisible, asstBizPublic });`,
+    { catOf: () => ({ enabled: true }) },
+  ) as unknown as {
     dnBizPublic: (b: unknown) => boolean;
     prodVisible: (p: unknown) => boolean;
     asstBizPublic: (b: unknown) => boolean;
   };
-  return factory(() => ({ enabled: true }));
 }
 
 describe('fail-closed public gates 2026-12-23', () => {
@@ -80,24 +82,15 @@ describe('fail-closed public gates 2026-12-23', () => {
       reviewStatus: 'approved',
     };
     const run = (needle: string, S: unknown, bizOf: (id: string) => unknown) =>
-      new Function(
-        'S',
-        'bizOf',
-        'dnBizPublic',
-        'dnCatOn',
-        'matchAr',
-        'adIsLive',
-        'q',
-        `${lineWith(needle)} return ${needle.split(' ')[1]};`,
-      )(
+      runInNewContext(`${lineWith(needle)} ${needle.split(' ')[1]};`, {
         S,
         bizOf,
         dnBizPublic,
-        () => true,
-        (s: unknown) => !!s,
-        () => true,
-        'x',
-      ) as unknown[];
+        dnCatOn: () => true,
+        matchAr: (s: unknown) => !!s,
+        adIsLive: () => true,
+        q: 'x',
+      }) as unknown as unknown[];
     const found = (id: string) => (id === 'b1' ? biz : null);
     expect(
       run('var docRes =', { doctors: [{ biz: 'gone', name: 'x' }] }, found),
@@ -180,26 +173,20 @@ describe('fail-closed public gates 2026-12-23', () => {
       reviewStatus: 'approved',
     };
     const answer = (jobsList: unknown[]) =>
-      new Function(
-        'S',
-        'bizOf',
-        'catOf',
-        'escU',
-        'esc',
-        'egp',
-        'asstNoResult',
+      runInNewContext(
         `${lineWith('function asstBizPublic(b)')}
          ${src}
-         return asstJobsAnswer();`,
-      )(
-        { jobsList },
-        (id: string) => (id === 'b1' ? biz : null),
-        () => ({ enabled: true }),
-        (s: string) => s,
-        (s: string) => s,
-        (n: number) => String(n),
-        () => 'NONE',
-      ) as string;
+         asstJobsAnswer();`,
+        {
+          S: { jobsList },
+          bizOf: (id: string) => (id === 'b1' ? biz : null),
+          catOf: () => ({ enabled: true }),
+          escU: (s: string) => s,
+          esc: (s: string) => s,
+          egp: (n: number) => String(n),
+          asstNoResult: () => 'NONE',
+        },
+      ) as unknown as string;
     expect(
       answer([{ biz: 'gone', title: 'T', employer: 'E', salary: 1 }]),
     ).toBe('NONE');
