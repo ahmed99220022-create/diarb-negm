@@ -1540,7 +1540,10 @@ export class CardGatewayService {
     session: CardGatewayCheckoutSession,
   ): Promise<string[]> {
     const keys: string[] = [];
-    let vendorId = String(session.metadata?.vendorId ?? '');
+    // D24-07: whitespace-only metadata vendorId is truthy and
+    // skipped both lookups, dropping settlement/commission-pay
+    // keys. Trim first so blank resolves exactly like missing.
+    let vendorId = String(session.metadata?.vendorId ?? '').trim();
     if (
       !vendorId &&
       (session.purpose === 'order' || session.purpose === 'booking')
@@ -1792,7 +1795,7 @@ export class CardGatewayService {
     // company/advertisement dues are not commissionOwed. Card
     // gateway stays OFF until owner activation.
     if (session.purpose === 'order' || session.purpose === 'booking') {
-      let vendorId = String(session.metadata?.vendorId ?? '');
+      let vendorId = String(session.metadata?.vendorId ?? '').trim();
       if (!vendorId) {
         const parent = await this.repo(
           session.purpose === 'order' ? Order : Booking,
@@ -2405,7 +2408,7 @@ export class CardGatewayService {
     ).findOne({ where: { id: parentId } });
     const vendorId =
       (parent as { vendorId?: string | null } | null)?.vendorId ??
-      String(session.metadata?.vendorId ?? '');
+      String(session.metadata?.vendorId ?? '').trim();
     if (!vendorId) return;
     const vendor = await this.repo(VendorEntity)
       .findOne({ where: { id: vendorId } })
@@ -2505,7 +2508,7 @@ export class CardGatewayService {
       });
       const vendorId =
         (parent as { vendorId?: string | null } | null)?.vendorId ??
-        String(session.metadata?.vendorId ?? '');
+        String(session.metadata?.vendorId ?? '').trim();
       if (parent && vendorId) {
         const refundsRepo = this.repo(RefundRequest);
         const reference = eventKey

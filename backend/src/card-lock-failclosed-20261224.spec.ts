@@ -81,3 +81,24 @@ describe('card settle / session keys are fail-closed (textual pins)', () => {
     expect(card).toContain('s.enabled && this.readiness(s).ready');
   });
 });
+
+describe('D24-07 whitespace metadata vendorId', () => {
+  it('every metadata vendorId read is trimmed before truthiness checks', () => {
+    const card = readFileSync(
+      join(__dirname, 'card-gateway', 'card-gateway.module.ts'),
+      'utf8',
+    );
+    expect(card).not.toContain("String(session.metadata?.vendorId ?? '');");
+    expect(
+      card.match(/String\(session\.metadata\?\.vendorId \?\? ''\)\.trim\(\)/g)
+        ?.length,
+    ).toBeGreaterThanOrEqual(4);
+    const at = card.indexOf('private async sessionMoneyLockKeys(');
+    const body = card.slice(at, at + 2500);
+    // trim precedes both the parent fallback and the
+    // subscription/commission unresolved throw
+    expect(body.indexOf('.trim()')).toBeLessThan(
+      body.indexOf("session.purpose === 'subscription'"),
+    );
+  });
+});
