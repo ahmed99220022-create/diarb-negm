@@ -304,6 +304,7 @@ describe('W6 D-W4-1 — seeded bookable vendors accept a prepaid method', () => 
       date: '2027-01-21',
       startTime: '12:00',
       hoursCount: 1,
+      guests: 2,
       paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(status);

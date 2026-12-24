@@ -288,9 +288,10 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
         name,
         phone,
       });
+    // Adv5 P2-8 masked confirmation, never the full name.
     expect((await search(String(e2.name), e2.phone)).body).toEqual({
       found: true,
-      name: e2.name,
+      name: 'موظف م…',
     } as ApiRow);
     // صيغة دولية لنفس الرقم = نفس الموبايل 100٪
     expect(
@@ -823,7 +824,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
   it('(7) موظف لا يمنح صلاحيات حد مهما كانت صلاحياته (e2 معاه vendor_team.manage)', async () => {
     const attempt = (r: { status: number; body: ApiRow }) => {
       expect(r.status).toBe(403);
-      expect(JSON.stringify(r.body)).toContain('صاحب النشاط بس');
+      expect(JSON.stringify(r.body)).toContain('النشاط ده مش بتاعك');
     };
     attempt(await invite(e2, vendor.id, cand, ['orders.view']));
     attempt(

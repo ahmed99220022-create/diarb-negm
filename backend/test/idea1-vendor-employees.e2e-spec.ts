@@ -262,7 +262,9 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     );
     // رقم صح + اسم ≥70٪ مش بالظبط (همزة/حرف ناقص) = يظهر بالاسم المسجّل
     const near = await search('موظف ايصالات فكرة واحد اختبار', empB.phone);
-    expect(near.body).toEqual({ found: true, name: empB.name });
+    // Adv5 P2-8: masked confirmation only (first name + first letter
+    // of the second), never the full registered name.
+    expect(near.body).toEqual({ found: true, name: 'موظف إ…' });
     expect(
       (await search('موظف إيصالات فكرة واحد اختبا', empB.phone)).body.found,
     ).toBe(true);
