@@ -48,7 +48,10 @@ function extractFn(name: string): string {
   throw new Error('unbalanced ' + name);
 }
 function extractAssign(name: string): string {
-  const i = HTML.lastIndexOf('\n' + name + ' = function(){');
+  // First assignment is the base implementation; later ones are
+  // wrappers (w11) appended separately below — taking the last
+  // made __w11orig_adminAds point at the wrapper itself (recursion).
+  const i = HTML.indexOf('\n' + name + ' = function(){');
   expect(i).toBeGreaterThan(-1);
   let depth = 0;
   for (let k = HTML.indexOf('{', i); k < HTML.length; k++) {

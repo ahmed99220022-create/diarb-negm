@@ -90,7 +90,7 @@ describe('13 doctors booking transaction identity', () => {
       time: 17,
       reason: 'new',
     }).dnDocBookingSummaryHTML();
-    expect(h).toContain('حجز موعد — د. أحمد — أطفال');
+    expect(h).toContain('حجز موعد — <bdi data-no-i18n data-user-content>د. أحمد — أطفال</bdi>');
     expect(h).toContain('2026-12-20');
     expect(h).toContain('17:00');
     expect(h).toContain('150.00');

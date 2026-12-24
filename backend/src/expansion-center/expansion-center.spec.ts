@@ -542,6 +542,11 @@ describe('expansion center', () => {
       // (added after this stub list; missing stub failed on 28a112e0).
       escJs: (v: unknown) =>
         typeof v === 'string' || typeof v === 'number' ? String(v) : '',
+      // adminServersControl renders provider links via safeUrl.
+      safeUrl: (v: unknown) =>
+        typeof v === 'string' && /^https:\/\//i.test(v) ? v : '',
+      safeHref: (v: unknown) =>
+        typeof v === 'string' && /^https:\/\//i.test(v) ? v : '',
       render: () => undefined,
       s2pol: (v: string) => v,
       msT: (ar: string) => ar,

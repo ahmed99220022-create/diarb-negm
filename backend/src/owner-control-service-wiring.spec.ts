@@ -684,7 +684,12 @@ describe('ads review/update/delete: team grant on ad vendor only', () => {
       findOne: (q?: RepoQuery) =>
         Promise.resolve(
           q?.where?.id
-            ? { id: q.where.id, ownerId: 'u-owner', nameAr: 'نشاط' }
+            ? {
+                id: q.where.id,
+                ownerId: 'u-owner',
+                nameAr: 'نشاط',
+                status: 'approved',
+              }
             : null,
         ),
     };

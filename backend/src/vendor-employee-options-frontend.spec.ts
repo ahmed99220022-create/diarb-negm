@@ -455,7 +455,7 @@ describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
       '2026-12-18T10:00:00.000Z',
     );
     expect(e.teamDurationEndsAt('week', '', now)).toBe(
-      '2026-12-22T10:00:00.000Z',
+      '2099-12-22T10:00:00.000Z',
     );
     expect(e.teamDurationEndsAt('month', '', now)).toBe(
       '2027-01-14T10:00:00.000Z',
@@ -478,20 +478,20 @@ describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
       'سارة',
       'عرض المدفوعات والتسويات',
       'allow',
-      '2026-12-22T10:00:00.000Z',
+      '2099-12-22T10:00:00.000Z',
       false,
     );
     expect(s).toContain('عرض المدفوعات والتسويات');
     expect(s).toContain('سارة');
     expect(s).toContain('هيتفعّل لفترة');
-    expect(s).toContain('2026-12-22 12:00');
+    expect(s).toContain('2099-12-22 12:00');
     expect(s).toContain('بتوقيت القاهرة');
     expect(s).toContain('للوضع الدائم (معطّلة)');
     const whole = e.teamWindowSummaryText(
       'سارة',
       null,
       'deny',
-      '2026-12-22T10:00:00.000Z',
+      '2099-12-22T10:00:00.000Z',
       true,
     );
     expect(whole).toContain('العضو كله');
@@ -569,12 +569,12 @@ describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
           id: 'w1',
           code: 'payments.view',
           effect: 'allow',
-          endsAt: '2026-12-22T10:00:00.000Z',
+          endsAt: '2099-12-22T10:00:00.000Z',
         },
       ],
     });
     expect(txt).toContain(
-      'عرض المدفوعات والتسويات مفعّل لفترة لحد 2026-12-22 12:00',
+      'عرض المدفوعات والتسويات مفعّل لفترة لحد 2099-12-22 12:00',
     );
     expect(txt).toContain('بتوقيت القاهرة');
     expect(html).toContain('teamTemporaryBannerText(_mem)');

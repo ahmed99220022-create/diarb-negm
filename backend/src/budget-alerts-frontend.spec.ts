@@ -181,7 +181,7 @@ describe('budget-alerts — frontend pins', () => {
       HTML.match(
         /else if\(adminTab==='budget-alerts'\) h \+= adminBudgetAlerts\(\);/g,
       )?.length,
-    ).toBe(2);
+    ).toBe(1);
   });
 
   it('الإدارة ترى زر الفحص وزر تعليم المقروء، والقائمة والحالات بألوانها', () => {

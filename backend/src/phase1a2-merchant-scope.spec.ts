@@ -394,8 +394,9 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
   it('settlements list: scoped holder sees only his vendor rows', async () => {
     const svc = new SettlementsService(
       {
-        find: () =>
-          Promise.resolve([
+        find: (q?: { where?: { vendorId?: string } }) =>
+          Promise.resolve(
+            [
             {
               id: 's1',
               vendorId: SCOPE,
@@ -414,7 +415,10 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
               net: 2,
               status: 'review',
             },
-          ]),
+            ].filter(
+              (r) => !q?.where?.vendorId || r.vendorId === q.where.vendorId,
+            ),
+          ),
       } as never,
       {} as never,
       {} as never,
@@ -430,8 +434,9 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
   it('coupons admin list: scoped holder sees only his vendor coupons', async () => {
     const svc = new CouponsService(
       {
-        find: () =>
-          Promise.resolve([
+        find: (q?: { where?: { vendorId?: string } }) =>
+          Promise.resolve(
+            [
             {
               id: 'c1',
               code: 'A',
@@ -456,7 +461,10 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
               active: true,
               vendorId: null,
             },
-          ]),
+            ].filter(
+              (r) => !q?.where?.vendorId || r.vendorId === q.where.vendorId,
+            ),
+          ),
       } as never,
       {} as never,
       {} as never,

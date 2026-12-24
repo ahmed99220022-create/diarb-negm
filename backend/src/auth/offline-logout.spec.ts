@@ -328,8 +328,12 @@ describe('offline logout: logout-device completes the revoke without an access t
     await expect(
       ctrl.logoutDevice({ sessionId: dev.sessionId }, req, res),
     ).resolves.toEqual({ loggedOut: true, revoked: true });
-    expect(headers['Set-Cookie']).toContain('dn_refresh=');
-    expect(headers['Set-Cookie']).toContain('Max-Age=0');
+    expect(headers['Set-Cookie']).toEqual(
+      expect.arrayContaining([expect.stringContaining('dn_refresh=;')]),
+    );
+    expect(headers['Set-Cookie']).toEqual(
+      expect.arrayContaining([expect.stringContaining('Max-Age=0')]),
+    );
     // Superseded: cookie belongs to a newer session — do not clear it.
     const newDev = await w.login(w.A, w.web);
     const headers2: Record<string, string> = {};
@@ -622,7 +626,7 @@ describe('frontend behavioural: restart offline / reconnect / account switch (VM
     vm.createContext(sandbox);
     const code = [
       'var __dnRefreshTimer = null; var __dnGetCache = {}; var __dnRefreshPromise = null;',
-      slice('function dnApiHeaders', '/* PWA P2-5'),
+      slice('function dnApiHeaders', 'function dnAppBasePath'),
       slice('var __dnAccessToken', 'function dnScheduleRefresh'),
       slice('function dnScheduleRefresh', 'function dnShowSessions'),
       slice('function api(path', 'function apiGet'),

@@ -159,6 +159,17 @@ function adReviewSvc(ad: Row) {
     remove: jest.fn(() => Promise.resolve(undefined)),
   };
   svc.isFreeListing = () => Promise.resolve(false);
+  svc.categories = {
+    find: () => Promise.resolve([]),
+    findOne: () => Promise.resolve(null),
+  };
+  svc.users = {
+    findOne: () => Promise.resolve({ id: 'u9', canAds: true }),
+  };
+  svc.audit = {
+    create: (x: Row) => x,
+    save: jest.fn((x: Row) => Promise.resolve(x)),
+  };
   svc.ds = freshSessionDs();
   svc.log = () => Promise.resolve(undefined);
   svc.vendors = { findOne: () => Promise.resolve(null) };
@@ -235,7 +246,11 @@ describe('gap1: ad window moves at approval, stored endsAt respected', () => {
     svc.ads = { find: () => Promise.resolve([{ ...ad }]) };
     svc.categories = {
       findOne: () => Promise.resolve(null),
-      find: () => Promise.resolve([]),
+      // activeAds fails closed on an empty category table.
+      find: () =>
+        Promise.resolve([
+          { id: 'cat-1', slug: 'restaurants', isActive: true },
+        ]),
     };
     svc.vendors = { find: () => Promise.resolve([]) };
     svc.config = {
@@ -267,7 +282,11 @@ describe('gap1: ad window moves at approval, stored endsAt respected', () => {
     svc.ads = { find: () => Promise.resolve([{ ...ad }]) };
     svc.categories = {
       findOne: () => Promise.resolve(null),
-      find: () => Promise.resolve([]),
+      // activeAds fails closed on an empty category table.
+      find: () =>
+        Promise.resolve([
+          { id: 'cat-1', slug: 'restaurants', isActive: true },
+        ]),
     };
     svc.vendors = { find: () => Promise.resolve([]) };
     svc.config = { findOne: () => Promise.resolve(null) };

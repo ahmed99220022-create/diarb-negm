@@ -61,7 +61,7 @@ function makeSvc(existing: WaitRow[], opts?: { txThrows?: unknown }) {
     },
     categories: {
       findOne: jest.fn(() =>
-        Promise.resolve({ id: 'cat-1', slug: 'clinics', isActive: true }),
+        Promise.resolve({ id: 'cat-1', slug: 'doctors', isActive: true }),
       ),
     },
     resources: {

@@ -42,6 +42,8 @@ interface MockOpsService {
   verificationFor: () => Promise<{ status: string }>;
   verifs: {
     save: (x: { status: string }) => Promise<{ status: string }>;
+    findOne: () => Promise<{ status: string; documentsComplete: boolean }>;
+    update: () => Promise<{ affected: number }>;
   };
   users: { find: () => Promise<unknown[]> };
   submitDocument: OpsService['submitDocument'];
@@ -66,7 +68,12 @@ function makeSvc(): { svc: MockOpsService; saved: SavedDoc[] } {
     },
   };
   svc.verificationFor = () => Promise.resolve({ status: 'docs_pending' });
-  svc.verifs = { save: (x: { status: string }) => Promise.resolve(x) };
+  svc.verifs = {
+    save: (x: { status: string }) => Promise.resolve(x),
+    findOne: () =>
+      Promise.resolve({ status: 'docs_pending', documentsComplete: false }),
+    update: () => Promise.resolve({ affected: 1 }),
+  };
   // Sections audit: submitDocument now notifies admins (notifyAdmins
   // reads this.users) — empty admin list keeps the gate isolated.
   svc.users = { find: () => Promise.resolve([]) };
@@ -152,10 +159,12 @@ describe('Blocker-documents — submitDocument fileUrl gate', () => {
     ).resolves.toMatchObject({ docType: 'shop_photo', status: 'pending' });
     await expect(
       svc.submitDocument('vendor-1', owner, {
-        docType: 'shop_photo',
+        // Different type: a second pending shop_photo now 409s
+        // (duplicate-pending gate), which is not this test's subject.
+        docType: 'other',
         fileUrl: '  ',
       }),
-    ).resolves.toMatchObject({ docType: 'shop_photo' });
+    ).resolves.toMatchObject({ docType: 'other' });
     expect(saved.every((x) => x.fileUrl === undefined)).toBe(true);
   });
 
