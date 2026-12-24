@@ -126,7 +126,9 @@ async function seededRestaurant() {
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
   const product = [...(prods.body as unknown as ApiBody[])].sort(
-    (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
+    (a, b) =>
+      Number(b.stockAvailable ?? b.stock ?? 0) -
+      Number(a.stockAvailable ?? a.stock ?? 0),
   )[0];
   expect(product).toBeTruthy();
   const vTok = await vendorToken();

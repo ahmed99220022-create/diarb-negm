@@ -236,7 +236,9 @@ async function seededRestaurant(): Promise<ApiRow> {
   // Pick the two highest-stock products: repeated runs deplete stock,
   // and restock them so the suite stays re-runnable on the same DB.
   const sorted = [...asRows(prods.body)].sort(
-    (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
+    (a, b) =>
+      Number(b.stockAvailable ?? b.stock ?? 0) -
+      Number(a.stockAvailable ?? a.stock ?? 0),
   );
   expect(sorted.length).toBeGreaterThanOrEqual(2);
   const vTok = await vendorToken();

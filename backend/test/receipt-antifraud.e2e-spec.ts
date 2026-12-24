@@ -238,7 +238,9 @@ async function seededRestaurant(): Promise<ApiRow> {
   // old 'فراخ' pick hit 0 and every makeOrder 400'd), and restock it
   // so the suite stays re-runnable against the same DB.
   const product = [...asRows(prods.body)].sort(
-    (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
+    (a, b) =>
+      Number(b.stockAvailable ?? b.stock ?? 0) -
+      Number(a.stockAvailable ?? a.stock ?? 0),
   )[0];
   expect(product).toBeTruthy();
   const vTok = await vendorToken();

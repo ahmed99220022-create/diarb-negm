@@ -185,7 +185,9 @@ describe('three changes (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(restProds.status).toBe(200);
-    restProduct = asArray(restProds.body).find((p) => Number(p.stock) > 0)!;
+    restProduct = asArray(restProds.body).find(
+      (p) => Number(p.stockAvailable ?? p.stock ?? 0) > 0,
+    )!;
     expect(restProduct).toBeTruthy();
 
     const cats = await req('GET', '/categories', customer);
