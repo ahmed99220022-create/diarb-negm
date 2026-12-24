@@ -10295,6 +10295,29 @@ export class OpsService {
       // decides who may see the vendor's commission history.
       if (!scopedEmployeeIds && vendorFilter.recruitedByEmployeeId)
         scopedEmployeeIds = [vendorFilter.recruitedByEmployeeId];
+      // Employee scope: filtering by another employee's vendor is
+      // refused outright (403), never an empty-but-200 report that
+      // confirms the vendor exists in someone else's book.
+      if (!isOwner && scopedEmployeeIds?.length) {
+        const ownVendor =
+          !!vendorFilter.recruitedByEmployeeId &&
+          scopedEmployeeIds.includes(vendorFilter.recruitedByEmployeeId);
+        if (!ownVendor) {
+          const hist = await this.ds
+            .getRepository(VendorRecruiterHistory)
+            .findOne({
+              where: scopedEmployeeIds.map((employeeId) => ({
+                employeeId,
+                vendorId: vendorFilter!.id,
+              })),
+            })
+            .catch(() => null);
+          if (!hist)
+            throw new ForbiddenException(
+              'الموظف يقدر يعرض تقرير عمولته هو بس',
+            );
+        }
+      }
     }
     // Coverage P1-8: scope follows recruiter HISTORY, not only
     // the vendor row's current recruiter — a vendor reassigned
