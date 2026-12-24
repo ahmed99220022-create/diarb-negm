@@ -85,7 +85,8 @@ describe('coverage-seed P0/R2/R3/R4/R6 reset guards (source)', () => {
     expect(reset).toContain('ownerId, isDemo: true');
     expect(reset).toContain('if (!cust?.isDemo) continue;');
     expect(reset).toContain('"isDemo" = true');
-    expect(reset).toContain('isDemo: true } as never');
+    expect(reset).toContain('createdById: ownerId,');
+    expect(reset).toContain('isDemo: true,');
   });
   it('backup gate + write freeze + replay fail-closed + complete plan', () => {
     expect(reset).toContain('RESET_BACKUP_REQUIRED');
@@ -130,18 +131,26 @@ describe('coverage-seed E2/E3 realtime', () => {
       tag: 'order-123e4567-e89b-12d3-a456-426614174000',
       at: 1,
     });
-    const first = seen[0] as { data: { tag: string }; id?: string };
+    // Depths P2-5: initial ping is queued first; seq seeds from
+    // epoch seconds (not 1) so evicted counters stay ahead.
+    const first = seen.find(
+      (m) => (m as { data?: { tag?: string } }).data?.tag,
+    ) as { data: { tag: string }; id?: string };
     expect(first.data.tag).toBe('order');
-    expect(first.id).toBe('1');
+    const seq = Number(first.id);
+    expect(seq).toBeGreaterThan(1_000_000_000);
     sub.unsubscribe();
     svc.emit('u1', { kind: 'notification', tag: 'booking-9', at: 2 });
     const replayed: unknown[] = [];
     const sub2 = svc
-      .stream('u1', { lastEventId: 1 })
+      .stream('u1', { lastEventId: seq })
       .subscribe((m) => replayed.push(m));
     await new Promise((r) => setTimeout(r, 20));
-    expect(replayed.length).toBe(1);
-    expect((replayed[0] as { id?: string }).id).toBe('2');
+    const replayEvents = replayed.filter(
+      (m) => (m as { data?: { tag?: string } }).data?.tag,
+    );
+    expect(replayEvents.length).toBe(1);
+    expect((replayEvents[0] as { id?: string }).id).toBe(String(seq + 1));
     sub2.unsubscribe();
     svc.onModuleDestroy();
   });

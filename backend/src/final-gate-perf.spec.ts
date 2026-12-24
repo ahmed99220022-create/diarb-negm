@@ -144,6 +144,7 @@ describe('final-gate-perf: subscription summary context', () => {
     expect(Object.keys(captured.orders.select).sort()).toEqual([
       'amountDueNow',
       'balanceDue',
+      'balancePaidAt', // Subs-wallet adv5 P1-3: orderMoney reads it
       'cashOnDeliveryFee',
       'commissionAccruesSnapshot',
       'commissionRateSnapshot',

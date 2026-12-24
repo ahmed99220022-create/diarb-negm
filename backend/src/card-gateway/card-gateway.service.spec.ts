@@ -159,7 +159,13 @@ function make(adapter?: ReturnType<typeof fakeAdapter>, people?: never) {
   ]);
   const subPayments = repo<Row>();
   const ads = repo<Row>([
-    { id: 'ad-1', vendorId: 'v1', price: 200, paymentStatus: 'unpaid' },
+    {
+      id: 'ad-1',
+      vendorId: 'v1',
+      price: 200,
+      paymentStatus: 'unpaid',
+      status: 'pending', // adv5 P1-2: only pending unpaid ads are card-payable
+    },
   ]);
   const adPayments = repo<Row>();
   const refunds = repo<Row>();

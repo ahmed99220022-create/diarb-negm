@@ -143,7 +143,9 @@ describe('ADV5 bookings/orders source contracts', () => {
   });
   it('P2-5 single order read slims receipts, hides idempotency key', () => {
     expect(src).toContain("receiptPhotoUrl: 'hasReceiptPhoto'");
-    expect(src).toContain('idempotencyKey: undefined');
+    // Depths P1-1 allowlist presenter: idempotencyKey in no list
+    expect(src).toContain('...pickFields(o, ORDER_FIELDS[viewer])');
+    expect(src).toContain('idempotencyKey/Fingerprint and');
   });
 });
 
@@ -172,12 +174,13 @@ describe('ADV5 catalog source contracts', () => {
     expect(src).toContain('parsePagination(page, 50, 100)');
   });
   it('P2-9 import preview fingerprint + invalid-only selection', () => {
-    expect(src).toContain('previewFlow');
+    expect(src).toContain('storeImportPreviewRecord');
+    expect(src).toContain('fingerprint: previewFingerprint');
     expect(src).toContain('الصفوف المختارة كلها فيها أخطاء');
   });
   it('P2-10 undo cleanup + audit', () => {
-    expect(src).toContain("action: 'product.import_undo'");
-    expect(src).toContain('cleanupProductPhoto(prodImage');
+    expect(src).toContain("action: 'product.import_undone'");
+    expect(src).toContain('cleanupProductPhoto(url, [v.ownerId, ownerId])');
   });
   it('P2-12 copy stock 0 + category lock + 23505 mapping', () => {
     expect(src).toContain('stock: 0,');

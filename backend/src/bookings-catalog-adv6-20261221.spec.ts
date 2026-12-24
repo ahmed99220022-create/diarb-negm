@@ -61,10 +61,16 @@ describe('ADV6 P1-9/P2-22 general waitlist gates + seat hold', () => {
   });
   it('offered on expiry, delete and reschedule too', () => {
     const src = commerce();
-    const calls = src.split('offerFreedSlotToGeneralWaitlist').length - 1;
-    // definition + cancel + cancel-waitlist + expiry + delete +
-    // afterReschedule + escalation >= 7 mentions
+    // ADV8 P1-2 consolidated: every seat-freeing door goes through
+    // the coordinated wrappers (emergency first, general only when
+    // no emergency offer), which call the general offer inside.
+    const calls =
+      src.split('offerFreedBookingCoordinated').length -
+      1 +
+      (src.split('offerFreedSlotCoordinated').length - 1);
     expect(calls).toBeGreaterThanOrEqual(7);
+    expect(src).toContain('offerFreedSlotToGeneralWaitlist(b)');
+    expect(src).toContain('offerFreedSlotToGeneralWaitlist(slot)');
   });
 });
 

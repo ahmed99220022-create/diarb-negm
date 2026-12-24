@@ -403,8 +403,7 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
         Promise.resolve({ tables: makeDoc().manifest.tables }),
       ),
     } as unknown as BackupService;
-    const ds = {
-      query: (sql: string, params?: unknown[]) => {
+    const dsQuery = (sql: string, params?: unknown[]) => {
         if (sql.includes('INSERT INTO audit_log')) {
           if (opts.auditFails)
             return Promise.reject(new Error('audit table gone'));
@@ -446,12 +445,20 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
               ['expires_at', 'timestamp with time zone', true],
             ].map(([name, type, notnull]) => ({ name, type, notnull })),
           );
-        return Promise.resolve([]);
-      },
+      return Promise.resolve([]);
+    };
+    const ds = {
+      query: dsQuery,
       // Session execute lock (ported 2026-12-21): always free here.
+      // ensure-lock runs ensures on the runner connection, so the
+      // runner must answer the same verification queries as ds.
       createQueryRunner: () => ({
         connect: () => Promise.resolve(),
-        query: () => Promise.resolve([{ ok: true }]),
+        query: (sql: string, params?: unknown[]) =>
+          sql.includes('advisory_lock') ||
+          sql.includes('advisory_unlock')
+            ? Promise.resolve([{ ok: true }])
+            : dsQuery(sql, params),
         release: () => Promise.resolve(),
       }),
     } as unknown as DataSource;

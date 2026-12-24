@@ -307,11 +307,30 @@ describe('Coverage1 people guards', () => {
     const svc = people();
     const guard = jest.fn().mockResolvedValue(undefined);
     svc.assertOwner = guard;
-    svc.ds = { query: jest.fn().mockResolvedValue([{ id: 's' }]) };
+    // step-up runs before validation now: fresh session row + sid
+    svc.ds = {
+      query: jest.fn().mockResolvedValue([
+        {
+          authTimeAt: new Date(),
+          stepUpRequired: false,
+          revokedAt: null,
+          expiresAt: null,
+          createdAt: new Date(),
+          lastUsedAt: new Date(),
+          userRole: 'admin',
+        },
+      ]),
+    };
     await expect(
-      (svc as unknown as PeopleService).setCategoryTiers([], ADMIN),
+      (svc as unknown as PeopleService).setCategoryTiers([], {
+        ...(ADMIN as object),
+        sid: 'sid-1',
+      } as never),
     ).rejects.toThrow('فاضية');
-    expect(guard).toHaveBeenCalledWith(ADMIN, 'subscriptions.manage');
+    expect(guard).toHaveBeenCalledWith(
+      { ...(ADMIN as object), sid: 'sid-1' },
+      'subscriptions.manage',
+    );
   });
   it('cleanup: platform-owner guard (no codes) + audit row', async () => {
     const svc = people();

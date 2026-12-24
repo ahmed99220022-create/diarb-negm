@@ -435,7 +435,10 @@ describe('adv8 source pins: finance/admin/ops/jobs', () => {
     const fin = src('finance/finance.module.ts');
     expect(fin).toContain("coalesceDateWhere(w, ['confirmedAt', 'createdAt'])");
     expect(fin).toContain("['reviewedAt', 'createdAt']");
-    expect(fin).toContain("['balancePaidAt', 'paidAt', 'createdAt']");
+    expect(fin).toContain('coalesceDateWhere');
+    expect(fin).toContain("'balancePaidAt',");
+    expect(fin).toContain("'paidAt',");
+    expect(fin).toContain("'createdAt',");
     expect(fin).toContain('deliveredInRange');
     expect(fin).toContain('paidCashAmount: MoreThan(0)');
   });

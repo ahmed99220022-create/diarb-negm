@@ -176,7 +176,8 @@ describe('isStaleAwaitingBooking (P2-2)', () => {
     ({
       status: 'awaiting_payment_confirmation',
       paymentStatus: 'awaiting_payment_confirmation',
-      date: '2026-12-22',
+      // future relative date: fixed dates rot (appointment reached)
+      date: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
       startTime: '10:00',
       createdAt: new Date(Date.now() - 3600000),
       receiptStatus: null,

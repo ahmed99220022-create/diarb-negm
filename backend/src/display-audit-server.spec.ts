@@ -69,7 +69,7 @@ describe('display-audit server truth', () => {
   });
 
   it('payment lists include partial confirmed and exclude unconfirmed legacy', () => {
-    expect(commerce).toContain("paymentStatus: 'partially_paid'");
+    expect(commerce).toContain("o.paymentStatus === 'partially_paid'");
     expect(commerce).toMatch(
       /\(o\.receiptStatus === 'pending' \|\| o\.receiptStatus === 'rejected'\)\s*\)\s*continue/,
     );

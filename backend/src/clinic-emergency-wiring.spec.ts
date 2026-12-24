@@ -37,8 +37,11 @@ describe('clinic emergency scheduling wiring', () => {
   it('schedule-only team update; price/assignment stay owner-only', () => {
     expect(commerce).toContain('scheduleKeys');
     expect(commerce).toContain('ربط المورد بموظف لصاحب النشاط بس');
+    // schedule-only allowlist: assignedUserId is not a schedule key,
+    // and non-owner assignment is refused explicitly.
+    expect(commerce).toContain('keys.some((k) => !scheduleKeys.has(k))');
     expect(commerce).toContain(
-      'delete (base as unknown as Record<string, unknown>).assignedUserId',
+      'if (!createIsOwner && dto.assignedUserId !== undefined)',
     );
   });
 

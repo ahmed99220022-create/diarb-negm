@@ -151,8 +151,8 @@ describe('ADV8 P2-4/P2-5 catalog product delete/update races', () => {
 describe('ADV8 P2-7 reminder stamps reset on every move', () => {
   it('regroup + emergency choice + payment stamp', () => {
     const s = commerce();
-    expect(s).toContain('ADV8 P2-7: a regrouped appointment');
-    expect(s).toContain('ADV8 P2-7: emergency-choice move');
+    expect(s).toContain('ADV8 P2-7 + stage5 audit P2 union: a regrouped');
+    expect(s).toContain('ADV8 P2-7 + stage5 audit P2: emergency-choice move');
     expect(s).toContain('b.paymentReminderSentAt = null;');
   });
 });

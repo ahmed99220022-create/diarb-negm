@@ -217,7 +217,8 @@ describe('catalog service contracts (source pins)', () => {
   it('P1-3/P2-10/P2-11 import: empty onlyRows, fingerprint, in-tx skip', () => {
     expect(catalog).toContain('options.onlyRows.length === 0');
     expect(catalog).toContain('importFingerprint');
-    expect(catalog).toContain('fingerprint: this.importFingerprint(');
+    expect(catalog).toContain('fingerprint: previewFingerprint');
+    expect(catalog).toContain('const previewFingerprint = this.importFingerprint(');
     expect(catalog).toContain('product-import:${vendorId}');
     expect(catalog).toContain('ai-image:${dayKey}'); // assistant global day lock (activity+owner+global caps)
   });
