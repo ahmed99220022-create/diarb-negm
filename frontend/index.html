@@ -4777,10 +4777,19 @@ if(/^https:\/\/[^\s"'<>]+$/i.test(v)){
 var __auth = v.slice(8).split(/[/?#]/)[0];
 if(__auth.indexOf('@') > -1) return '';
 var __host = __auth.split(':')[0].toLowerCase();
+/* D24-04: fullwidth host folds to ASCII before loopback checks (IDNA maps it) */
+__host = __host.replace(/[\uFF01-\uFF5E]/g, function(ch){ return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); });
 if(__host === 'localhost' || /\.localhost$/.test(__host) || /\.local$/.test(__host) || /\.internal$/.test(__host)) return '';
 if(/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(__host)) return '';
 var __m172 = __host.match(/^172\.(\d+)\./);
 if(__m172 && +__m172[1] >= 16 && +__m172[1] <= 31) return '';
+/* D24-06: private-storage paths never linkable; backslash/dot-segment normalized first */
+var __path = v.slice(8 + __auth.length).split(/[?#]/)[0];
+try { for(var __i = 0; __i < 3 && __path.indexOf('%') > -1; __i++) __path = decodeURIComponent(__path); } catch(__e){ return ''; }
+__path = __path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+for(var __di = 0; __di < 8; __di++){ var __np = __path.replace(/^\/\.\.(?=\/|$)/, '').replace(/\/\.(?=\/|$)/g, '').replace(/\/[^\/]+\/\.\.(?=\/|$)/g, ''); if(__np === __path) break; __path = __np; }
+if(/\/storage\/v1\/object\/(public\/|sign\/|authenticated\/)?photos-private\//i.test(__path)) return '';
+if(/\/storage\/v1\/object\/(public\/|sign\/|authenticated\/)?photos\/(rx|receipt|document)\//i.test(__path)) return '';
 return v;
  }
 if(opts.tel && /^tel:\+?[0-9]{3,15}$/.test(v)) return v;
@@ -24611,7 +24620,7 @@ return '<b>لا توجد نتيجة مطابقة</b> لسؤالك. المساع�
 pending/rejected activity or a disabled section present in the
 mirror leaked to guests/customers by name, area, hours and price. */
 /* Fail-closed: only explicit 'approved' is public (all producers set it). */
-function asstBizPublic(b){ if(!b) return false; var c = (typeof catOf==='function') ? catOf(b.cat) : null; return !!b.active && b.reviewStatus==='approved' && (!c || c.enabled!==false); }
+function asstBizPublic(b){ if(!b||!b.active||b.reviewStatus!=='approved'||b.activityFrozen||b.manuallySuspended) return false; /* D24-05: present-but-empty/false status/activationState is not absent */ if(b.status!==undefined&&b.status!==null&&b.status!=='approved') return false; var a=b.activationState; if(a!==undefined&&a!==null&&a!=='active'&&!(a==='trial'&&b.trialEndsAt&&String(b.trialEndsAt).slice(0,10)>=new Date().toISOString().slice(0,10))) return false; var c = (typeof catOf==='function') ? catOf(b.cat) : null; return !c || c.enabled!==false; }
 function asstProdPublic(p){ return !!p && p.reviewStatus==='approved' && (typeof prodVisible!=='function' || prodVisible(p)); }
 function asstFieldBiz(){
 var list = (S.businesses||[]).filter(function(x){ return x.cat==='sports' && asstBizPublic(x) && S.fields && S.fields[x.id]; });

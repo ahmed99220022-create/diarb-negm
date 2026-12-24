@@ -94,6 +94,26 @@ describe('R4-D428 dynamic URL scheme allowlist', () => {
     expect(safeUrl(' https://example.com/a b ')).toBe('');
     expect(safeUrl('')).toBe('');
     expect(safeUrl(null)).toBe('');
+    // D24-04 fullwidth loopback host
+    expect(safeUrl('https://１２７．０．０．１/x')).toBe('');
+    expect(safeUrl('https://ｌｏｃａｌｈｏｓｔ/x')).toBe('');
+    // D24-06 private storage, incl. backslash/dot-segment forms
+    expect(
+      safeUrl('https://example.com/storage/v1/object/public/photos-private/x'),
+    ).toBe('');
+    expect(
+      safeUrl(
+        'https://example.com/storage/v1/object/public\\photos-private/x',
+      ),
+    ).toBe('');
+    expect(
+      safeUrl(
+        'https://example.com/storage/v1/object/public/./photos-private/x',
+      ),
+    ).toBe('');
+    expect(
+      safeUrl('https://example.com/storage/v1/object/public/photos/x.jpg'),
+    ).toContain('photos/x.jpg');
   });
   it('tel only with {tel:true} and plain digits', () => {
     expect(safeUrl('tel:+201012345678', { tel: true })).toBe(
@@ -262,5 +282,43 @@ describe('R4-D431 PWA icons', () => {
       expect(STAMP).toContain(f);
     }
     expect(STAMP).toContain('refusing to publish index.html alone');
+  });
+});
+
+describe('D24-05 asstBizPublic empty status/activationState gate', () => {
+  const ctx2 = vm.createContext({ console });
+  const start = HTML.indexOf('function asstBizPublic(b){');
+  expect(start).toBeGreaterThan(-1);
+  vm.runInContext(HTML.slice(start, HTML.indexOf('\n', start)), ctx2);
+  const asstBizPublic = (
+    ctx2 as unknown as { asstBizPublic: (b: unknown) => boolean }
+  ).asstBizPublic;
+  const base = { active: true, reviewStatus: 'approved', cat: 'food' };
+  it('absent status/activationState passes; empty/false/pending fails', () => {
+    expect(asstBizPublic({ ...base })).toBe(true);
+    expect(
+      asstBizPublic({ ...base, status: 'approved', activationState: 'active' }),
+    ).toBe(true);
+    expect(asstBizPublic({ ...base, status: '' })).toBe(false);
+    expect(asstBizPublic({ ...base, status: 'pending' })).toBe(false);
+    expect(asstBizPublic({ ...base, activationState: '' })).toBe(false);
+    expect(asstBizPublic({ ...base, activationState: false })).toBe(false);
+    expect(asstBizPublic({ ...base, activationState: 'paused_terms' })).toBe(
+      false,
+    );
+    expect(
+      asstBizPublic({
+        ...base,
+        activationState: 'trial',
+        trialEndsAt: '2999-01-01',
+      }),
+    ).toBe(true);
+    expect(
+      asstBizPublic({
+        ...base,
+        activationState: 'trial',
+        trialEndsAt: '2000-01-01',
+      }),
+    ).toBe(false);
   });
 });
