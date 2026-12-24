@@ -44,6 +44,23 @@ REF = f"ref-{int(time.time())}"
 BASE = os.environ.get("E2E_BASE", "http://localhost:3000")
 results = []
 
+# Harness crash reporting (CI run 51325932921: suite died after
+# 87 PASS / 5 FAIL with no summary line, so the job summary could
+# only report a missing final line, not where/why it stopped).
+# An uncaught assert/KeyError/StopIteration mid-suite is a FAIL,
+# never a silent truncation: print the traceback, record one
+# harness-crash FAIL, and still emit the final checks-passed line.
+# Exit code stays non-zero (uncaught exception), so this cannot
+# turn a crashed run green.
+import traceback as _tb
+def _harness_excepthook(exc_type, exc, tb):
+    _tb.print_exception(exc_type, exc, tb)
+    results.append((f"harness crash: {exc_type.__name__}: {exc}", False, ""))
+    print(f"FAIL harness crash: {exc_type.__name__}: {exc}", flush=True)
+    _failed = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(_failed)}/{len(results)} checks passed", flush=True)
+sys.excepthook = _harness_excepthook
+
 # Harness robustness (Python FULL local 2026-12-17): access tokens live
 # 10 minutes (ACCESS_TOKEN_TTL_SECONDS) and the real client refreshes
 # silently, but this suite holds login tokens in variables for its
@@ -266,7 +283,7 @@ def call_raw(method, path, token=None):
 
 def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
-    print(("PASS " if cond else "FAIL ") + name + ((" | " + str(detail)[:220]) if detail else ""))
+    print(("PASS " if cond else "FAIL ") + name + ((" | " + str(detail)[:220]) if detail else ""), flush=True)
 
 # Legacy destructive-confirm contract: DELETE /admin/users/:id (and
 # POST /admin/reset, see _r64_reset) require {confirmText: 'احذف',
