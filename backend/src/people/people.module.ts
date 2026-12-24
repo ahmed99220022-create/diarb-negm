@@ -5423,18 +5423,22 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     // Step-up before validation (stepup-coverage).
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    if (!Array.isArray(tiers) || tiers.length === 0)
+    // Empty = clear the whole table (every new business free):
+    // only with the owner's explicit confirmEmpty, never from a
+    // bare/accidental empty PATCH. Message matches the EN
+    // dictionary key in http-exception-filter.
+    if (!Array.isArray(tiers) || (tiers.length === 0 && !opts?.confirmEmpty))
       throw new BadRequestException(
-        'قائمة الشرائح فاضية — ماينفعش تمسح كل الشرائح بطلب فاضي',
+        'قائمة الشرائح فاضية — ده هيخلي اشتراك كل نشاط جديد مجاني. لو قصدك كده ابعت confirmEmpty: true',
       );
     if (tiers.length > 200)
       throw new BadRequestException('عدد الشرائح أكبر من الحد المسموح (200)');
     // Fail closed: a category-read failure must not accept unknown
     // slugs (the old .catch(() => []) disabled the slug check).
-    const cats: Category[] = await this.vendors.manager
-      .getRepository(Category)
-      .find();
-    if (!cats.length)
+    const cats: Category[] = tiers.length
+      ? await this.vendors.manager.getRepository(Category).find()
+      : [];
+    if (tiers.length && !cats.length)
       throw new BadRequestException(
         'تعذر قراءة الأقسام — الشرائح ما اتحفظتش، حاول تاني',
       );

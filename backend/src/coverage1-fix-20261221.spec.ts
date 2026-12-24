@@ -332,6 +332,43 @@ describe('Coverage1 people guards', () => {
       'subscriptions.manage',
     );
   });
+  it('setCategoryTiers: empty + confirmEmpty clears the table (owner+step-up)', async () => {
+    const svc = people();
+    svc.assertOwner = jest.fn().mockResolvedValue(undefined);
+    svc.ds = {
+      query: jest.fn().mockResolvedValue([
+        {
+          authTimeAt: new Date(),
+          stepUpRequired: false,
+          revokedAt: null,
+          expiresAt: new Date(Date.now() + 3600_000),
+          createdAt: new Date(),
+          lastUsedAt: new Date(),
+          userRole: 'admin',
+        },
+      ]),
+    };
+    const existing = { value: [{ category: 'food', size: 'standard', amount: 100 }] };
+    const configSave = jest.fn().mockResolvedValue(existing);
+    svc.config = {
+      findOne: jest.fn().mockResolvedValue(existing),
+      save: configSave,
+      create: (x: unknown) => x,
+    };
+    svc.audit = {
+      create: (x: unknown) => x,
+      save: jest.fn().mockResolvedValue({}),
+    };
+    const admin = { ...(ADMIN as object), sid: 'sess-1' } as never;
+    const r = await (svc as unknown as PeopleService).setCategoryTiers(
+      [],
+      admin,
+      { confirmEmpty: true },
+    );
+    expect(r).toEqual([]);
+    expect(existing.value).toEqual([]);
+    expect(configSave).toHaveBeenCalledTimes(1);
+  });
   it('cleanup: platform-owner guard (no codes) + audit row', async () => {
     const svc = people();
     const guard = jest.fn().mockResolvedValue(undefined);
