@@ -5484,7 +5484,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (dto.revenueModel !== undefined) {
       v.revenueModel = dto.revenueModel;
     }
-    if (dto.commissionPercent !== undefined) {
+    // D24-12: null = omitted (@IsOptional skips null): JSON null
+    // passed range checks (null<0/null>100 false), stored null and
+    // set commissionExplicit — a no-op body mutating terms.
+    if (dto.commissionPercent != null) {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
         throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
       }
@@ -5659,7 +5662,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // بيطبّقوا نسخة الاعتماد القديمة فوق تعديل المالك (عمولة 10
     // اتكتبت ثم رجعت 0 عند التفعيل).
     const pending = v.pendingTerms as Record<string, unknown> | null;
-    if (pending?.kind === 'fee_change') {
+    // D24-12: only an explicit, actually-changed terms edit clears
+    // a pending fee_change / unpauses paused_terms. Null is not an
+    // edit; equal commission/model is not an edit. BOUND, not
+    // invented: amountMonthly/planId stay presence-based (equal
+    // amount/planId is not a proven no-op upstream; prevSubRow is
+    // the FIRST row, ASC, so no reliable latest-plan baseline).
+    const explicitTermsEdit =
+      dto.amountMonthly != null ||
+      !!dto.planId ||
+      (dto.commissionPercent != null &&
+        Number(dto.commissionPercent) !== beforeTerms.commissionPercent) ||
+      (dto.revenueModel != null &&
+        dto.revenueModel !== beforeTerms.revenueModel);
+    if (pending?.kind === 'fee_change' && explicitTermsEdit) {
       // P1-6: تعديل مباشر يلغي رسومًا مستقبلية معلّقة — كانت
       // تطبّق فوقه عند تاريخها بقيم قديمة وافق عليها التاجر
       // أو لم يوافق. واقف على الرسوم يرجع مفعّلًا بقرار المالك.
