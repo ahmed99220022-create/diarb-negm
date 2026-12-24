@@ -141,7 +141,23 @@ describe('emergency recovery customer consent (Ahmed 2026-12-16)', () => {
     bWait = await book(D, '12:00');
     bExtra = await book(D, '13:00');
     await book(D, '14:00');
-    await book(D, '16:00');
+    const filler = await book(D, '16:00');
+    // Awaiting-payment cap (MAX_AWAITING_BOOKINGS_PER_USER=5): the
+    // five bookings above already fill it, so confirm the filler's
+    // payment before booking the blocker.
+    const rc = await req('POST', `/bookings/${filler.id}/receipt`, customer, {
+      method: 'orange_cash',
+      receiptNumber: `EMG-REC-FILLER-${Date.now()}`,
+      amount: Number(filler.totalPrice),
+    });
+    expect([200, 201]).toContain(rc.status);
+    const cf = await req(
+      'POST',
+      `/bookings/${filler.id}/confirm-payment`,
+      owner,
+      {},
+    );
+    expect([200, 201]).toContain(cf.status);
     bBlocker = await book(D1, '10:00');
   });
 
