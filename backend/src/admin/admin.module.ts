@@ -4080,6 +4080,10 @@ export class AdminService {
    *  instead of exploding on the unique index (the owner edits one
    *  village's price by posting the same name again). */
   async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
+    // Authz/step-up BEFORE validation (stepup-coverage): a stale
+    // session must get STEP_UP_REQUIRED, not a validation oracle.
+    await this.assertOwner(admin, 'admin.delivery_fees');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // ADV5-GEO P2-9: direct service calls bypass the DTO pipe.
     dto.placeName = (dto.placeName ?? '').trim();
     if (!dto.placeName) throw new BadRequestException('اسم المكان مطلوب');
@@ -4088,10 +4092,7 @@ export class AdminService {
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 decimal(10,2) ceiling
     if (dto.etaMin != null)
       assertNumericCap(dto.etaMin, 10080, 'وقت التوصيل المتوقع');
-    // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
-    // other admin.* setter (the route guard alone is not the check).
-    await this.assertOwner(admin, 'admin.delivery_fees');
-    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // R35 (D-65) owner+step-up asserted at entry above.
     // R4-D461: negative fee rejected on create too (incl. the
     // same-place-name update path below), Arabic 400.
     assertMoneyNotNegative(dto.fee, 'رسم التوصيل');

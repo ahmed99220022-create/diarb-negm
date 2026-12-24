@@ -5419,13 +5419,14 @@ export class PeopleService {
     // Coverage1 P1-7: owner/delegated guard (same code as createPlan)
     // — step-up alone let any fresh-session admin rewrite all tiers.
     await this.assertOwner(admin, 'subscriptions.manage');
+    // Step-up before validation (stepup-coverage).
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     if (!Array.isArray(tiers) || tiers.length === 0)
       throw new BadRequestException(
         'قائمة الشرائح فاضية — ماينفعش تمسح كل الشرائح بطلب فاضي',
       );
     if (tiers.length > 200)
       throw new BadRequestException('عدد الشرائح أكبر من الحد المسموح (200)');
-    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Fail closed: a category-read failure must not accept unknown
     // slugs (the old .catch(() => []) disabled the slug check).
     const cats: Category[] = await this.vendors.manager

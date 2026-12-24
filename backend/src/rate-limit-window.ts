@@ -106,6 +106,11 @@ export class FixedWindowLimiter {
     { count: number; prevCount: number; resetAt: number; windowMs: number }
   >();
   private lastSweepAt = 0;
+  // Separate throttle for the at-cap sweep: the periodic sweep
+  // above must not starve cap recycling (it stamps lastSweepAt
+  // even when it deletes nothing, which blocked new keys for a
+  // full extra window after expiry — audit-api-edge M4).
+  private lastCapSweepAt = 0;
 
   constructor(private cap: number = 50_000) {}
 
@@ -145,8 +150,8 @@ export class FixedWindowLimiter {
     }
     if (!bucket) {
       if (this.buckets.size >= this.cap) {
-        if (now - this.lastSweepAt >= 1000) {
-          this.lastSweepAt = now;
+        if (now - this.lastCapSweepAt >= 1000) {
+          this.lastCapSweepAt = now;
           for (const [k, v] of this.buckets) {
             // At cap, expired-window buckets (incl. sliding tail)
             // are sacrificed so new keys recycle after a window.

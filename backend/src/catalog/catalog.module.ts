@@ -2606,6 +2606,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
    *  «مدفوع»). 404 when the owner user or the category does not exist;
    *  403 for anyone but the owner (DB role check, not just the JWT). */
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
+    // Authz/step-up BEFORE validation (stepup-coverage).
+    await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // ADV5-GEO P1-3: same service-area pin gate on owner-create.
     if (!isWithinServiceArea(Number(dto.lat), Number(dto.lng))) {
       throw new BadRequestException(
@@ -2618,8 +2621,6 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     dto.nameAr = (dto.nameAr ?? '').trim();
     if (!dto.nameAr) throw new BadRequestException('اسم النشاط مطلوب');
-    await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
-    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     await assertNotSelfDealing(this.ds, admin, dto.ownerId);
