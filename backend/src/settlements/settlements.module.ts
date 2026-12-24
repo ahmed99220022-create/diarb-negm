@@ -932,6 +932,22 @@ export class SettlementsService {
         const existing = await tx
           .getRepository(Settlement)
           .find({ where: { vendorId: dto.vendorId } });
+        // Duplicate period is a 409 conflict even when the reserved
+        // payout leaves net 0 for a second create — checking net
+        // first turned concurrent/duplicate creates into a 400
+        // «nothing to pay» and hid the existing settlement.
+        for (const s of existing) {
+          if (
+            (s.status === 'review' || s.status === 'paid') &&
+            s.period === period
+          ) {
+            throw new ConflictException(
+              s.status === 'paid'
+                ? 'توجد تسوية مدفوعة بالفعل لهذا التاجر عن هذه الفترة'
+                : 'توجد تسوية قيد المراجعة بالفعل لهذا التاجر عن هذه الفترة',
+            );
+          }
+        }
         const calc = await this.computeSettlement(
           tx,
           v,
