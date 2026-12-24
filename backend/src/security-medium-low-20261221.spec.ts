@@ -449,6 +449,7 @@ function makeOps(opts: { adStatus?: string; teamRow?: Row | null } = {}) {
         titleAr: 'إعلان سري',
         contactPhone: '01000000000',
         price: 0,
+        kind: 'listing',
         startsAt: new Date(Date.now() - 86400000).toISOString().slice(0, 10),
         endsAt: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
       }),

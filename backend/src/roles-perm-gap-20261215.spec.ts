@@ -115,7 +115,7 @@ describe('list-all delegation wiring (no DB-admin-only dead end)', () => {
     expect(commerce).toContain("staffMayReadAll(eff, 'viewing.view')");
     const sr = read('service-requests', 'service-requests.module.ts');
     expect(sr).toContain("staffMayReadAll(eff, 'service_requests.view')");
-    expect(sr).toContain('scopeVendorId ? { vendorId: scopeVendorId }');
+    expect(sr).toContain('qb.andWhere(\'r."vendorId" = :scopeVendorId\', { scopeVendorId })');
     const jobs = read('jobs', 'jobs.module.ts');
     expect(jobs).toContain("staffMayReadAll(eff, 'jobs.create')");
     expect(jobs).toContain(

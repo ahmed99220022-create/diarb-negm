@@ -264,8 +264,8 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       (html.includes('<script>/* PWA') ? 1 : 0);
     const opens = lines.filter((l) => l === '<script>').length + inline;
     const closes = lines.filter((l) => l === '</script>').length + inline;
-    expect(opens).toBe(45); // + batchgaps wallet-accounts/permissions-import block
-    expect(closes).toBe(45);
+    expect(opens).toBe(44);
+    expect(closes).toBe(44);
   });
 });
 

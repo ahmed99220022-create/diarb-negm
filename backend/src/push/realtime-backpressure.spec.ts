@@ -114,14 +114,16 @@ describe('slow-consumer bound (fake sink)', () => {
     expect(snap.queuedEvents).toBeLessThanOrEqual(
       REALTIME_SSE_QUEUE_MAX_EVENTS,
     );
-    expect(snap.droppedTotal).toBe(5000 - REALTIME_SSE_QUEUE_MAX_EVENTS);
+    // +1: the initial ping on subscribe also enters the bounded queue.
+    expect(snap.droppedTotal).toBe(5001 - REALTIME_SSE_QUEUE_MAX_EVENTS);
     expect(seen).toHaveLength(0); // nothing written to a stalled socket
     expect(rt.connectionCount('slow')).toBe(1); // not yet past grace
 
     // Socket drains: next signal flushes the bounded queue.
     sink.writableLength = 0;
     rt.emit('slow', { kind: 'notification', tag: 't-0', at: 9999 });
-    expect(seen).toHaveLength(REALTIME_SSE_QUEUE_MAX_EVENTS);
+    // Initial ping occupies one of the 128 queue slots.
+    expect(seen).toHaveLength(REALTIME_SSE_QUEUE_MAX_EVENTS - 1);
     expect(rt.capacitySnapshot().queuedEvents).toBe(0);
     sub.unsubscribe();
   });

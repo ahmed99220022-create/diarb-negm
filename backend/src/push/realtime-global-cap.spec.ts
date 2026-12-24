@@ -73,8 +73,9 @@ describe('global SSE ceiling + shed', () => {
   it('over-ceiling connect is shed, existing streams unaffected, nothing registered for the shed user', () => {
     const rt = withCap('3');
     const seen: string[] = [];
-    const subs = ['a', 'b', 'c'].map((u) =>
-      rt.stream(u).subscribe((m) => {
+    const classes = ['customer', 'vendor', 'courier'] as const;
+    const subs = ['a', 'b', 'c'].map((u, i) =>
+      rt.stream(u, { admissionClass: classes[i] }).subscribe((m) => {
         if (m.type === 'dn') seen.push(u);
       }),
     );
@@ -107,15 +108,15 @@ describe('global SSE ceiling + shed', () => {
 
   it('a freed slot (unsubscribe or revocation close) admits the next connect', () => {
     const rt = withCap('2');
-    const s1 = rt.stream('a').subscribe(() => {});
-    const s2 = rt.stream('b').subscribe(() => {});
-    expect(() => rt.stream('c')).toThrow(RealtimeCapacityError);
+    const s1 = rt.stream('a', { admissionClass: 'customer' }).subscribe(() => {});
+    const s2 = rt.stream('b', { admissionClass: 'vendor' }).subscribe(() => {});
+    expect(() => rt.stream('c', { admissionClass: 'courier' })).toThrow(RealtimeCapacityError);
     s1.unsubscribe();
-    const s3 = rt.stream('c').subscribe(() => {});
-    expect(() => rt.stream('d')).toThrow(RealtimeCapacityError);
+    const s3 = rt.stream('c', { admissionClass: 'courier' }).subscribe(() => {});
+    expect(() => rt.stream('d', { admissionClass: 'owner' })).toThrow(RealtimeCapacityError);
     // Revocation path frees the slot too (closeUser, as logout does).
     expect(rt.closeUser('b', 'revoked')).toBe(1);
-    const s4 = rt.stream('d').subscribe(() => {});
+    const s4 = rt.stream('d', { admissionClass: 'owner' }).subscribe(() => {});
     expect(rt.capacitySnapshot()).toMatchObject({
       activeConnections: 2,
       admittedTotal: 4,
@@ -129,8 +130,9 @@ describe('global SSE ceiling + shed', () => {
     const rt = withCap('5');
     let oldestEvicted = false;
     let oldestCompleted = false;
+    const tabClasses = ['customer','customer','customer','vendor','courier'] as const;
     const subs = Array.from({ length: 5 }, (_, i) =>
-      rt.stream('a').subscribe({
+      rt.stream('a', { admissionClass: tabClasses[i] }).subscribe({
         next: (m) => {
           if (i === 0 && m.type === 'evicted') oldestEvicted = true;
         },
@@ -141,7 +143,7 @@ describe('global SSE ceiling + shed', () => {
     );
     // Global ceiling is full, but A's 6th tab evicts A's oldest:
     // total stays 5, so it must not be shed.
-    const sixth = rt.stream('a').subscribe(() => {});
+    const sixth = rt.stream('a', { admissionClass: 'owner' }).subscribe(() => {});
     expect(oldestEvicted).toBe(true);
     expect(oldestCompleted).toBe(true);
     expect(rt.connectionCount('a')).toBe(5);
@@ -166,7 +168,7 @@ describe('global SSE ceiling + shed', () => {
       });
       expect(() => rt.stream('b')).toThrow(RealtimeCapacityError);
       jest.advanceTimersByTime(25_000);
-      expect(pings).toHaveLength(1);
+      expect(pings).toHaveLength(2); // initial ping + 25s heartbeat
       sub.unsubscribe();
     } finally {
       jest.useRealTimers();

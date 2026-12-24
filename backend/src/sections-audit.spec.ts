@@ -741,7 +741,7 @@ describe('sections audit — offline bookings idempotency', () => {
     expect(cm).toContain("kind: 'booking_create'");
     // capacity check on the keyed service path (general service
     // capacity, beauty P0-1; lesson pool summed in)
-    expect(cm).toContain('!capacityAllows(capLive, sMin, eMin');
+    expect(cm).toContain('!capacityAllows(\n              liveShifted,');
   });
 });
 

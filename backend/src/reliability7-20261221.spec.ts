@@ -312,7 +312,8 @@ describe('P1-5/P2-4 mail retry/fallback/quota/caps', () => {
           json: async () => ({ access_token: 'tok', expires_in: 3600 }),
         };
       sends += 1;
-      return { ok: sends > 1, status: sends > 1 ? 200 : 500 };
+      // Confirmed refusal (4xx): quota released. Ambiguous 5xx keeps it (notify8).
+      return { ok: sends > 1, status: sends > 1 ? 200 : 400 };
     });
     globalThis.fetch = fetchMock as never;
     await expect(
@@ -479,7 +480,7 @@ describe('P2-10 dedupe unique index + weekly window', () => {
   it('migration creates partial unique index + RLS, in run-all chain', () => {
     const sql = read('backend/migrations/reliability7-20261221.sql');
     expect(sql).toContain(
-      'CREATE UNIQUE INDEX IF NOT EXISTS "UQ_notifications_dedupe_window"',
+      'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "UQ_notifications_dedupe_window"',
     );
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     expect(read('backend/migrations/run-all.sh')).toContain(

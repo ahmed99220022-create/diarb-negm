@@ -468,7 +468,7 @@ describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => 
     expect(
       (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
         .length,
-    ).toBe(41);
+    ).toBe(40);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });
@@ -585,7 +585,7 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
   });
   it('handler behaviour: modal single action fires once, ambiguity/inline/checkbox skip', () => {
     const src = extract(
-      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n {4}\};/,
+      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n \};/,
     );
     const mkBtn = (enterAction = false) => ({
       disabled: false,

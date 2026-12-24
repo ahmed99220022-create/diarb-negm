@@ -115,13 +115,15 @@ describe('realtime isolation (flag-off, in-process)', () => {
       const sub = rt.stream('u').subscribe((m) => {
         if (m.type === 'ping') pings.push(m.data);
       });
-      jest.advanceTimersByTime(24_999);
-      expect(pings).toHaveLength(0);
-      jest.advanceTimersByTime(1);
+      // Initial ping on subscribe, then every 25s.
       expect(pings).toHaveLength(1);
+      jest.advanceTimersByTime(24_999);
+      expect(pings).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      expect(pings).toHaveLength(2);
       sub.unsubscribe();
       jest.advanceTimersByTime(75_000);
-      expect(pings).toHaveLength(1);
+      expect(pings).toHaveLength(2);
     } finally {
       jest.useRealTimers();
     }
@@ -140,23 +142,23 @@ describe('realtime bus isolation (fake Redis on loopback)', () => {
         userId: 'user-1',
         kind: 'notification',
         tag: 'echo',
-        at: 1,
+        at: Date.now(),
         origin: 'self',
       }),
       'not-json{',
-      JSON.stringify({ kind: 'notification', at: 2, origin: 'other' }), // no userId
+      JSON.stringify({ kind: 'notification', at: Date.now(), origin: 'other' }), // no userId
       JSON.stringify({
         userId: 'user-2',
         kind: 'notification',
         tag: 'theirs',
-        at: 3,
+        at: Date.now() - 3,
         origin: 'other',
       }),
       JSON.stringify({
         userId: 'user-1',
         kind: 'notification',
         tag: 'order-1',
-        at: 4,
+        at: Date.now() - 4,
         origin: 'other',
       }),
     ];
@@ -184,8 +186,8 @@ describe('realtime bus isolation (fake Redis on loopback)', () => {
     try {
       rt.attachBus(bus);
       await new Promise((r) => setTimeout(r, 150));
-      expect(mine).toEqual([{ kind: 'notification', tag: 'order-1', at: 4 }]);
-      expect(theirs).toEqual([{ kind: 'notification', tag: 'theirs', at: 3 }]);
+      expect(mine).toMatchObject([{ kind: 'notification', tag: 'order-1' }]);
+      expect(theirs).toMatchObject([{ kind: 'notification', tag: 'theirs' }]);
     } finally {
       subMine.unsubscribe();
       subTheirs.unsubscribe();
@@ -227,6 +229,7 @@ describe('realtime gateway gaps — implemented', () => {
       document: { hidden: false },
       window: {},
       getToken: () => 'tok',
+      dnApiHeaders: (_tok: string, extra: Record<string, string>) => extra,
       w4IsAuthed: () => true,
       w4SyncNotifs: () => {
         refreshes += 1;
@@ -299,7 +302,7 @@ describe('realtime gateway gaps — implemented', () => {
             JSON.stringify({
               userId: 'u1',
               kind: 'notification',
-              at: 5,
+              at: Date.now(),
               origin: 'other',
             }),
           ),

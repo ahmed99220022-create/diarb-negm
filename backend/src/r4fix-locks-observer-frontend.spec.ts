@@ -251,7 +251,7 @@ describe('R4-D465 — no permanent observer / full-page scan', () => {
     // the U-14 password-toggle enhancer (targeted: only reacts
     // to added password inputs, queued once) — never a
     // full-page scan.
-    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(3);
+    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(4); // + targeted records observer; none scans body text
     expect(HTML).toContain('dnEnhancePasswordFields(document)');
     expect(HTML).toContain('obs.disconnect()');
     expect(HTML).toContain("if(lang !== 'en' || applying) return;");

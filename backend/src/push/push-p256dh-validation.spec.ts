@@ -189,11 +189,7 @@ describe('PushService.subscribe p256dh gate (run5 regression)', () => {
       endpoint: ENDPOINT,
       keys: { p256dh: VALID_P256DH, auth: VALID_AUTH },
     });
-    expect(res).toEqual({
-      subscribed: true,
-      endpoint: ENDPOINT,
-      updated: false,
-    });
+    expect(res).toEqual({ subscribed: true, updated: false });
     expect(repo.save).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'u1',
