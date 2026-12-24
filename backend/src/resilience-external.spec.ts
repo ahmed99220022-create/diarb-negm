@@ -145,7 +145,7 @@ describe('DB down', () => {
       } as unknown as DataSource);
       const p = ctrl.ready();
       const assertion = expect(p).rejects.toMatchObject({ status: 503 });
-      await jest.advanceTimersByTimeAsync(2000);
+      await jest.advanceTimersByTimeAsync(2500); // caller backstop race (DB ping itself is 2s server-side)
       await assertion;
     } finally {
       jest.useRealTimers();
