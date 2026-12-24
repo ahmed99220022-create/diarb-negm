@@ -36,6 +36,7 @@ interface ApiRow {
   price?: number | string;
   status?: string;
   stock?: number;
+  stockAvailable?: number | null;
   timesBoughtTogether?: number;
   userId?: string;
   vendorId?: string | null;
@@ -48,6 +49,7 @@ const API_FIELD_KINDS: Record<string, string[]> = {
   boolean: ['isAvailable'],
   nullableString: ['phone'],
   number: ['stock', 'timesBoughtTogether'],
+  nullableNumber: ['stockAvailable'],
   numeric: ['price'],
   rows: ['boughtTogether', 'previouslyOrdered'],
   string: [
@@ -247,9 +249,12 @@ async function seededRestaurant() {
   expect(prods.status).toBe(200);
   // أعلى 4 منتجات مخزونًا (تشغيلات متكررة تستهلك المخزون — نعيد تعبئته
   // عشان السويت يفضل قابل لإعادة التشغيل على نفس الـ DB).
+  // Public product rows hide exact stock (Depths P2-4); the capped
+  // stockAvailable is the public quantity signal.
+  const stockOf = (p: ApiRow) => Number(p.stockAvailable ?? p.stock ?? 0);
   const products = [...rowsOf(prods.body)]
-    .filter((p) => p.isAvailable !== false && (p.stock ?? 0) > 0)
-    .sort((a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0))
+    .filter((p) => p.isAvailable !== false && stockOf(p) > 0)
+    .sort((a, b) => stockOf(b) - stockOf(a))
     .slice(0, 4);
   expect(products.length).toBeGreaterThanOrEqual(4);
   const vTok = await vendorToken();
