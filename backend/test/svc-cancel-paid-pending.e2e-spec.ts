@@ -128,6 +128,9 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
         date: futureDate(),
         timeSlot: 'morning',
         paymentMethod: 'vodafone_cash',
+        // Earlier tests leave refund wallet credit that would
+        // auto-pay this booking in full (paymentStatus 'paid').
+        useWalletCredit: false,
       },
     );
     expect([200, 201]).toContain(status);
