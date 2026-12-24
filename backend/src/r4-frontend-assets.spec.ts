@@ -36,31 +36,28 @@ describe('R4-D427 vendor document: no fake upload, no false success', () => {
   it('frontend contains no example.invalid anywhere', () => {
     expect(HTML).not.toContain('example.invalid');
   });
-  it('submitVendorDoc (local + server override) posts nothing and says unavailable', () => {
+  it('submitVendorDoc uses the real private upload, honest errors, no fake success', () => {
     const local = slice(
-      'function submitVendorDoc(){',
-      '/* الإدارة تراجع مستندًا',
+      'function submitVendorDoc(bizId){',
+      'window.dnSweepMyPhotos',
     );
+    // Adv5 P2-6: private bucket upload (kind=document), server
+    // validates the reference; success toast only after the POST.
+    expect(local).toContain("uploadPhotoFile(file, 'document')");
+    expect(local).toContain("'/documents', {docType: docType, fileUrl: url}");
+    expect(local).toContain('اختر صورة المستند الأول');
+    expect(local).not.toContain('example.invalid');
     const server = slice(
       'submitVendorDoc = function(){',
       'adminTrust = function(){',
     );
-    for (const src of [local, server]) {
-      expect(src).not.toContain('apiPost');
-      // The word fileUrl may appear in an explanatory comment («no fake
-      // fileUrl»); what must never return is code sending one. Strip
-      // block comments, then require zero fileUrl in the remaining code,
-      // and no fileUrl payload/assignment even inside comments' reach.
-      const code = src.replace(/\/\*[\s\S]*?\*\//g, '');
-      expect(code).not.toContain('fileUrl');
-      expect(src).not.toMatch(/fileUrl\s*[:=]/);
-      expect(src).toContain('رفع مستندات التوثيق غير متاح');
-    }
+    expect(server).toContain('__w4orig_submitVendorDoc(arguments[0])');
   });
-  it('vendor trust box has no document name field / send button, shows honest notice', () => {
+  it('vendor trust box has the real file field / send button', () => {
     expect(HTML).not.toContain('trust-doc-name');
-    expect(HTML).not.toContain('إرسال المستند للمراجعة');
-    expect(HTML).toContain('مش مطلوب منك تبعت أي مستند');
+    expect(HTML).toContain('إرسال المستند للمراجعة');
+    expect(HTML).toContain('vdoc-file-');
+    expect(HTML).toContain('مخزن خاص وروابطها موقّعة');
   });
 });
 

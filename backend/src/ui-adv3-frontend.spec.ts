@@ -33,7 +33,7 @@ function slice(startMarker: string, endMarker: string): string {
 describe('P1-1 fashion sizes cannot break out of the <option> (XSS)', () => {
   it('frontend renders size value and text escaped', () => {
     expect(html).toContain(
-      `return '<option value="'+esc(s)+'">'+esc(s)+(_sp ? ' — '+egp(Number(_sp.price)) : '')+'</option>';`,
+      `return '<option value="'+esc(s)+'">'+esc(s)+(_sp ? ' — '+egp(_sp.price) : '')+'</option>';`,
     );
     expect(html).not.toContain(`'<option value="'+s+'">'+s+'</option>'`);
   });

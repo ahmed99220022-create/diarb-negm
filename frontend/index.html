@@ -4785,7 +4785,7 @@ var __m172 = __host.match(/^172\.(\d+)\./);
 if(__m172 && +__m172[1] >= 16 && +__m172[1] <= 31) return '';
 /* D24-06: private-storage paths never linkable; backslash/dot-segment normalized first */
 var __path = v.slice(8 + __auth.length).split(/[?#]/)[0];
-try { for(var __i = 0; __i < 3 && __path.indexOf('%') > -1; __i++) __path = decodeURIComponent(__path); } catch(__e){ return ''; }
+try { for(var __i = 0; __i < 3 && __path.indexOf('%') > -1; __i++) __path = decodeURIComponent(__path); } catch(__e){ dnCatchLog(__e); return ''; }
 __path = __path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
 for(var __di = 0; __di < 8; __di++){ var __np = __path.replace(/^\/\.\.(?=\/|$)/, '').replace(/\/\.(?=\/|$)/g, '').replace(/\/[^\/]+\/\.\.(?=\/|$)/g, ''); if(__np === __path) break; __path = __np; }
 if(/\/storage\/v1\/object\/(public\/|sign\/|authenticated\/)?photos-private\//i.test(__path)) return '';
@@ -18194,7 +18194,7 @@ var h = '<p class="muted" style="margin-top:0">البنرات تظهر في ال
 + '<div class="field"><label for="bn-color">لون البنر</label><select id="bn-color"><option value="#4b3ca3">بنفسجي ديرب نجم</option><option value="#a35a10">برتقالي دافئ</option><option value="#205c8a">أزرق هادئ</option><option value="#7a4a8a">بنفسجي</option><option value="#b3372c">أحمر عروض</option></select></div>'
 + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" aria-required="true" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…" maxlength="5000"></textarea></div>'
 + '<div class="form-grid" style="margin-top:10px"><div class="field"><label for="bn-sort">ترتيب الظهور (الأصغر الأول)</label><input id="bn-sort" type="number" min="0" step="1" value="0" /></div>'
-+ '<div class="field"><label for="bn-link">رابط عند الضغط (https فقط، اختياري)</label><input id="bn-link" placeholder="https://…" /></div>'
++ '<div class="field"><label for="bn-link">رابط عند الضغط (https بس، اختياري)</label><input id="bn-link" placeholder="https://…" /></div>'
 + '<div class="field"><label for="bn-starts">يبدأ الظهور من (اختياري)</label><input id="bn-starts" type="datetime-local" /></div>'
 + '<div class="field"><label for="bn-ends">يختفي بعد (اختياري)</label><input id="bn-ends" type="datetime-local" /></div></div>'
 + '<div class="form-actions"><button class="btn btn-green" onclick="addBanner()">'+icon('plus')+' إضافة البنر</button></div></section>'
@@ -24956,7 +24956,7 @@ if(tab === 'empcomm') return canNow('employee_commissions','r') || canNow('emplo
  يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
 if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
 if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */
-if(d === undefined){ try{ return !!(typeof S !== 'undefined' && S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)); }catch(e){ return false; } } /* Adv8 P2-1: unknown tab never leaks to an act-as/employee session */
+if(d === undefined){ try{ return !!(typeof S !== 'undefined' && S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)); }catch(e){ dnCatchLog(e); return false; } } /* Adv8 P2-1: unknown tab never leaks to an act-as/employee session */
 if(d === null) return false; /* Adv8 P2-1 fail-closed: dash handled above; no tab is public by a null domain */
 /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
  rule as w7Impersonating(): a deliberate act-as session (actingAs /
@@ -27313,7 +27313,7 @@ h += '<p class="small" style="margin:0 0 10px">بيانات التوصيل ال�
       var __jc = (typeof W3 !== 'undefined' && W3 && W3.myCourier) || (typeof S !== 'undefined' && S && S.meCourier) || null;
       if(!__jc || !__jc.id) return '';
       return '<p class="small" style="margin:0 0 10px">منطقة تغطيتك: <b>'+escU((__jc.coverageAreas||[]).join('، ')||'—')+'</b> — وسيلة النقل: <b>'+w3VehicleLabelAr(__jc.vehicleType)+'</b> — الانتماء: <b>'+esc(w8CourierCompanyLabel(__jc))+'</b></p>';
-    }catch(e){ return ''; } })()
+    }catch(e){ dnCatchLog(e); return ''; } })()
   + '<div class="form-actions"><button class="btn btn-green" onclick="w15OpenPanel(\'courier\')">فتح مهام التوصيل</button></div>';
  } else if(cu.courierGrant){
 h += '<div class="notice notice-green" style="margin-bottom:10px">'+icon('check')+'<span><b>وافق مالك المنصة على طلبك.</b> أكمل بيانات التوصيل الخاصة بك (وسيلة النقل ومناطق التغطية وأوقات التوفر) لتظهر لك المهام.</span></div>'
@@ -32792,7 +32792,7 @@ public ads scan was truncated (header/body captured in
 apiAttempt). Static text only — no user data, nothing to escape;
 escU/egp paths elsewhere are untouched. */
 function dnAdsTruncatedHTML(){
-try{ if(!(typeof window !== 'undefined' && window.__dnAdsScanTruncated)) return ''; }catch(e){ return ''; }
+try{ if(!(typeof window !== 'undefined' && window.__dnAdsScanTruncated)) return ''; }catch(e){ dnCatchLog(e); return ''; }
 var en = (typeof dnLang === 'function' && dnLang() === 'en');
 var msg = en
 ? 'Some ads may not be shown right now — the list was cut short because there are very many ads. Try again in a little while or narrow the filters.'
@@ -58338,7 +58338,7 @@ proper name) — see i18n-coverage-gaps spec. */
 "حذف الصورة":"Delete the image",
 "التنظيف مرة في الساعة وبيحذف اليتامى الأقدم من يوم بس؛ المرتبطة بسجل ما بتتحذفش.":"Cleanup runs once an hour and deletes only orphaned images older than a day; images linked to a record are never deleted.",
 "ترتيب الظهور (الأصغر الأول)":"Display order (smallest first)",
-"رابط عند الضغط (https فقط، اختياري)":"Link on tap (https only, optional)",
+"رابط عند الضغط (https بس، اختياري)":"Link on tap (https only, optional)",
 "يبدأ الظهور من (اختياري)":"Starts showing from (optional)",
 "يختفي بعد (اختياري)":"Stops showing after (optional)",
 "القائمة وصلت لحد العرض (500 بنر) — ممكن يكون في بنرات أقدم مش ظاهرة هنا.":"The list hit the display limit (500 banners) — older banners may not be shown here.",
@@ -58456,7 +58456,7 @@ proper name) — see i18n-coverage-gaps spec. */
 "مفاتيح منع تكرار قديمة انتهت صلاحيتها واتمسحت — لو هتعيد عملية قديمة يدويًا، اتأكد الأول إنها ماتنفذتش قبل كده.":"Old duplicate-prevention keys expired and were deleted — if you manually repeat an old operation, first make sure it was not already carried out.",
 "اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا يدويًا ممكن تتكرر، اتأكد قبل ما تعيدها.":"The oldest duplicate-prevention keys were deleted to free space — manually repeating a very old operation could duplicate it, so check before repeating it.",
 "ماقدرناش نحفظ مفتاح منع التكرار على الجهاز — لو الاتصال قطع، ماتعيدش العملية قبل ما تتأكد إنها ماتنفذتش.":"We could not save the duplicate-prevention key on this device — if the connection drops, do not repeat the operation before checking it was not already carried out.",
-"عملية معلّقة انتهت مهلتها (٧ أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.":"A pending operation timed out (7 days), was cancelled and will not be sent — do it again yourself if you still need it.",
+"عملية معلّقة انتهت مهلتها (7 أيام) واتلغت ومش هتتبعت — اعملها تاني بنفسك لو لسه محتاجها.":"A pending operation timed out (7 days), was cancelled and will not be sent — do it again yourself if you still need it.",
 "ماينفعش تطلب أو تحجز من نشاطك بنفس حسابك، عشان ما يحصلش طلب وهمي أو عمولة/استرداد على نفسك. تقدر تطلب من أي نشاط تاني بحسابك نفسه.":"You cannot order or book from your own business with the same account, so no fake order or commission/refund to yourself can happen. You can order from any other business with the same account.",
 "إيه اللي هيحصل بعد الإلغاء":"What will happen after cancellation",
 "الخطوة الجاية: العربون مؤكد وإيصال الباقي اتبعت — النشاط بيراجعه ويأكد استلامه، متدفعش تاني.":"Next step: the deposit is confirmed and the balance receipt was sent — the business is reviewing it and will confirm receiving it; do not pay again.",
@@ -58520,7 +58520,7 @@ proper name) — see i18n-coverage-gaps spec. */
 "الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد. عربيات البيع والصيانة تواصل مباشر من القائمة تحت.":"Next step: the payment plan (full, or partial with a deposit under the office policy) with the amounts, then confirmation. Cars for sale and maintenance are direct contact from the list below.",
 "بيع السيارات تواصل مباشر بلا دفع جوه التطبيق — أظهر رقم المعرض واتفق على المعاينة والسعر النهائي. قائمة العربيات والمعارض تحت.":"Car sales are direct contact with no payment inside the app — show the showroom number and agree on inspection and the final price. The list of cars and showrooms is below.",
 "رقم الإيصال من 4 لـ64 حرفًا: أرقام أو حروف إنجليزية أو شرطة — لو لصقته بمسافات أو شرطة سفلية أو أرقام عربية هنظبطه لوحدنا.":"The receipt number is 4–64 characters: digits, English letters or a hyphen — if you paste it with spaces, underscores or Arabic numerals we will fix it automatically.",
-"الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد ٧ أيام لو ما اعترضش.":"The number is registered to another account — we opened a move request and notified the account owner, and the number will move after 7 days if they do not object.",
+"الرقم مسجّل في حساب تاني — فتحنا طلب نقل وبلغنا صاحب الحساب، والرقم هيتنقل بعد 7 أيام لو ما اعترضش.":"The number is registered to another account — we opened a move request and notified the account owner, and the number will move after 7 days if they do not object.",
 ") هيتفتح له طلب استرداد حسب سياسة المنصة ويظهر في «مدفوعاتي» — الباقي غير المدفوع مش داخل في الاسترداد.":") will have a refund request opened under the platform policy and appear in “My payments” — the unpaid remainder is not part of the refund.",
 "أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة المنصة؛ لو ما اتدفعش حاجة مفيش استرداد.":"Any amount actually paid will have a refund request opened under the platform policy; if nothing was paid there is no refund.",
 "أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة الإلغاء المعلنة؛ لو ما اتدفعش حاجة مفيش استرداد.":"Any amount actually paid will have a refund request opened under the announced cancellation policy; if nothing was paid there is no refund.",

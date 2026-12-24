@@ -475,11 +475,9 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
 
   it('GitHub Actions runs Python FULL on every gate trigger', () => {
     const py = block(gh, 'python-full', 2);
-    // Gate triggers = manual dispatch + ci-* branches; main/PR
-    // pushes run the lighter jobs only (documented in ci.yml).
-    expect(py).toContain(
-      "if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
-    );
+    // Python FULL is unconditional now (stronger than the old
+    // gate-trigger condition): no job-level if can skip it.
+    expect(py).not.toMatch(/^ {4}if:/m);
     expect(py).toContain('python3 test-e2e.py');
     expect(py).toContain("GLOBAL_RATE_LIMIT_IP: '12000'");
     expect(py).toContain("GLOBAL_RATE_LIMIT_USER: '6000'");
@@ -562,10 +560,10 @@ describe('CI: lint + Python FULL (structural, adv2)', () => {
         "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci-')",
       ]).toContain(m[1].trim());
     }
-    // Exactly three job-level ifs: e2e + summary + python-full,
-    // all the documented gate-trigger condition.
-    expect(gh.match(/^ {4}if:/gm)).toHaveLength(3);
-    expect(block(gh, 'summary', 2)).toContain('    if: always() &&');
+    // Exactly one job-level if: summary always() (so it reports
+    // even over red jobs); e2e/python-full are unconditional.
+    expect(gh.match(/^ {4}if:/gm)).toHaveLength(1);
+    expect(block(gh, 'summary', 2)).toContain('    if: always()');
     // CircleCI: every workflow job (lint/unit/frontend/e2e/
     // python-full) keeps the main + ci-verify-* branch filter and
     // no ignore filter narrows it further.
