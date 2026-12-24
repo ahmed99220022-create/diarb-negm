@@ -597,7 +597,10 @@ describe('security-finish: endpoint authorisation matrix', () => {
     const c = await freshCustomer();
     customerTok = c.token;
     customerId = c.id;
-    const vendors = await get('/vendors');
+    // ownerId is private-gated (S4b/Depths P1-3): the public vendor
+    // shape omits it, so list as the vendor himself — his own rows
+    // carry ownerId, other vendors' rows do not.
+    const vendors = await get('/vendors', vendorTok);
     vendorId = mustRow(
       asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
     ).id;

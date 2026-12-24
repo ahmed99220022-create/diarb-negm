@@ -600,13 +600,17 @@ _doc_url = f"{_storage}/storage/v1/object/photos-private/document/{_vendor_sub}/
 def _receipt_ref(token, fname="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg"):
     _sub = json.loads(_b64.urlsafe_b64decode(token.split(".")[1] + "=="))["sub"]
     return f"{_storage}/storage/v1/object/photos-private/receipt/{_sub}/{fname}"
-s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": "trade_license", "fileUrl": _doc_url})
-check("vendor submits verification doc", s in (200, 201) and doc.get("status") == "pending", doc)
-if doc.get("id"):
-    s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
-else:  # submit failed above: record, never crash the whole suite
-    s, b = 0, {"error": "no document id (submit failed)"}
-check("admin approves doc", s in (200, 201) and b.get("status") == "approved", b)
+# documentsComplete needs EVERY required type approved with a file
+# (national_id + trade_license + tax_card — OpsService.REQUIRED_DOC_TYPES);
+# one document alone rightly leaves it false and the grant 400s.
+for _doc_type in ("national_id", "trade_license", "tax_card"):
+    s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": _doc_type, "fileUrl": _doc_url})
+    check(f"vendor submits verification doc ({_doc_type})", s in (200, 201) and doc.get("status") == "pending", doc)
+    if doc.get("id"):
+        s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
+    else:  # submit failed above: record, never crash the whole suite
+        s, b = 0, {"error": "no document id (submit failed)"}
+    check(f"admin approves doc ({_doc_type})", s in (200, 201) and b.get("status") == "approved", b)
 s, b = call("POST", f"/badges/vendors/{badge_vid}/verify-phone", admin)
 check("admin marks phone verified", s in (200, 201) and b.get("phoneVerified") is True, b)
 s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "verified"})
@@ -671,13 +675,27 @@ s, b = call("DELETE", f"/vendors/{rest['id']}/team/{mid}", vendor)
 check("vendor removes team member", s == 200 and b.get("deleted") is True, b)
 
 # ===== INTERNAL COMPANY TASKS (§27.9) =====
+# Internal tasks go to platform staff only (admin / tasks.manage /
+# active Employee record). Seed staff is the restaurant receptionist,
+# so give him his platform Employee record first (the departments
+# section below reuses it via its 409 re-run path).
+s, _dep = call("POST", "/admin/departments", admin, {"nameAr": "خدمة العملاء", "description": "دعم العملاء والشكاوى"})
+if s == 409:
+    s, _deps = call("GET", "/admin/departments", admin)
+    _dep = next(d for d in _deps if d.get("nameAr") == "خدمة العملاء")
+s, _emp = call("POST", "/admin/employees", admin, {"userId": staff_id, "jobTitle": "موظف خدمة عملاء", "departmentId": _dep.get("id"), "hireDate": "2026-11-25"})
+check("staff has platform employee record before task assignment", s in (200, 201, 409), _emp)
 s, task = call("POST", "/tasks", admin, {"sourceType": "complaint", "sourceId": tid, "titleAr": "متابعة شكوى الطلب الناقص", "assigneeId": staff_id, "priority": "high", "dueDate": "2026-12-10"})
 check("admin creates task from complaint, assigned", s in (200, 201) and task.get("status") == "open" and task.get("assigneeId") == staff_id, task)
-task_id = task["id"]
-s, mine = call("GET", "/tasks", staff)
-check("assignee sees own task", s == 200 and any(t["id"] == task_id for t in mine), f"tasks={len(mine)}")
-s, b = call("PATCH", f"/tasks/{task_id}", staff, {"status": "in_progress"})
-check("assignee updates task status", s == 200 and b.get("status") == "in_progress", b)
+task_id = task.get("id")
+if task_id:
+    s, mine = call("GET", "/tasks", staff)
+    check("assignee sees own task", s == 200 and any(t["id"] == task_id for t in mine), f"tasks={len(mine)}")
+    s, b = call("PATCH", f"/tasks/{task_id}", staff, {"status": "in_progress"})
+    check("assignee updates task status", s == 200 and b.get("status") == "in_progress", b)
+else:  # create failed above: record the dependent checks as FAIL, never crash
+    check("assignee sees own task", False, task)
+    check("assignee updates task status", False, task)
 expect403("customer with no tasks cannot list tasks", "GET", "/tasks", customer)
 s, b = call("GET", "/admin/audit-log", admin)
 check("audit log records task assignment", s == 200 and any(x.get("action") == "task.assigned" for x in b), f"entries={len(b)}")
