@@ -1,3 +1,4 @@
+import { seedSettledCardBooking } from './settlement-fixture';
 // Sections audit (candidate 63a3840) — real HTTP against $API_BASE
 // with a seeded DB (SEED=true), like outings-games.e2e-spec.ts.
 // Covers the fixed defects end-to-end:
@@ -314,6 +315,14 @@ describe('sections audit fixes', () => {
       {},
     );
     expect([200, 201]).toContain(cf.status);
+    // Settlement v2 pays platform-held card money only: settled
+    // card session on the completed booking.
+    const me = await req('GET', '/auth/me', customer);
+    await seedSettledCardBooking(
+      bk.body.id,
+      me.body.id,
+      Number(bk.body.totalPrice),
+    );
     const period = '2099-01-' + Date.now().toString(36);
     const created = await req('POST', '/settlements', owner, {
       vendorId: resource.vendorId,

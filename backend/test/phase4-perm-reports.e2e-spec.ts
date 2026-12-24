@@ -7,6 +7,7 @@
 // for own vendor only; owner finance total = A + B, scoped = A;
 // profession+gender titles.
 import { lettersOnlyName } from './letters-name';
+import { seedSettledCardOrder } from './settlement-fixture';
 
 /**
  * Shape of the JSON objects this suite reads from the API: every field
@@ -347,7 +348,35 @@ describe('phase4 perm/isolation + reports', () => {
 
   it('own-scope settlements create/list work, other vendor 403', async () => {
     const period = `p4-${Date.now() % 100000}`;
-    // RC-F1: server recomputes (A: COD delivered 2x100 paid).
+    // Settlement v2 pays platform-held card money only: a paid
+    // order for A plus a settled card session on it. A is COD-only
+    // by fixture; enable InstaPay for this order first.
+    const pd = await req('PATCH', `/vendors/${A.vendorId}/payment-details`, A.token, {
+      paymentDetails: { instapay: 'phase4@instapay', instapayName: 'مطعم ألفا' },
+      enabledPaymentMethods: ['cash_on_delivery', 'instapay'],
+    });
+    expect([200, 201]).toContain(pd.status);
+    const o = await req('POST', '/orders', cust.token, {
+      vendorId: A.vendorId,
+      items: [{ productId: A.productId, quantity: 1 }],
+      paymentMethod: 'instapay',
+      deliveryType: 'pickup',
+    });
+    expect([200, 201]).toContain(o.status);
+    const rc = await req('POST', `/orders/${o.body.id}/receipt`, cust.token, {
+      method: 'instapay',
+      receiptNumber: `P4-STL-${Date.now()}`,
+      amount: Number(o.body.onlinePayableTotal ?? o.body.total),
+    });
+    expect([200, 201]).toContain(rc.status);
+    const cf = await req('POST', `/orders/${o.body.id}/confirm-payment`, A.token, {});
+    expect([200, 201]).toContain(cf.status);
+    await seedSettledCardOrder(
+      o.body.id,
+      cust.id,
+      Number(o.body.onlinePayableTotal ?? o.body.total),
+    );
+    // RC-F1: server recomputes.
     const own = await req('POST', '/settlements', scoped.token, {
       vendorId: A.vendorId,
       period,

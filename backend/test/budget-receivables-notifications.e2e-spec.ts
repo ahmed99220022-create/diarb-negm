@@ -1,3 +1,4 @@
+import { seedSettledCardOrder } from './settlement-fixture';
 // Typed view of the JSON this spec reads back from the API: every
 // field the assertions below touch, with the type they rely on.
 type ApiBody = {
@@ -405,7 +406,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     });
     expect([200, 201]).toContain(sal.status);
 
-    await makePaidOrder(
+    const paidOrderA = await makePaidOrder(
       customer.token,
       vTok,
       restaurant.vendor.id,
@@ -561,10 +562,16 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
       cancelled2.body.refund.refundRequestNumber;
     expect(refundNo2).toBeTruthy();
 
-    // (و) تسوية تاجر بانتظار الصرف (صافٍ 120) — قادمة للمالك + التاجر.
+    // (و) تسوية تاجر بانتظار الصرف — قادمة للمالك + التاجر.
+    // التسوية v2 تصرف مال البطاقة المحتجز بس: جلسة settled على (أ).
+    await seedSettledCardOrder(
+      paidOrderA.id,
+      customer.id,
+      Number(paidOrderA.onlinePayableTotal ?? paidOrderA.total),
+    );
     const st = await req('POST', '/settlements', owner, {
       vendorId: restaurant.vendor.id,
-      period: '2026-12',
+      period: today.slice(0, 7),
     });
     expect([200, 201]).toContain(st.status);
     expect(st.body.status).toBe('review');

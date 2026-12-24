@@ -1,3 +1,4 @@
+import { seedSettledCardOrder } from './settlement-fixture';
 // R3-F1b «ذرّية التسوية والمندوب والدخول» — اختبارات رجوع دائمة:
 // R3-D120 تسوية نفس تاجر+فترة متزامنة = صف واحد، فائز واحد وخاسرون 409 عربي.
 // R3-D121 mark-paid متزامن = نجاح واحد والباقي 409، أثر واحد.
@@ -332,6 +333,12 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       {},
     );
     expect([200, 201]).toContain(cf.status);
+    // Settlement v2 pays platform-held card money only.
+    await seedSettledCardOrder(
+      order.body.id,
+      customer.id,
+      Number(order.body.amountDueOnline ?? order.body.total),
+    );
     const view = await get(
       `/subscriptions/vendor/${vendorId}/commission`,
       admin,
@@ -347,7 +354,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   it('D122/D205: concurrent commission settlement runs = one statement, one notification, zero 500 (safe-skip losers)', async () => {
     const v = await makeCommissionVendor();
-    const period = '2098-01';
+    const period = new Date().toISOString().slice(0, 7); // future periods refused (P2-2); owed accrued this month
     const runs = await Promise.all(
       Array.from({ length: 4 }, () =>
         req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
@@ -392,10 +399,12 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     const v = await makeCommissionVendor();
     const runs = await Promise.all([
       req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
-        period: '2098-02',
+        period: new Date().toISOString().slice(0, 7),
       }),
       req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
-        period: '2098-03',
+        period: new Date(Date.now() - 32 * 86400000)
+          .toISOString()
+          .slice(0, 7),
       }),
     ]);
     for (const r of runs) expect([200, 201]).toContain(r.status);
