@@ -2797,7 +2797,17 @@ export class OpsService {
     return { row, delegation };
   }
   async listTeam(vendorId: string, user: AuthedUser) {
-    const vendor = await this.vendorOrAdmin(vendorId, user);
+    // Read path only: an explicit vendor_team.manage grant (or an
+    // active emergency delegation, which makes that code effective)
+    // opens the team list — rows are filtered to the caller's own
+    // row below (B05) unless owner/admin/delegate. Granting/editing
+    // members stays owner-only (vendorOrAdmin without teamPerm in
+    // the mutation paths; Ahmed 2026-12-11).
+    const vendor = await this.vendorOrAdmin(
+      vendorId,
+      user,
+      'vendor_team.manage',
+    );
     let rows = await this.team.find({
       where: { vendorId },
       order: { createdAt: 'ASC' },
