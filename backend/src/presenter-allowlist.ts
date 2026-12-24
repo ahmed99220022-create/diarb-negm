@@ -397,6 +397,9 @@ export const VENDOR_PUBLIC_FIELDS = [
   'areaEn',
   'areaAr',
   'status',
+  // carsKind is the public cars-section classification
+  // (used/new/rental/workshop) the storefront filters by.
+  'carsKind',
   'prepMinutes',
   'pickupWindowMinutes',
   'lat',
