@@ -1064,13 +1064,22 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
       ],
       'instapay',
     );
-    const sub2 = await req('POST', `/orders/${order2.id}/receipt`, customer2.token, {
-      method: 'instapay',
-      receiptNumber: receiptNo('RL-PO2'),
-      amount: Number(order2.onlinePayableTotal),
-    });
+    const sub2 = await req(
+      'POST',
+      `/orders/${order2.id}/receipt`,
+      customer2.token,
+      {
+        method: 'instapay',
+        receiptNumber: receiptNo('RL-PO2'),
+        amount: Number(order2.onlinePayableTotal),
+      },
+    );
     expect([200, 201]).toContain(sub2.status);
-    const conf2 = await req('POST', `/orders/${order2.id}/confirm-receipt`, vTok);
+    const conf2 = await req(
+      'POST',
+      `/orders/${order2.id}/confirm-receipt`,
+      vTok,
+    );
     expect(conf2.body.paymentStatus).toBe('paid');
     const total2 = Number(order2.total);
     const offer2 = await req(
