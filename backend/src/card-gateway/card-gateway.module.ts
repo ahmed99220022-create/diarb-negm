@@ -101,6 +101,8 @@ import { PeopleModule, PeopleService } from '../people/people.module';
 import { runReceiptSerialized } from '../receipt-atomicity';
 import {
   refundParentLockKey,
+  commissionPayLockKey,
+  lockCommissionPay,
   currentMoneyEm,
   withAdvisoryMoneyLock,
   auditMarkerExists,
@@ -1516,10 +1518,24 @@ export class CardGatewayService {
   }
 
   /** Money-adversarial-3: shared lock keys for a session's money
-   *  exits, in global order settlement -> refund-parent ->
-   *  card-refund (see money-locks.ts). Vendor comes from session
-   *  metadata or the parent row; unknown vendor still gets the
-   *  parent+session locks. */
+   *  exits, in global order settlement -> commission-pay ->
+   *  refund-parent -> card-refund (see money-locks.ts).
+   *  commission-pay joins the set because a commission-purpose
+   *  refund/dispute-lost RE-RAISES owed (negative ledger row +
+   *  statement re-open) — without it that raise could commit
+   *  inside auto-unfreeze's locked recheck and unfreeze a debtor.
+   *  FAIL-CLOSED (2026-12-24): a parent/receipt lookup ERROR no
+   *  longer catch-swallows to null and silently drops the
+   *  settlement/commission-pay keys — it propagates, so the
+   *  refund/dispute door does not run unlocked. A subscription/
+   *  commission session whose receipt row is missing or names no
+   *  vendor likewise throws instead of dropping the keys (the
+   *  receipt is the vendor whose owed a reversal re-raises).
+   *  Order/booking with a genuinely vendor-less parent row still
+   *  get parent+session locks; company purposes carry no vendorId
+   *  and take no commission-pay (company dues are not vendor
+   *  commission owed / activity freeze). Card stays OFF until
+   *  owner activation — no gate/default changes here. */
   private async sessionMoneyLockKeys(
     session: CardGatewayCheckoutSession,
   ): Promise<string[]> {
@@ -1531,14 +1547,29 @@ export class CardGatewayService {
     ) {
       const parent = await this.repo(
         session.purpose === 'order' ? Order : Booking,
-      )
-        .findOne({ where: { id: session.referenceId } })
-        .catch(() => null);
+      ).findOne({ where: { id: session.referenceId } });
       vendorId = String(
         (parent as { vendorId?: string | null } | null)?.vendorId ?? '',
       );
     }
-    if (vendorId) keys.push(`settlement:${vendorId}`);
+    if (
+      !vendorId &&
+      (session.purpose === 'subscription' ||
+        session.purpose === 'commission')
+    ) {
+      // Legacy session without metadata.vendorId: the receipt row
+      // names the vendor. Missing receipt/vendor = unresolved =
+      // fail closed, never a silently shorter key set.
+      const receipt = await this.repo(SubscriptionPaymentReceipt).findOne({
+        where: { id: session.referenceId },
+      });
+      vendorId = String(receipt?.vendorId ?? '');
+      if (!vendorId) throw new Error('card-session-vendor-unresolved');
+    }
+    if (vendorId) {
+      keys.push(`settlement:${vendorId}`);
+      keys.push(commissionPayLockKey(vendorId));
+    }
     if (session.purpose === 'order' || session.purpose === 'booking')
       keys.push(refundParentLockKey(session.purpose, session.referenceId));
     keys.push(`card-refund:${session.id}`);
@@ -1736,6 +1767,43 @@ export class CardGatewayService {
       (await this.sessionsRepo().findOne({ where: { id: staleSession.id } })) ??
       staleSession;
     if (session.settlementStatus === 'settled') return;
+    // Collection-accrual lock (2026-12-24, fail-closed): an
+    // order/booking card settle is a COLLECTION write — it flips
+    // the parent to paid/partially_paid (+confirmed) and raises
+    // derived commission owed at commit, exactly like the commerce
+    // receipt/cash doors. It must therefore commit under
+    // commission-pay:<vendor>, the key auto-unfreeze holds across
+    // its eligibility recheck + claim; taking only
+    // card-settle:<purpose>:<ref> let a card collection committing
+    // inside the unfreeze transaction unfreeze a debtor. Taken
+    // here, before the sibling check / settling claim / effect, on
+    // the ambient money transaction (withMoneyLock opened it; the
+    // webhook paid door holds card-settle the same way), so the
+    // accrual and the lock commit together. Order: card-settle ->
+    // commission-pay -> parent rows; nobody takes commission-pay
+    // then card-settle — no cycle (money-locks.ts).
+    // FAIL-CLOSED: a parent lookup ERROR propagates (no
+    // catch-to-null), and a missing vendorId makes
+    // lockCommissionPay throw — the settle does NOT complete
+    // unlocked; the session stays pending for a retry/reconcile
+    // instead of booking an unguarded accrual. Other purposes
+    // raise no vendor commission owed here: commission settle
+    // LOWERS it and already runs under commission-pay in
+    // PeopleService.settleCardGatewayReceipt; subscription/
+    // company/advertisement dues are not commissionOwed. Card
+    // gateway stays OFF until owner activation.
+    if (session.purpose === 'order' || session.purpose === 'booking') {
+      let vendorId = String(session.metadata?.vendorId ?? '');
+      if (!vendorId) {
+        const parent = await this.repo(
+          session.purpose === 'order' ? Order : Booking,
+        ).findOne({ where: { id: session.referenceId } });
+        vendorId = String(
+          (parent as { vendorId?: string | null } | null)?.vendorId ?? '',
+        );
+      }
+      await lockCommissionPay(currentMoneyEm(), vendorId);
+    }
     // Money-adversarial 2026-12-21: multiple checkout sessions for
     // the SAME transaction/stage must settle ONCE. A sibling session
     // already settled (customer opened two hosted pages and paid

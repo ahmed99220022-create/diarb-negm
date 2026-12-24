@@ -22,6 +22,44 @@ import type { DataSource, EntityManager } from 'typeorm';
 // (pg_advisory_xact_lock): it is held until the caller's tx
 // commits, so a racer that waits re-reads committed state.
 
+/** commission-pay:<vendor> — the lock auto-unfreeze holds across
+ *  its eligibility recheck + claim, and every door that RAISES
+ *  derived commission owed (commerce collection, card order/
+ *  booking settle, commission-refund reversal) must commit under
+ *  it, or a collection landing inside the unfreeze transaction
+ *  unfreezes a debtor. */
+export function commissionPayLockKey(vendorId: string): string {
+  return `commission-pay:${vendorId}`;
+}
+
+/** Take commission-pay:<vendor> for one or more vendors (sorted,
+ *  deduplicated) inside the caller's transaction.
+ *  FAIL-CLOSED on empty keys (2026-12-24): an unresolved vendorId
+ *  used to filter to zero ids and silently take NO lock while the
+ *  caller settled as if locked — that now throws, so the money
+ *  transition does not complete unlocked. Legacy unit fakes whose
+ *  manager has no query() still get a no-op for a KNOWN vendor
+ *  (production always passes a real transaction manager). */
+export async function lockCommissionPay(
+  em: { query?: (sql: string, params?: unknown[]) => Promise<unknown> } | null | undefined,
+  vendorIds: string | Array<string | null | undefined> | null | undefined,
+): Promise<void> {
+  const ids = [
+    ...new Set(
+      (Array.isArray(vendorIds) ? vendorIds : [vendorIds]).filter(
+        (v): v is string => !!v,
+      ),
+    ),
+  ].sort();
+  if (ids.length === 0)
+    throw new Error('commission-pay-lock-vendor-missing');
+  if (!em || typeof em.query !== 'function') return;
+  for (const id of ids)
+    await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+      commissionPayLockKey(id),
+    ]);
+}
+
 export function refundParentLockKey(
   kind: 'order' | 'booking',
   id: string,
