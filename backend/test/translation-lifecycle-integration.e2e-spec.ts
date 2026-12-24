@@ -330,7 +330,11 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     product = await repo.findOneByOrFail({ id: productId });
     product.nameAr = 'كفتة مشوية على الفحم';
     const saved = await repo.save(product);
-    expect(saved.nameEn).toBe('My Special Kofta'); // manual text untouched
+    // Notify7 P1-2 + Notify8 P2-1: the public twin regenerates from
+    // the new source (never shown stale-as-current); the manual text
+    // is preserved recoverably in the lifecycle row below.
+    expect(saved.nameEn).toBe('Grilled Kofta on charcoal');
+    expect(saved.nameEn).not.toBe('My Special Kofta');
     rows = await ctRows();
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('stale');

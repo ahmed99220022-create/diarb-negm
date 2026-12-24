@@ -170,7 +170,15 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                         AND $12::varchar IN (
                           'empty_translation_result',
                           'incomplete_translation_unknown_words',
-                          'translation_wrong_language'))))`
+                          'translation_wrong_language'))
+                    -- Notify8 P2-1 preserved manual: the entity twin
+                    -- already regenerated from the NEW source while
+                    -- the lifecycle row keeps the owner's manual text
+                    -- as stale — tgt mismatch is the design, source
+                    -- match above still pins it to the current row.
+                    OR ($9::varchar = 'stale'
+                        AND $12::varchar =
+                          'manual_translation_preserved_stale')))`
         : 'FALSE';
       const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';
       const updateOrderGuard = reliableOrder
@@ -246,6 +254,16 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
            --     وattemptAt/updatedAt) — المقارنة بالحالة الفعالة
            --     بعد قاعدة stale اليدوية فوق، لا بالمقترحة خامًا.
            WHERE ${updateOrderGuard}
+             -- A preserved stale MANUAL row is never overwritten by a
+             -- later generated (non-manual) record: an unrelated save
+             -- or another source edit regenerates the public twin,
+             -- but the owner's manual text stays recoverable until
+             -- he edits the translation itself (EXCLUDED.manual).
+             AND NOT (
+               content_translations.status = 'stale'
+               AND content_translations.manual
+               AND NOT EXCLUDED.manual
+             )
              AND (
                content_translations."sourceText"
                  IS DISTINCT FROM EXCLUDED."sourceText"
