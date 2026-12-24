@@ -404,7 +404,7 @@ describe('reports/money/wallet adversarial verification', () => {
       },
     );
     expect([200, 201]).toContain(pol.status);
-    const date = new Date(Date.now() + (400 + (Number(tag) % 200)) * 86400000)
+    const date = new Date(Date.now() + (300 + (Number(tag) % 60)) * 86400000)
       .toISOString()
       .slice(0, 10);
     const booking = await req('POST', '/bookings', cust.token, {
