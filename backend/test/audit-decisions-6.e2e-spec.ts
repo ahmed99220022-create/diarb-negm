@@ -38,12 +38,6 @@ interface ApiRow {
 }
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function get(path: string) {
-  const res = await fetch(BASE + path);
-  const body = (await res.json().catch(() => ({}))) as ApiRow;
-  return { status: res.status, body };
-}
-
 async function req(
   method: string,
   path: string,

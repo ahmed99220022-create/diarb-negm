@@ -880,10 +880,10 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     }
     const file = photo.split('/').pop();
     expect(typeof actual).toBe('string');
-    expect(actual as string).toContain(`/uploads/private/receipt/`);
-    expect(actual as string).toContain(`/${file}?b=photos-private&`);
-    expect(actual as string).toContain('&sig=');
-    expect(actual as string).not.toContain('/object/public/');
+    expect(actual).toContain(`/uploads/private/receipt/`);
+    expect(actual).toContain(`/${file}?b=photos-private&`);
+    expect(actual).toContain('&sig=');
+    expect(actual).not.toContain('/object/public/');
   };
 
   it('(g) R60 photo-only order receipt: submit -> vendor sees photo + no number -> confirm -> customer hears «وجاري تجهيز طلبك»', async () => {

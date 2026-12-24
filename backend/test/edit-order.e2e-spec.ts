@@ -167,7 +167,12 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
       'POST',
       `/vendors/${join.body.id}/approve`,
       adminToken,
-      { categoryId, revenueModel: 'subscription', amountMonthly: 0, commissionPercent: 0 },
+      {
+        categoryId,
+        revenueModel: 'subscription',
+        amountMonthly: 0,
+        commissionPercent: 0,
+      },
     );
     expect([200, 201]).toContain(ap.status);
     const trial = await req(

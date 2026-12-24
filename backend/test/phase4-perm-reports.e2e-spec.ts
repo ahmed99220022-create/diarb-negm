@@ -351,10 +351,18 @@ describe('phase4 perm/isolation + reports', () => {
     // Settlement v2 pays platform-held card money only: a paid
     // order for A plus a settled card session on it. A is COD-only
     // by fixture; enable InstaPay for this order first.
-    const pd = await req('PATCH', `/vendors/${A.vendorId}/payment-details`, A.token, {
-      paymentDetails: { instapay: 'phase4@instapay', instapayName: 'مطعم ألفا' },
-      enabledPaymentMethods: ['cash_on_delivery', 'instapay'],
-    });
+    const pd = await req(
+      'PATCH',
+      `/vendors/${A.vendorId}/payment-details`,
+      A.token,
+      {
+        paymentDetails: {
+          instapay: 'phase4@instapay',
+          instapayName: 'مطعم ألفا',
+        },
+        enabledPaymentMethods: ['cash_on_delivery', 'instapay'],
+      },
+    );
     expect([200, 201]).toContain(pd.status);
     const o = await req('POST', '/orders', cust.token, {
       vendorId: A.vendorId,
@@ -369,7 +377,12 @@ describe('phase4 perm/isolation + reports', () => {
       amount: Number(o.body.onlinePayableTotal ?? o.body.total),
     });
     expect([200, 201]).toContain(rc.status);
-    const cf = await req('POST', `/orders/${o.body.id}/confirm-payment`, A.token, {});
+    const cf = await req(
+      'POST',
+      `/orders/${o.body.id}/confirm-payment`,
+      A.token,
+      {},
+    );
     expect([200, 201]).toContain(cf.status);
     await seedSettledCardOrder(
       o.body.id,

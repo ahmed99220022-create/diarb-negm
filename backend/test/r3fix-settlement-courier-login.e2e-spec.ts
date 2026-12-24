@@ -402,9 +402,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
         period: new Date().toISOString().slice(0, 7),
       }),
       req('POST', '/subscriptions/admin/run-commission-settlement', admin, {
-        period: new Date(Date.now() - 32 * 86400000)
-          .toISOString()
-          .slice(0, 7),
+        period: new Date(Date.now() - 32 * 86400000).toISOString().slice(0, 7),
       }),
     ]);
     for (const r of runs) expect([200, 201]).toContain(r.status);

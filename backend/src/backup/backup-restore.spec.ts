@@ -404,47 +404,47 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
       ),
     } as unknown as BackupService;
     const dsQuery = (sql: string, params?: unknown[]) => {
-        if (sql.includes('INSERT INTO audit_log')) {
-          if (opts.auditFails)
-            return Promise.reject(new Error('audit table gone'));
-          auditWrites.push(JSON.stringify(params));
-          return Promise.resolve([]);
-        }
-        if (sql.includes('FROM users'))
-          return Promise.resolve(opts.dbUser ? [opts.dbUser] : []);
-        if (sql.includes('platform_backups')) return Promise.resolve([]);
-        if (
-          sql.includes('action_idempotency_records') &&
-          sql.includes('relrowsecurity')
-        )
-          return Promise.resolve([
-            {
-              rls: true,
-              pk_cols: ['actor_id', 'action_id', 'idempotency_key'],
-              idx: true,
-              status_check: true,
-            },
-          ]);
-        // Adv5-backup P1-3: phone_claims self-heal verification.
-        if (sql.includes('phone_claims') && sql.includes('relrowsecurity'))
-          return Promise.resolve([{ rls: true }]);
-        if (
-          sql.includes('action_idempotency_records') &&
-          sql.includes('pg_attribute')
-        )
-          return Promise.resolve(
-            [
-              ['actor_id', 'text', true],
-              ['action_id', 'text', true],
-              ['idempotency_key', 'text', true],
-              ['fingerprint', 'character(64)', true],
-              ['status', 'text', true],
-              ['result', 'jsonb', false],
-              ['created_at', 'timestamp with time zone', true],
-              ['updated_at', 'timestamp with time zone', true],
-              ['expires_at', 'timestamp with time zone', true],
-            ].map(([name, type, notnull]) => ({ name, type, notnull })),
-          );
+      if (sql.includes('INSERT INTO audit_log')) {
+        if (opts.auditFails)
+          return Promise.reject(new Error('audit table gone'));
+        auditWrites.push(JSON.stringify(params));
+        return Promise.resolve([]);
+      }
+      if (sql.includes('FROM users'))
+        return Promise.resolve(opts.dbUser ? [opts.dbUser] : []);
+      if (sql.includes('platform_backups')) return Promise.resolve([]);
+      if (
+        sql.includes('action_idempotency_records') &&
+        sql.includes('relrowsecurity')
+      )
+        return Promise.resolve([
+          {
+            rls: true,
+            pk_cols: ['actor_id', 'action_id', 'idempotency_key'],
+            idx: true,
+            status_check: true,
+          },
+        ]);
+      // Adv5-backup P1-3: phone_claims self-heal verification.
+      if (sql.includes('phone_claims') && sql.includes('relrowsecurity'))
+        return Promise.resolve([{ rls: true }]);
+      if (
+        sql.includes('action_idempotency_records') &&
+        sql.includes('pg_attribute')
+      )
+        return Promise.resolve(
+          [
+            ['actor_id', 'text', true],
+            ['action_id', 'text', true],
+            ['idempotency_key', 'text', true],
+            ['fingerprint', 'character(64)', true],
+            ['status', 'text', true],
+            ['result', 'jsonb', false],
+            ['created_at', 'timestamp with time zone', true],
+            ['updated_at', 'timestamp with time zone', true],
+            ['expires_at', 'timestamp with time zone', true],
+          ].map(([name, type, notnull]) => ({ name, type, notnull })),
+        );
       return Promise.resolve([]);
     };
     const ds = {
@@ -455,8 +455,7 @@ describe('owner restore execute: mandatory audit binding (Hassan)', () => {
       createQueryRunner: () => ({
         connect: () => Promise.resolve(),
         query: (sql: string, params?: unknown[]) =>
-          sql.includes('advisory_lock') ||
-          sql.includes('advisory_unlock')
+          sql.includes('advisory_lock') || sql.includes('advisory_unlock')
             ? Promise.resolve([{ ok: true }])
             : dsQuery(sql, params),
         release: () => Promise.resolve(),

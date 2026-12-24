@@ -368,8 +368,7 @@ describe('item 4 — delete order/booking never erases money', () => {
       reverseWalletSpendTx: (_tx: unknown, arg: unknown) =>
         (
           extra.reverseWalletSpend as
-            | ((o: unknown) => Promise<void>)
-            | undefined
+            ((o: unknown) => Promise<void>) | undefined
         )?.(arg) ?? Promise.resolve(),
       ...extra,
     });

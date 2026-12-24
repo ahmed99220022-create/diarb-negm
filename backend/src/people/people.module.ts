@@ -17597,7 +17597,8 @@ export class VendorTeamInvitationsController {
   /** بحث المرشح POST بالجسم (2026-12-22) — الاسم/الرقم لا يسافران
    *  في الـURL بعد الآن. */
   @HttpCode(200)
-  @Post('search') search(
+  @Post('search')
+  search(
     @Param('vendorId') vendorId: string,
     @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true }))
@@ -17668,7 +17669,8 @@ export class VendorDeliveryCompanyController {
   /** بحث آمن بالاسم الكامل + الموبايل معًا بالظبط — النتيجة الاسم
    *  بس. POST بالجسم (2026-12-22) لا باراميترات URL. */
   @HttpCode(200)
-  @Post('search') search(
+  @Post('search')
+  search(
     @Param('vendorId') vendorId: string,
     @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true }))

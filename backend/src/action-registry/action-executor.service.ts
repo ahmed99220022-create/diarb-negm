@@ -315,9 +315,7 @@ export class ActionExecutorService {
     if (recentRefusals.length >= 30) {
       this.refusalAuditSuppressed++;
       if (this.refusalAuditSuppressed === 1)
-        console.error(
-          'action_refusal_audit_suppressed userId=' + rKey,
-        );
+        console.error('action_refusal_audit_suppressed userId=' + rKey);
       this.refusalHits.set(rKey, recentRefusals);
       return;
     }

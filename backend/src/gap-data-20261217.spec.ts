@@ -511,10 +511,7 @@ describe('gap: هجرات وأوديت — ثوابت ثابتة', () => {
     ]);
     const offenders: string[] = [];
     for (const f of readdirSync(MIG).filter((x) => x.endsWith('.sql'))) {
-      const sql = readFileSync(join(MIG, f), 'utf8').replace(
-        /^--.*$/gm,
-        '',
-      );
+      const sql = readFileSync(join(MIG, f), 'utf8').replace(/^--.*$/gm, '');
       const created = [
         ...sql.matchAll(
           /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?(\w+)"?/gi,

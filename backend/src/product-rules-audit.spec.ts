@@ -35,9 +35,7 @@ describe('product rules audit 2026-12-15', () => {
     const catalog = src('catalog/catalog.module.ts');
     // R3 EN residue: rows pass through fillContentI18nOnRead (shallow
     // copy, isActive preserved) before the same guest filter.
-    expect(catalog).toContain(
-      'const filled = rows.map((c) => {',
-    );
+    expect(catalog).toContain('const filled = rows.map((c) => {');
     expect(catalog).toContain('if (full) return filled;');
     expect(catalog).toContain("if (row.slug === 'news') return newsVisible;");
     expect(catalog).toContain(

@@ -56,7 +56,9 @@ describe('headline SQL fragments are the ones admin.module runs', () => {
     // P2-3: repeated filter param validated before .trim() paths.
     expect(admin).toContain('assertScalarReportFilters(opts)');
     // P2-6: scoped bookings counter resolves vendor via resource.
-    expect(admin).toContain('COALESCE(b."vendorId", r."vendorId") = ANY($1::text[])');
+    expect(admin).toContain(
+      'COALESCE(b."vendorId", r."vendorId") = ANY($1::text[])',
+    );
   });
   it('fragments carry every gate branch the mirrors implement', () => {
     for (const frag of [

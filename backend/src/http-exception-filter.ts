@@ -33,8 +33,7 @@ import { fieldLabelEn } from './validation-ar';
  *  «Occurred Error Internal in Server»). */
 const ERROR_MESSAGE_EN: Record<string, string> = {
   'المطلوب غير موجود': 'The requested item was not found',
-  'اكتب سعرًا صحيحًا أكبر من صفر':
-    'Enter a valid price greater than zero',
+  'اكتب سعرًا صحيحًا أكبر من صفر': 'Enter a valid price greater than zero',
   'المسار المطلوب غير موجود': 'The requested route was not found',
   'حدث خطأ داخلي في الخادم — حاول مرة أخرى':
     'An internal server error occurred — please try again',

@@ -8,10 +8,7 @@
 //  4) فك التجميد عند الدفع. E2E over HTTP.
 
 import { lettersOnlyName } from './letters-name';
-import {
-  backdateStatement,
-  backdateStatementExtended,
-} from './backdate';
+import { backdateStatement, backdateStatementExtended } from './backdate';
 
 // Typed view of the JSON this spec reads back from the API: every
 // field the assertions below touch, with the type they rely on.

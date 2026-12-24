@@ -108,12 +108,20 @@ describe('global SSE ceiling + shed', () => {
 
   it('a freed slot (unsubscribe or revocation close) admits the next connect', () => {
     const rt = withCap('2');
-    const s1 = rt.stream('a', { admissionClass: 'customer' }).subscribe(() => {});
+    const s1 = rt
+      .stream('a', { admissionClass: 'customer' })
+      .subscribe(() => {});
     const s2 = rt.stream('b', { admissionClass: 'vendor' }).subscribe(() => {});
-    expect(() => rt.stream('c', { admissionClass: 'courier' })).toThrow(RealtimeCapacityError);
+    expect(() => rt.stream('c', { admissionClass: 'courier' })).toThrow(
+      RealtimeCapacityError,
+    );
     s1.unsubscribe();
-    const s3 = rt.stream('c', { admissionClass: 'courier' }).subscribe(() => {});
-    expect(() => rt.stream('d', { admissionClass: 'owner' })).toThrow(RealtimeCapacityError);
+    const s3 = rt
+      .stream('c', { admissionClass: 'courier' })
+      .subscribe(() => {});
+    expect(() => rt.stream('d', { admissionClass: 'owner' })).toThrow(
+      RealtimeCapacityError,
+    );
     // Revocation path frees the slot too (closeUser, as logout does).
     expect(rt.closeUser('b', 'revoked')).toBe(1);
     const s4 = rt.stream('d', { admissionClass: 'owner' }).subscribe(() => {});
@@ -130,7 +138,13 @@ describe('global SSE ceiling + shed', () => {
     const rt = withCap('5');
     let oldestEvicted = false;
     let oldestCompleted = false;
-    const tabClasses = ['customer','customer','customer','vendor','courier'] as const;
+    const tabClasses = [
+      'customer',
+      'customer',
+      'customer',
+      'vendor',
+      'courier',
+    ] as const;
     const subs = Array.from({ length: 5 }, (_, i) =>
       rt.stream('a', { admissionClass: tabClasses[i] }).subscribe({
         next: (m) => {
@@ -143,7 +157,9 @@ describe('global SSE ceiling + shed', () => {
     );
     // Global ceiling is full, but A's 6th tab evicts A's oldest:
     // total stays 5, so it must not be shed.
-    const sixth = rt.stream('a', { admissionClass: 'owner' }).subscribe(() => {});
+    const sixth = rt
+      .stream('a', { admissionClass: 'owner' })
+      .subscribe(() => {});
     expect(oldestEvicted).toBe(true);
     expect(oldestCompleted).toBe(true);
     expect(rt.connectionCount('a')).toBe(5);

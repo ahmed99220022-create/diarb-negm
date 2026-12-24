@@ -71,7 +71,9 @@ describe('global-gap P0 frontend', () => {
     expect(sandbox.escU('<b>x</b>')).toBe(
       '<bdi data-no-i18n data-user-content>&lt;b&gt;x&lt;/b&gt;</bdi>',
     );
-    expect(sandbox.escU(null)).toBe('<bdi data-no-i18n data-user-content></bdi>');
+    expect(sandbox.escU(null)).toBe(
+      '<bdi data-no-i18n data-user-content></bdi>',
+    );
   });
 
   it('customer-facing renderers protect user names/descriptions', () => {

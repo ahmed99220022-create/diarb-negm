@@ -76,7 +76,9 @@ describe('geo-extra source pins (gates must not silently drop)', () => {
     const s = src('catalog/catalog.module.ts');
     // ADV5 P2-2: owner phone clause only for privileged/own scope
     expect(s).toContain('const ownerPhoneClause =');
-    expect(s).toContain("privileged || ownScope ? ' OR u.phone LIKE :like' : ''");
+    expect(s).toContain(
+      "privileged || ownScope ? ' OR u.phone LIKE :like' : ''",
+    );
     expect(s).not.toContain('OR u.phone LIKE :like)))`');
   });
   it('P1-4/P2-9 catalog: SQL distance order, capped JS window, strict coords', () => {

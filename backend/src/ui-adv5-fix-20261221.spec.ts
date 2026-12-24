@@ -293,8 +293,7 @@ describe('P2-7 duplicate top-level definitions', () => {
     let depth = 0;
     for (const line of blanked.split('\n')) {
       const m = /^(?:async )?function ([A-Za-z_$][\w$]*)\(/.exec(line);
-      if (m && depth === 0)
-        counts.set(m[1], (counts.get(m[1]) ?? 0) + 1);
+      if (m && depth === 0) counts.set(m[1], (counts.get(m[1]) ?? 0) + 1);
       for (const ch of line) {
         if (ch === '{') depth++;
         else if (ch === '}') depth = Math.max(0, depth - 1);
@@ -336,7 +335,10 @@ describe('P2-8/P2-9 hash while sheet open + PWA publish leftovers', () => {
   it('pending hash is stored and applied on close', () => {
     expect(HTML).toContain('__dnPendingNavHash');
     expect(
-      slice('function closeModal(fromPop, popOne){', 'function dnModalFocusDescriptor'),
+      slice(
+        'function closeModal(fromPop, popOne){',
+        'function dnModalFocusDescriptor',
+      ),
     ).toContain('applyNavHash(true, __pendingHash)');
   });
   it('_headers + provenance cover offline/manifest-en; ?lang honoured', () => {

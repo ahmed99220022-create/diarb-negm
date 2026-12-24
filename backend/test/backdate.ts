@@ -3,10 +3,22 @@
 // throwaway e2e DB instead of asking the API to run tomorrow's job.
 import { Client } from 'pg';
 
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
+
 async function update(sql: string, params: unknown[]): Promise<void> {
   const url = process.env.E2E_DB_URL || process.env.DATABASE_URL;
   if (!url) throw new Error('backdate: E2E_DB_URL is required');
-  const client = new Client({ connectionString: url });
+  const client = new PgClient({ connectionString: url });
   await client.connect();
   try {
     const r = await client.query(sql, params);

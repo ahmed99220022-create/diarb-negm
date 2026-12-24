@@ -699,7 +699,7 @@ describe('Finish-line — notifications audit', () => {
         password: 'EmpPass2026!',
       });
       expect([200, 201]).toContain(relogin.status);
-      return { id: userId, token: relogin.body.token as string };
+      return { id: userId, token: relogin.body.token };
     };
     const staffA = await mkStaff('أول');
     const staffB = await mkStaff('ثان');
@@ -723,7 +723,12 @@ describe('Finish-line — notifications audit', () => {
     });
     expect([200, 201]).toContain(re.status);
     expect(
-      findNote(await bell(staffB.token), 'taskId', t.body.id, 'مهمة مسندة إليك'),
+      findNote(
+        await bell(staffB.token),
+        'taskId',
+        t.body.id,
+        'مهمة مسندة إليك',
+      ),
     ).toBeTruthy();
   });
 

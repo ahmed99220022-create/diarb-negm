@@ -988,7 +988,12 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     expect([200, 201]).toContain(p.status);
     // انتهاء التجربة (المهمة اليومية بتاريخ بعد النهاية).
     await backdateVendorTrial(String(pending.id), 1);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
+    const job = await req(
+      'POST',
+      '/subscriptions/admin/run-daily-job',
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(job.status);
     const a = await activationView(pending.id, ownerTok);
     expect(a.activationState).toBe('paused_terms');
@@ -1040,7 +1045,12 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const p = await tryProduct(ownerTok, pending.id, restCat.id);
     expect([200, 201]).toContain(p.status);
     await backdateVendorTrial(String(pending.id), 1);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
+    const job = await req(
+      'POST',
+      '/subscriptions/admin/run-daily-job',
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(job.status);
     const a = await activationView(pending.id, ownerTok);
     expect(a.activationState).toBe('paused_terms');
@@ -1081,7 +1091,12 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
       addCalMonth(String(eff), 1),
     );
     await backdatePendingTerms(String(v.id), 0);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
+    const job = await req(
+      'POST',
+      '/subscriptions/admin/run-daily-job',
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(job.status);
     const a = await activationView(v.id, v.ownerToken);
     expect(a.activationState).toBe('active');
@@ -1106,7 +1121,12 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     );
     expect([200, 201]).toContain(ch.status);
     await backdatePendingTerms(String(v.id), 1);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
+    const job = await req(
+      'POST',
+      '/subscriptions/admin/run-daily-job',
+      admin,
+      {},
+    );
     expect([200, 201]).toContain(job.status);
     const a = await activationView(v.id, v.ownerToken);
     expect(a.activationState).toBe('paused_terms');

@@ -40,10 +40,9 @@ describe('i18n8 P1-1 stale manual twin masked on customer read', () => {
       'My Kofta',
     );
     expect(pair).toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
-    const row = fillContentI18nOnRead(
-      { nameAr: pair.ar, nameEn: 'My Kofta' },
-      ['nameEn'],
-    ) as Record<string, unknown>;
+    const row = fillContentI18nOnRead({ nameAr: pair.ar, nameEn: 'My Kofta' }, [
+      'nameEn',
+    ]) as Record<string, unknown>;
     expect(row.nameEn).toBeNull();
     expect(row.nameAr).toBe('فراخ مشوية');
     expect(row.nameEnTranslationStale).toBe(true);

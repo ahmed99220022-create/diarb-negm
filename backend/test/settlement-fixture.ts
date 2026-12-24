@@ -6,6 +6,18 @@
 // Synthetic rows only, on the throwaway e2e DB (E2E_DB_URL is
 // passed to the jest process by run-e2e.sh; never to the backend).
 import { Client } from 'pg';
+
+type DbClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+const PgClient = Client as new (config: {
+  connectionString?: string;
+}) => DbClient;
 import { randomUUID } from 'crypto';
 
 export async function seedSettledCardOrder(
@@ -18,14 +30,13 @@ export async function seedSettledCardOrder(
     throw new Error(
       'settlement-fixture: E2E_DB_URL is required (run-e2e.sh wiring)',
     );
-  const client = new Client({ connectionString: url });
+  const client = new PgClient({ connectionString: url });
   await client.connect();
   try {
     // Earned gate: platform-held money is payable once delivered.
-    await client.query(
-      `UPDATE orders SET status = 'delivered' WHERE id = $1`,
-      [orderId],
-    );
+    await client.query(`UPDATE orders SET status = 'delivered' WHERE id = $1`, [
+      orderId,
+    ]);
     await client.query(
       `INSERT INTO card_gateway_checkout_sessions
          (id, "userId", purpose, "referenceId", "amountMinor", currency,
@@ -57,7 +68,7 @@ export async function seedSettledCardBooking(
     throw new Error(
       'settlement-fixture: E2E_DB_URL is required (run-e2e.sh wiring)',
     );
-  const client = new Client({ connectionString: url });
+  const client = new PgClient({ connectionString: url });
   await client.connect();
   try {
     await client.query(
