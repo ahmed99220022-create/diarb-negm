@@ -247,7 +247,7 @@ describe('courier live GPS (R53)', () => {
       'POST',
       '/couriers/me/location',
       courier,
-      { lat: 30.7515, lng: 31.4574 },
+      { lat: 30.7515, lng: 31.4574, accuracy: 10 },
     );
     expect([200, 201]).toContain(status);
     expect(Number(body.lat)).toBe(30.7515);
@@ -264,6 +264,7 @@ describe('courier live GPS (R53)', () => {
     const posted = await req('POST', '/couriers/me/location', courier, {
       lat: 30.7515,
       lng: 31.4574,
+      accuracy: 10,
     });
     expect([200, 201]).toContain(posted.status);
     const { status, body } = await req('GET', '/couriers/me', courier);
@@ -280,6 +281,7 @@ describe('courier live GPS (R53)', () => {
     await req('POST', '/couriers/me/location', courier, {
       lat: 30.7515,
       lng: 31.4574,
+      accuracy: 10,
     });
     const { status, body } = await req('POST', '/auth/login', undefined, {
       phone: '01000000004',
@@ -318,6 +320,7 @@ describe('courier live GPS (R53)', () => {
     const denied = await req('POST', '/couriers/me/location', token, {
       lat: 30.75,
       lng: 31.45,
+      accuracy: 10,
     });
     expect(denied.status).toBe(403);
     const del = await req('DELETE', `/couriers/${body.id}`, admin);
@@ -333,6 +336,7 @@ describe('courier live GPS (R53)', () => {
     await req('POST', '/couriers/me/location', courier, {
       lat: 30.7515,
       lng: 31.4574,
+      accuracy: 10,
     });
     // Far courier = fresh user, ~6 km away.
     const far = await freshCustomer();
@@ -347,6 +351,7 @@ describe('courier live GPS (R53)', () => {
     await req('POST', '/couriers/me/location', far.token, {
       lat: 30.8,
       lng: 31.5,
+      accuracy: 10,
     });
     const { status, body } = await req(
       'GET',

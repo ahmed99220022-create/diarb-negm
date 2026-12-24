@@ -248,6 +248,7 @@ async function postLocation(courierTok: string, lat: number, lng: number) {
   const r = await req('POST', '/couriers/me/location', courierTok, {
     lat,
     lng,
+    accuracy: 10,
   });
   // تحديث الموقع لا يفشل أبدًا بسبب الإشعار — حتى مع غياب إعداد VAPID.
   expect([200, 201]).toContain(r.status);
@@ -376,8 +377,11 @@ describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب من
       // والقبول وحده لا يستهلك علَم مرة-واحدة.
       await postLocation(courier.token, NEAR_DEST.lat, NEAR_DEST.lng);
       expect(nearbyNotes(await bell(customer.token), order.id)).toHaveLength(0);
-      // بعد الاستلام: نفس الموقع يطلق الإشعار مرة واحدة.
+      // بعد الاستلام: نفس الموقع يطلق الإشعار مرة واحدة. الخادم
+      // يدمج تحديثات GPS داخل 5 ثوانٍ (coalesce) فلا يفحص الإشعار —
+      // ننتظر نافذة الدمج زي عميل حقيقي مخنوق على 20 ثانية.
       await courierSetStatus(taskId, courier.token, 'picked_up');
+      await new Promise((r) => setTimeout(r, 5100));
       await postLocation(courier.token, NEAR_DEST.lat, NEAR_DEST.lng);
       expect(nearbyNotes(await bell(customer.token), order.id)).toHaveLength(1);
       await courierSetStatus(taskId, courier.token, 'on_way');

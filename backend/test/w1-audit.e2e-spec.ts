@@ -993,6 +993,7 @@ describe('W1 1.19-1.22 delivery', () => {
     const post = await req('POST', '/couriers/me/location', courier.token, {
       lat: 30.752,
       lng: 31.458,
+      accuracy: 10,
     });
     expect([200, 201]).toContain(post.status);
     const loc = await get('/couriers/me/location', courier.token);
