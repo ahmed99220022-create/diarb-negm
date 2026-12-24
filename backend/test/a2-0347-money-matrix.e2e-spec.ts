@@ -241,10 +241,12 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 const ui: UiSandbox = (() => {
-  const src = slice(
-    'function dnPayTotalOf(ent, hint){',
-    'function dnTrackModel(o, t, d){',
-  );
+  const src =
+    slice('function escJs(s){', '/* R4-D428') +
+    slice(
+      'function dnPayTotalOf(ent, hint){',
+      'function dnTrackModel(o, t, d){',
+    );
   const sandbox: Record<string, unknown> = {
     console,
     egp: (n: number) => `${Number(n) || 0} ج.م`,

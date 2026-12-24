@@ -136,7 +136,9 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
 
   beforeAll(async () => {
     admin = await ownerToken();
-    const cats = await get('/categories');
+    // News section is owner-hidden publicly; the full category list
+    // (incl. news/government) is owner/categories.manage only.
+    const cats = await req('GET', '/categories', admin);
     expect(cats.status).toBe(200);
     govCat = (cats.body as unknown as ApiRow[]).find(
       (c) => c.slug === 'government',

@@ -93,7 +93,7 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
     o3 = await loginAs('01000000011', process.env.SEED_DEFAULT_PASSWORD); // events/transport/outings
     o4 = await loginAs('01000000012', process.env.SEED_DEFAULT_PASSWORD); // government/classifieds/news
     o1 = await loginAs('01000000001', process.env.SEED_DEFAULT_PASSWORD); // shops
-    cats = rowsOf((await req('GET', '/categories')).body);
+    cats = rowsOf((await req('GET', '/categories', owner)).body); // news owner-hidden publicly
     vendors = rowsOf((await req('GET', '/vendors', owner)).body);
   });
 
