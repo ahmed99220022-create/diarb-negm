@@ -4430,10 +4430,14 @@ export class OpsService {
       t.assigneeId = dto.assigneeId as string | undefined;
     }
     // Coverage P2-10: CAS on updatedAt — a concurrent edit wins
-    // loudly instead of being silently overwritten.
-    const cas = await this.tasks.update(
-      { id: t.id, updatedAt: beforeUpdatedAt },
-      {
+    // loudly instead of being silently overwritten. Compare at
+    // millisecond precision: Postgres timestamptz carries
+    // microseconds, the JS Date read back carries milliseconds, so
+    // an exact equality never matched and every task edit 409'd.
+    const cas = await this.tasks
+      .createQueryBuilder()
+      .update(CompanyTask)
+      .set({
         status: t.status,
         priority: t.priority,
         dueDate: t.dueDate,
@@ -4441,8 +4445,12 @@ export class OpsService {
         description: t.description,
         assigneeId: t.assigneeId ?? null,
         pendingEscalatedAt: t.pendingEscalatedAt,
-      } as QueryDeepPartialEntity<CompanyTask>,
-    );
+      } as QueryDeepPartialEntity<CompanyTask>)
+      .where('id = :id', { id: t.id })
+      .andWhere(`date_trunc('milliseconds', "updatedAt") = :before`, {
+        before: beforeUpdatedAt,
+      })
+      .execute();
     if (!cas.affected) {
       throw new ConflictException(
         'المهمة اتعدّلت في نفس اللحظة — حدّث الصفحة وراجع أحدث نسخة',

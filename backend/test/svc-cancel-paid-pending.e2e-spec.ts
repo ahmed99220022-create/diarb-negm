@@ -109,8 +109,13 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
   let product: ApiRow;
   let customer: Awaited<ReturnType<typeof freshUser>>;
 
+  // Unique date per booking: same customer+product+date+slot is a
+  // duplicate and returns the earlier (possibly paid) booking.
+  let daySeq = 0;
   const futureDate = () =>
-    new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    new Date(Date.now() + (10 + daySeq++) * 86400000)
+      .toISOString()
+      .slice(0, 10);
 
   async function svcBooking() {
     const { status, body } = await req(
