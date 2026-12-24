@@ -7,7 +7,8 @@
 // active non-directory category, matching name).
 import { CatalogService } from './catalog/catalog.module';
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
+type ProductRow = Row & { vendor: Row; price: number };
 const vid = (n: number) =>
   `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
 const pid = (n: number) =>
@@ -95,7 +96,7 @@ function makeService() {
     },
   ];
   void today;
-  const products: Row[] = vendors.map((v, i) => ({
+  const products: ProductRow[] = vendors.map((v, i) => ({
     id: pid(i + 1),
     vendorId: v.id,
     nameAr: 'منتج مشترك للمقارنة',
@@ -114,7 +115,17 @@ function makeService() {
     createQueryBuilder: () => {
       let takeN = 100;
       let skipN = 0;
-      const self: Row = {};
+      interface Qb {
+        leftJoinAndSelect: () => Qb;
+        orderBy: () => Qb;
+        addOrderBy: () => Qb;
+        where: (c: string) => Qb;
+        andWhere: (c: string) => Qb;
+        take: (n: number) => Qb;
+        skip: (n: number) => Qb;
+        getMany: () => Promise<ProductRow[]>;
+      }
+      const self = {} as Qb;
       const chain = () => self;
       self.leftJoinAndSelect = chain;
       self.orderBy = chain;
@@ -146,9 +157,8 @@ function makeService() {
             if (s == null || s === 'active') return true;
             if (s === 'trial')
               return (
-                !!r.vendor.trialEndsAt &&
-                String(r.vendor.trialEndsAt) >=
-                  new Date().toISOString().slice(0, 10)
+                typeof r.vendor.trialEndsAt === 'string' &&
+                r.vendor.trialEndsAt >= new Date().toISOString().slice(0, 10)
               );
             return false;
           });
@@ -159,9 +169,11 @@ function makeService() {
     },
   };
   const dummy: Row = {};
-  const args: any[] = Array.from({ length: 15 }, () => dummy);
+  const args: unknown[] = Array.from({ length: 15 }, () => dummy);
   args[3] = productsRepo; // products repository (constructor order)
-  const svc = new (CatalogService as any)(...args);
+  const svc = new (
+    CatalogService as unknown as new (...a: unknown[]) => CatalogService
+  )(...args);
   return { svc, clauses };
 }
 
@@ -169,7 +181,7 @@ describe('comparePrices frozen/non-activated vendor guard (dynamic)', () => {
   it('excludes frozen, paused and expired-trial vendors; keeps live ones', async () => {
     const { svc } = makeService();
     const out = await svc.comparePrices('منتج مشترك');
-    const vendorIds = out.map((r: Row) => r.vendorId).sort();
+    const vendorIds = out.map((r) => r.vendorId).sort();
     expect(vendorIds).toEqual([vid(1), vid(5), vid(6)].sort());
   });
 

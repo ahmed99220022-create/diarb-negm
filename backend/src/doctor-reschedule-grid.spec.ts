@@ -9,7 +9,7 @@ const VENDOR = '33333333-3333-4333-8333-333333333333';
 const DAY = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
 
 function makeSvc(workingHours: unknown) {
-  const vendor: any = {
+  const vendor: Record<string, unknown> = {
     id: VENDOR,
     ownerId: 'owner-1',
     nameAr: 'عيادة تجريبية',
@@ -18,7 +18,7 @@ function makeSvc(workingHours: unknown) {
     workingHours: null,
     workingDays: [],
   };
-  const doc: any = {
+  const doc: Record<string, unknown> = {
     id: DOC,
     vendorId: VENDOR,
     type: 'doctor',
@@ -32,7 +32,15 @@ function makeSvc(workingHours: unknown) {
     absenceWindows: [],
     emergencyExtraSlots: [],
   };
-  const svc: any = Object.create(CommerceService.prototype);
+  type Svc = {
+    prepareReschedule: (
+      b: Record<string, unknown>,
+      vendorId: string,
+      date: string,
+      start: string,
+    ) => Promise<unknown>;
+  };
+  const svc = Object.create(CommerceService.prototype) as Svc;
   Object.assign(svc, {
     vendors: { findOne: () => Promise.resolve(vendor) },
     resources: { findOne: () => Promise.resolve(doc) },
@@ -57,7 +65,7 @@ const booking = (startTime: string, endTime: string, durationMinutes: number) =>
     durationMinutes,
     hoursCount: 1,
     status: 'confirmed',
-  }) as any;
+  }) as Record<string, unknown>;
 
 describe('doctor reschedule slot grid', () => {
   it('off-grid 10:07 on slot60 from 09:00 refused, 11:00 accepted', async () => {

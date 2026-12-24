@@ -17,12 +17,17 @@ import { CatalogService } from './catalog/catalog.module';
 import { AuditLog, User } from './entities';
 import type { AuthedUser } from './common';
 
-const authed = (id: string): AuthedUser =>
-  ({ id, sub: id, phone: null, role: 'customer', sid: 's1' });
+const authed = (id: string): AuthedUser => ({
+  id,
+  sub: id,
+  phone: null,
+  role: 'customer',
+  sid: 's1',
+});
 
 describe('adv7 P2-1: legacy refusal audit is capped, evidence kept', () => {
   function setup() {
-    const audits: Array<Record<string, any>> = [];
+    const audits: Array<{ details: Record<string, unknown> }> = [];
     const actor = {
       id: 'flood-1',
       role: 'customer',
@@ -34,7 +39,8 @@ describe('adv7 P2-1: legacy refusal audit is capped, evidence kept', () => {
         findOne: () => Promise.resolve(entity === User ? actor : null),
         create: (x: Record<string, unknown>) => x,
         save: (x: Record<string, unknown>) => {
-          if (entity === AuditLog) audits.push(x);
+          if (entity === AuditLog)
+            audits.push(x as { details: Record<string, unknown> });
           return Promise.resolve(x);
         },
       }),
@@ -92,7 +98,11 @@ describe('adv7 P2-3: preview approval consumption deletes exactly one row', () =
       {} as never,
       {} as never,
     );
-    await (svc as any).consumePreviewApproval(
+    await (
+      svc as unknown as {
+        consumePreviewApproval: (...args: unknown[]) => Promise<unknown>;
+      }
+    ).consumePreviewApproval(
       'owner-1',
       'owner',
       { id: 'admin.backup.create' },
@@ -112,9 +122,13 @@ describe('adv7 P2-2: product translation edit/retry audit + freeze + validation'
   const VENDOR = '22222222-2222-4222-8222-222222222222';
   const PID = '33333333-3333-4333-8333-333333333333';
   function setup(frozen: boolean) {
-    const audits: Array<Record<string, any>> = [];
+    type AuditRow = {
+      action?: unknown;
+      details: Record<string, unknown>;
+    };
+    const audits: AuditRow[] = [];
     const updates: Array<Record<string, unknown>> = [];
-    const product: Record<string, any> = {
+    const product: Record<string, unknown> = {
       id: PID,
       vendorId: VENDOR,
       nameAr: 'عسل',
@@ -125,7 +139,28 @@ describe('adv7 P2-2: product translation edit/retry audit + freeze + validation'
       price: 10,
       stock: 5,
     };
-    const svc: any = Object.create(CatalogService.prototype);
+    type Svc = {
+      translationProduct: () => Promise<Record<string, unknown>>;
+      ds: unknown;
+      products: unknown;
+      users: unknown;
+      audit: unknown;
+      editProductTranslation: (
+        vendorId: string,
+        productId: string,
+        userId: string,
+        isAdmin: boolean,
+        dto: { field: string; text: string },
+      ) => Promise<Record<string, unknown>>;
+      retryProductTranslation: (
+        vendorId: string,
+        productId: string,
+        userId: string,
+        isAdmin: boolean,
+        field: string,
+      ) => Promise<unknown>;
+    };
+    const svc = Object.create(CatalogService.prototype) as Svc;
     svc.translationProduct = () => Promise.resolve(product);
     svc.ds = {
       getRepository: () => ({
@@ -152,7 +187,7 @@ describe('adv7 P2-2: product translation edit/retry audit + freeze + validation'
     svc.audit = {
       create: (x: Record<string, unknown>) => x,
       save: (x: Record<string, unknown>) => {
-        audits.push(x);
+        audits.push(x as AuditRow);
         return Promise.resolve(x);
       },
     };
