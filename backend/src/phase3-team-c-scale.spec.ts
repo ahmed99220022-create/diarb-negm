@@ -53,6 +53,13 @@ function fakeRedisLists() {
         }
         throw new Error('unknown script');
       }
+      case 'SET': {
+        if (a.includes('NX') && kv.has(a[0])) return null;
+        kv.set(a[0], a[1]);
+        return 'OK';
+      }
+      case 'DEL':
+        return kv.delete(a[0]) ? 1 : 0;
       case 'LPUSH':
         list(a[0]).unshift(a[1]);
         return list(a[0]).length;
@@ -221,7 +228,7 @@ describe('RESP parser bounds + subscribe ack', () => {
       /bulk length/,
     );
     expect(() => new RespParser().feed(Buffer.from(':abc\r\n'))).toThrow(
-      /malformed integer/,
+      /malformed\/unsafe integer/,
     );
     expect(() => new RespParser().feed(Buffer.from('*999999999\r\n'))).toThrow(
       /array length/,
@@ -276,14 +283,14 @@ describe('RESP parser bounds + subscribe ack', () => {
         userId: 'u1',
         kind: 'notification',
         tag: 'order-1',
-        at: 1,
+        at: Date.now(),
         origin: 'other',
       },
       {
         userId: 'u1',
         kind: 'x'.repeat(500),
         tag: null,
-        at: 1,
+        at: Date.now(),
         origin: 'other',
       },
       {
@@ -380,7 +387,10 @@ describe('cache coherence + rate-limit Lua + config honesty', () => {
       resolveScaleConfig({ SCALE_QUEUE_MAX_PENDING: '50' }).queueMaxPending,
     ).toBe(50);
     const again = resolveScaleConfig({ INSTANCE_ID: 'same-on-every-replica' });
-    expect(again.instanceId).not.toBe(on.instanceId); // origin-echo safety
+    // Coverage P2-14: one identity per process/prefix — queue,
+    // pubsub and realtime must agree who "self" is. Cross-replica
+    // uniqueness comes from pid+random minted once at first resolve.
+    expect(again.instanceId).toBe(on.instanceId);
     expect(again.instanceId).toContain('same-on-every-replica');
   });
 

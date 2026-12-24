@@ -176,7 +176,9 @@ describe('بيانات دفع المالك: لمن سيدفع فعلًا بس (�
     svc.vendors = {
       findOne: (): Promise<{ id: string; ownerId: string } | null> =>
         Promise.resolve(vendorRow ?? null),
-    };
+      find: (): Promise<Array<{ id: string; ownerId: string }>> =>
+        Promise.resolve(vendorRow ? [vendorRow] : []),
+    } as never;
     svc.team = { find: (): Promise<never[]> => Promise.resolve([]) };
     svc.users = { findOne: (): Promise<UserRow> => Promise.resolve(user) };
     return svc as unknown as PeopleService;

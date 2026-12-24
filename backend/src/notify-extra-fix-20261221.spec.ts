@@ -507,8 +507,8 @@ describe('P2-3 security + backup alerts push', () => {
       query: jest.fn((sql: string) => {
         if (sql.includes("role = 'admin'"))
           return Promise.resolve([{ id: 'owner-1' }]);
-        if (sql.includes('SELECT 1 FROM notifications'))
-          return Promise.resolve([]);
+        if (sql.includes('INSERT INTO notifications'))
+          return Promise.resolve([{ id: 'n1' }]);
         return Promise.resolve([]);
       }),
     };
@@ -607,7 +607,7 @@ describe('P2-9 bus HMAC', () => {
     userId: 'u1',
     kind: '__revoke',
     tag: 'logout',
-    at: 123,
+    at: Date.now(),
     origin: 'inst-1',
   };
   it('unsigned/forged control kinds are rejected, signed pass', () => {

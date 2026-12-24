@@ -292,6 +292,7 @@ describe('money2: delivery-company payment replay + piastre', () => {
     const svc = peopleSvc([
       {
         id: 'a1',
+        actorId: 'owner-1',
         action: 'delivery_company.payment_recorded',
         details: {
           companyId: UUID,
@@ -351,13 +352,14 @@ describe('money2: delivery-company payment replay + piastre', () => {
       },
     });
     const svc = peopleSvc([row({ monthsCount: 1 })]);
-    expect(
-      await svc.priorIdempotentAudit('subscription.cash_paid', 'k9', {
+    // O3: reused key + different intent 409s, never proceeds silently.
+    await expect(
+      svc.priorIdempotentAudit('subscription.cash_paid', 'k9', {
         vendorId: 'v1',
         method: 'cash',
         monthsCount: 3,
       }),
-    ).toBeNull();
+    ).rejects.toThrow(/بمحتوى مختلف/);
     expect(
       (
         await svc.priorIdempotentAudit('subscription.cash_paid', 'k9', {

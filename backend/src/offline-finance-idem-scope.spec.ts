@@ -77,32 +77,33 @@ describe('OFF-14 priorIdempotentAudit scoping', () => {
     expect(prior?.id).toBe('a1');
   });
 
-  it('different amount with reused key does NOT replay — legit next payment proceeds', async () => {
+  it('different amount with reused key 409s — never a silent second money op (O3)', async () => {
     const svc = svcWithRows([commRow()]);
-    const prior = await svc.priorIdempotentAudit('commission.cash_paid', 'k1', {
-      vendorId: 'v1',
-      amount: 250,
-      method: 'cash',
-    });
-    expect(prior).toBeNull();
+    await expect(
+      svc.priorIdempotentAudit('commission.cash_paid', 'k1', {
+        vendorId: 'v1',
+        amount: 250,
+        method: 'cash',
+      }),
+    ).rejects.toThrow(/بمحتوى مختلف/);
   });
 
-  it('different method / different resource with reused key does NOT replay', async () => {
+  it('different method / different resource with reused key 409s (O3)', async () => {
     const svc = svcWithRows([commRow()]);
-    expect(
-      await svc.priorIdempotentAudit('commission.cash_paid', 'k1', {
+    await expect(
+      svc.priorIdempotentAudit('commission.cash_paid', 'k1', {
         vendorId: 'v1',
         amount: 100,
         method: 'instapay',
       }),
-    ).toBeNull();
-    expect(
-      await svc.priorIdempotentAudit('commission.cash_paid', 'k1', {
+    ).rejects.toThrow(/بمحتوى مختلف/);
+    await expect(
+      svc.priorIdempotentAudit('commission.cash_paid', 'k1', {
         vendorId: 'v2',
         amount: 100,
         method: 'cash',
       }),
-    ).toBeNull();
+    ).rejects.toThrow(/بمحتوى مختلف/);
   });
 
   it('finds the matching row among several audits sharing a key', async () => {
@@ -146,7 +147,9 @@ describe('OFF-14 priorIdempotentAudit scoping', () => {
     const i = src.indexOf('Unique-key race');
     expect(i).toBeGreaterThan(-1);
     const slice = src.slice(i, i + 900);
-    expect(slice).toContain('createdById');
-    expect(slice).toContain('ForbiddenException');
+    // Guard extracted to assertAdReplay (createdById ownership +
+    // ForbiddenException inside it); race path must call it.
+    expect(slice).toContain('assertAdReplay(prior, user, dto)');
+    expect(src).toContain('prior.createdById === user.id');
   });
 });

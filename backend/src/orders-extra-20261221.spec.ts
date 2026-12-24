@@ -215,7 +215,7 @@ describe('orders-extra pure rules', () => {
   });
 
   it('P2-12 Rx image stripped from reads, narrower private guard', () => {
-    expect(commerce).toContain('rxImageDataUrl: undefined');
+    expect(commerce).toContain('...pickFields(o, ORDER_FIELDS[viewer])');
     expect(commerce).toContain('hasRxImage: !!o.rxImageDataUrl');
     expect(commerce).toContain("if (!allowed && k === 'rx')");
   });

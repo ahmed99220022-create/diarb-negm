@@ -36,11 +36,10 @@ describe('product rules audit 2026-12-15', () => {
     // R3 EN residue: rows pass through fillContentI18nOnRead (shallow
     // copy, isActive preserved) before the same guest filter.
     expect(catalog).toContain(
-      'const filled = rows.map((c) =>\n      fillContentI18nOnRead(c as unknown as Record<string, unknown>),\n    );',
+      'const filled = rows.map((c) => {',
     );
-    expect(catalog).toContain(
-      'return requester\n      ? filled\n      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);',
-    );
+    expect(catalog).toContain('if (full) return filled;');
+    expect(catalog).toContain("if (row.slug === 'news') return newsVisible;");
     expect(catalog).toContain(
       '@UseGuards(OptionalJwtGuard)\n  @Get()\n  list(@CurrentUser() u?: AuthedUser)',
     );

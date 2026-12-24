@@ -317,7 +317,15 @@ describe('owner options — service (owner gate, step-up, audit, news sync)', ()
     };
     const ds = {
       getRepository: () => ({
-        findOne: () => Promise.resolve({ id: 'u1', role }),
+        findOne: () =>
+          Promise.resolve({
+            id: 'u1',
+            role,
+            email:
+              role === 'admin'
+                ? 'ahmed99220022@gmail.com'
+                : 'user@example.test',
+          }),
       }),
       transaction: (fn: (m: typeof mgr) => Promise<unknown>) =>
         Promise.resolve(fn(mgr)),
@@ -407,10 +415,12 @@ describe('owner options — wiring pins (server-side, not UI-only)', () => {
     // (createBooking + createServiceBooking) carry bookings_new and
     // the payment-method gate — service bookings must not bypass the
     // owner's disable. Count pins, not mere presence.
+    // + joinBookingWaitlist (ADV6 P1-9): the waitlist carries the
+    // same bookings_new kill-switch as both creation paths.
     expect(
       commerce.split("assertOwnerOptionEnabled(this.config, 'bookings_new')")
         .length - 1,
-    ).toBe(2);
+    ).toBe(3);
     expect(
       commerce.split(
         'assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod)',
@@ -679,12 +689,12 @@ describe('owner options — adversarial verify 2026-12-15', () => {
     );
     const seg = (from: string, len: number) =>
       commerce.slice(commerce.indexOf(from), commerce.indexOf(from) + len);
-    const svcBooking = seg('async createServiceBooking', 4500); // stage2: education sessions preamble
+    const svcBooking = seg('async createServiceBooking', 10000); // package preamble before gate
     expect(svcBooking).toContain(
       "assertOwnerOptionEnabled(this.config, 'bookings_new')",
     );
     // services-extra guards lengthened the path before the payment gate
-    expect(seg('async createServiceBooking', 18000)).toContain(
+    expect(seg('async createServiceBooking', 21000)).toContain(
       'assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod)',
     );
     for (const fn of [

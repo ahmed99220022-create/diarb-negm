@@ -144,8 +144,16 @@ describe('self-dealing: ops ad review', () => {
     };
     s.vendors = {
       findOne: () =>
-        Promise.resolve(vendorOwner ? { id: V, ownerId: vendorOwner } : null),
+        Promise.resolve(
+          vendorOwner
+            ? { id: V, ownerId: vendorOwner, status: 'approved' }
+            : null,
+        ),
     };
+    (s as Row).categories = { find: () => Promise.resolve([]) };
+    (s as Row).users = { findOne: () => Promise.resolve(null) };
+    (s as Row).isMergedAdsActivity = () => Promise.resolve(false);
+    (s as Row).vendorPowersOn = () => true;
     s.isFreeListing = () => Promise.resolve(true);
     s.log = () => Promise.resolve(undefined);
     s.notify = () => Promise.resolve(undefined);

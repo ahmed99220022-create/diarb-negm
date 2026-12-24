@@ -67,12 +67,13 @@ describe('phase2 track C: one ad-ledger row per campaign', () => {
   it('entity + migration declare UQ_ad_payments_ad_id, writers map 23505', () => {
     expect(entities).toContain('UQ_ad_payments_ad_id');
     expect(migration).toContain('"UQ_ad_payments_ad_id"');
-    const ops = read('ops', 'ops.module.ts');
-    // ONE writer now: reviewAd approve (23505 = already recorded).
+    const ops = read('ad-review-tx.ts');
+    // ONE writer now: applyAdReview (23505 = already recorded).
     // The adReport backfill writer was removed 2026-12-17 — a
     // report READ must never create a ledger row.
     expect(ops.match(/UQ_ad_payments_ad_id/g)?.length).toBe(1);
-    const report = ops.slice(ops.indexOf('async adReport()'));
+    const opsModule = read('ops', 'ops.module.ts');
+    const report = opsModule.slice(opsModule.indexOf('async adReport()'));
     expect(report.slice(0, report.indexOf('async myOrders'))).not.toContain(
       'adPayments.save',
     );

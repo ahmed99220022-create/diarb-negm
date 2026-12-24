@@ -71,7 +71,7 @@ type TeamRow = {
 };
 type ProductRow = { id: string; vendorId: string };
 type WhereQuery = {
-  where?: { id?: string; vendorId?: string };
+  where?: { id?: string; vendorId?: string; name?: string };
 };
 type MockRepo =
   | { findOne: () => Promise<UserRow> }
@@ -137,7 +137,7 @@ function mockDs(mode: 'scoped' | 'team'): DataSource {
       find: (): Promise<never[]> => Promise.resolve([]),
       findOne: (q: WhereQuery): Promise<RoleRow | null> =>
         Promise.resolve(
-          q.where?.id === 'role-1'
+          q.where?.id === 'role-1' || q.where?.name === 'role-1'
             ? {
                 id: 'role-1',
                 name: 'scoped_role',

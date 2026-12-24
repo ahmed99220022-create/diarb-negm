@@ -226,7 +226,7 @@ describe('P1-3/P2-4 mail ambiguous + partial reserve release', () => {
     const ds = {
       query: jest.fn((sql: string, params: unknown[]) => {
         queries.push({ sql, params });
-        call++;
+        if (sql.includes('mail rate counter')) call++;
         if (sql.includes('mail rate counter') && call >= 2)
           return Promise.reject(new Error('db blip'));
         return Promise.resolve([{ n: 1, key: params[0] }]);
@@ -243,7 +243,8 @@ describe('P1-3/P2-4 mail ambiguous + partial reserve release', () => {
     // hour bump taken, day bump threw => hour decrement issued.
     expect(queries.some((q) => q.sql.includes('GREATEST'))).toBe(true);
     const mailer = read('mail/mailer.service.ts');
-    expect(mailer).toContain("value->>'owner' = $2");
+    // Distinct claim is refcounted (value.n), freed at zero.
+    expect(mailer).toContain("'mail distinct address'");
     expect(mailer).toContain('createHmac');
     expect(mailer).not.toContain("createHash('sha256').update(email");
   });
@@ -280,10 +281,10 @@ describe('P2-1/P2-2 translation manual preservation + proper-name shape', () => 
       failureReason: 'manual_translation_preserved_stale',
     });
   });
-  it('4-word unknown slogan is not proper-name complete; 3-word name is', () => {
+  it('unknown Arabic slogan/name is not complete; Latin name capped at 3', () => {
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي', 'en').complete,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       assessTranslationQuality('زعبوطي فلنكاتي برقوقي طرطوقي', 'en').complete,
     ).toBe(false);
