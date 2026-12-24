@@ -203,7 +203,7 @@ describe('EN->AR reverse collisions resolve canonically', () => {
     expect(rev['Employee']).toBe('الموظف');
     expect(rev['Employees']).toBe('الموظفون');
     expect(rev['Business owner']).toBe('صاحب النشاط');
-    expect(rev['Merchant']).toBe('التاجر');
+    expect(rev['Vendor']).toBe('التاجر');
     expect(rev['Sign in']).toBe('تسجيل الدخول');
     expect(rev['Customer']).toBe('العميل');
     // Deterministic: no feminine ة-ending winner when a generic

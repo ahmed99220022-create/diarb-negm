@@ -128,7 +128,7 @@ describe('wallet-extra P2-7 points redeem + coupon expiry', () => {
 describe('wallet-extra P1-1/P1-2/P1-3/P2-1/P2-2 coupons', () => {
   it('public list never heals/writes and hides vendor coupons', () => {
     const list = coupons.slice(
-      coupons.indexOf('async listActive()'),
+      coupons.indexOf('async listActive('),
       coupons.indexOf('async listAll'),
     );
     expect(list).not.toContain('healCouponsSeed');
