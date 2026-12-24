@@ -120,7 +120,7 @@ describe('P2-S4-6b pagination ceiling enforced in parsePagination itself', () =>
 
 describe('P2-S4-7 realtime stale connection cannot touch shared state', () => {
   const start = html.indexOf('var __dnRt');
-  const end = html.indexOf('\ntry{\n  /* فحص محلي رخيص', start);
+  const end = html.indexOf('\ntry{\n/* فحص محلي رخيص', start);
   const segment = html.slice(start, end);
   const flush = async () => {
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
