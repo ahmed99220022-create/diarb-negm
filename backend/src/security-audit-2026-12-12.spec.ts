@@ -603,7 +603,9 @@ describe('9) Internal fields + owner payment details', () => {
         count: () => Promise.resolve(0),
       }),
     };
-    svc.vendors = { findOne: () => Promise.resolve(null) };
+    // NF-02: production reads vendors.find({ownerId}) (array +
+    // rejected-status check); the old findOne fake was stale.
+    svc.vendors = { find: () => Promise.resolve([]) };
     svc.team = { find: () => Promise.resolve([]) };
     svc.users = { findOne: () => Promise.resolve(customer) };
     svc.appConfig = {
@@ -616,7 +618,15 @@ describe('9) Internal fields + owner payment details', () => {
       svc.getOwnerPaymentDetailsFor({ id: 'u-1', role: 'customer' }),
     ).rejects.toMatchObject({ status: 403 });
     svc.vendors = {
-      findOne: () => Promise.resolve({ id: 'v1', ownerId: 'u-1' }),
+      find: () =>
+        Promise.resolve([{ id: 'v1', ownerId: 'u-1', status: 'rejected' }]),
+    };
+    await expect(
+      svc.getOwnerPaymentDetailsFor({ id: 'u-1', role: 'customer' }),
+    ).rejects.toMatchObject({ status: 403 });
+    svc.vendors = {
+      find: () =>
+        Promise.resolve([{ id: 'v1', ownerId: 'u-1', status: 'approved' }]),
     };
     await expect(
       svc.getOwnerPaymentDetailsFor({ id: 'u-1', role: 'customer' }),
