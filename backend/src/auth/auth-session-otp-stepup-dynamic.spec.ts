@@ -12,14 +12,48 @@ const uniq = () =>
   `${Date.now().toString(36)}${(seq++).toString(36)}${crypto.randomBytes(3).toString('hex')}`;
 const uuid = () => crypto.randomUUID();
 
-type Row = Record<string, any>;
-function matchVal(actual: any, cond: any): boolean {
+type Row = {
+  [key: string]: unknown;
+  id?: string;
+  createdAt?: Date | string;
+  lastUsedAt?: Date | string;
+};
+interface UserRow extends Row {
+  id: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  tokenVersion: number;
+  emailVerified: boolean;
+}
+interface SessionRow extends Row {
+  id: string;
+  familyId: string;
+  authTimeAt: Date;
+  revokedAt: Date | null;
+}
+interface OtpRow extends Row {
+  id: string;
+  attempts: number;
+}
+function matchVal(actual: unknown, cond: unknown): boolean {
   if (cond && typeof cond === 'object' && '_type' in cond) {
-    const t = cond._type;
-    const v = cond._value;
+    const c = cond as { _type?: unknown; _value?: unknown };
+    const t = c._type;
+    const v = c._value;
     if (t === 'isNull') return actual == null;
-    if (t === 'lessThan') return actual < v;
-    if (t === 'moreThan') return actual > v;
+    if (t === 'lessThan')
+      return (
+        (typeof actual === 'number' || actual instanceof Date) &&
+        (typeof v === 'number' || v instanceof Date) &&
+        actual < v
+      );
+    if (t === 'moreThan')
+      return (
+        (typeof actual === 'number' || actual instanceof Date) &&
+        (typeof v === 'number' || v instanceof Date) &&
+        actual > v
+      );
     if (t === 'not') return actual !== v;
     if (t === 'in') return Array.isArray(v) && v.includes(actual);
     if (t === 'equal') return actual === v;
@@ -27,6 +61,10 @@ function matchVal(actual: any, cond: any): boolean {
   }
   return actual === cond;
 }
+type FindOpts = {
+  where?: Row;
+  order?: { createdAt?: string; lastUsedAt?: string };
+};
 const matches = (row: Row, where: Row = {}) =>
   Object.entries(where).every(([k, v]) => matchVal(row[k], v));
 
@@ -35,16 +73,16 @@ class Repo {
   constructor(seed: Row[] = []) {
     this.rows = seed;
   }
-  findOne(opts: any = {}) {
+  findOne(opts: FindOpts = {}) {
     const where = opts.where ?? {};
     let found = this.rows.filter((r) => matches(r, where));
     if (opts.order?.createdAt === 'DESC')
       found = [...found].sort(
-        (a, b) => +new Date(b.createdAt) - +new Date(a.createdAt),
+        (a, b) => +new Date(b.createdAt ?? 0) - +new Date(a.createdAt ?? 0),
       );
     return Promise.resolve(found[0] ?? null);
   }
-  find(opts: any = {}) {
+  find(opts: FindOpts = {}) {
     let found = this.rows.filter((r) => matches(r, opts.where ?? {}));
     if (opts.order?.lastUsedAt === 'DESC')
       found = [...found].sort(
@@ -52,7 +90,7 @@ class Repo {
       );
     if (opts.order?.createdAt === 'DESC')
       found = [...found].sort(
-        (a, b) => +new Date(b.createdAt) - +new Date(a.createdAt),
+        (a, b) => +new Date(b.createdAt ?? 0) - +new Date(a.createdAt ?? 0),
       );
     return Promise.resolve(found);
   }
@@ -77,7 +115,10 @@ class Repo {
     for (const r of this.rows) {
       if (!matches(r, criteria)) continue;
       for (const [k, v] of Object.entries(partial)) {
-        r[k] = typeof v === 'function' ? (r[k] ?? 0) + 1 : v;
+        r[k] =
+          typeof v === 'function'
+            ? (typeof r[k] === 'number' ? r[k] : 0) + 1
+            : v;
       }
       affected++;
     }
@@ -87,12 +128,12 @@ class Repo {
     let affected = 0;
     for (const r of this.rows)
       if (matches(r, criteria)) {
-        r[field] = (r[field] ?? 0) + by;
+        r[field] = (typeof r[field] === 'number' ? r[field] : 0) + by;
         affected++;
       }
     return Promise.resolve({ affected });
   }
-  count(opts: any = {}) {
+  count(opts: FindOpts = {}) {
     return Promise.resolve(
       this.rows.filter((r) => matches(r, opts.where ?? {})).length,
     );
@@ -104,7 +145,7 @@ class Repo {
   }
 }
 
-function makeUser(over: Row = {}): Row {
+function makeUser(over: Partial<UserRow> = {}): UserRow {
   const u = uniq();
   return {
     id: uuid(),
@@ -124,7 +165,10 @@ function makeUser(over: Row = {}): Row {
     ...over,
   };
 }
-function makeSession(userId: string, over: Row = {}): Row {
+function makeSession(
+  userId: string,
+  over: Partial<SessionRow> = {},
+): SessionRow {
   const now = new Date();
   return {
     id: uuid(),
@@ -150,8 +194,8 @@ function makeOtp(
   ident: { email?: string; phone?: string },
   purpose: string,
   code = '123456',
-  over: Row = {},
-): Row {
+  over: Partial<OtpRow> = {},
+): OtpRow {
   const idv = (ident.email ?? ident.phone) as string;
   return {
     id: uuid(),
@@ -167,7 +211,12 @@ function makeOtp(
   };
 }
 function world(
-  seed: { users?: Row[]; otps?: Row[]; sessions?: Row[]; refresh?: Row[] } = {},
+  seed: {
+    users?: UserRow[];
+    otps?: OtpRow[];
+    sessions?: SessionRow[];
+    refresh?: Row[];
+  } = {},
 ) {
   const users = new Repo(seed.users ?? []);
   const otps = new Repo(seed.otps ?? []);
@@ -176,8 +225,8 @@ function world(
   const audit = new Repo();
   const notifications = new Repo();
   const mailer = {
-    sent: [] as any[],
-    sendActivationCode(...a: any[]) {
+    sent: [] as unknown[][],
+    sendActivationCode(this: { sent: unknown[][] }, ...a: unknown[]) {
       this.sent.push(a);
       return Promise.resolve();
     },
@@ -207,15 +256,21 @@ function world(
   return { svc, users, otps, sessions, refreshTokens, audit, mailer };
 }
 async function errOf(
-  p: Promise<any>,
+  p: Promise<unknown>,
 ): Promise<{ status: number; message: string }> {
   try {
     await p;
     return { status: 200, message: 'OK' };
-  } catch (e: any) {
+  } catch (e: unknown) {
+    const err = e as {
+      status?: unknown;
+      getStatus?: () => unknown;
+      message?: unknown;
+    } | null;
+    const status = err?.status ?? err?.getStatus?.() ?? 500;
     return {
-      status: e?.status ?? e?.getStatus?.() ?? 500,
-      message: String(e?.message ?? e),
+      status: typeof status === 'number' ? status : 500,
+      message: typeof err?.message === 'string' ? err.message : String(e),
     };
   }
 }
@@ -360,7 +415,9 @@ describe('OTP lifecycle', () => {
     const u2 = makeUser({ emailVerified: false });
     const otp = makeOtp({ email: u2.email }, 'activation');
     const w2 = world({ users: [u2], otps: [otp] });
-    const ok: any = await w2.svc.verifyEmail(u2.email, '123456', PW);
+    const ok = (await w2.svc.verifyEmail(u2.email, '123456', PW)) as {
+      token: string;
+    };
     expect(ok.token).toBeTruthy();
     expect(u2.emailVerified).toBe(true);
     expect(
@@ -380,7 +437,7 @@ describe('OTP lifecycle', () => {
 });
 
 describe('session expiry/revocation + refresh', () => {
-  function refreshWorld(over: Row = {}, sessOver: Row = {}) {
+  function refreshWorld(over: Row = {}, sessOver: Partial<SessionRow> = {}) {
     const u = makeUser();
     const s = makeSession(u.id, sessOver);
     const tok = mintRefreshToken(s.id);
@@ -403,11 +460,11 @@ describe('session expiry/revocation + refresh', () => {
   }
   it('valid refresh rotates; new token differs; old marked used', async () => {
     const { svc, tok, row } = refreshWorld();
-    const r: any = await svc.refresh(
+    const r = (await svc.refresh(
       tok,
       { ip: '10.1.0.1', client: 'web' },
       'cookie',
-    );
+    )) as { refreshToken: string };
     expect(r.refreshToken).toBeTruthy();
     expect(r.refreshToken).not.toBe(tok);
     expect(row.usedAt).toBeTruthy();
@@ -456,11 +513,11 @@ describe('session expiry/revocation + refresh', () => {
       ).status,
     ).toBe(401);
     expect(c.row.usedAt).toBeNull();
-    const ok: any = await c.svc.refresh(
+    const ok = (await c.svc.refresh(
       c.tok,
       { ip: '10.1.0.5', client: 'web' },
       'cookie',
-    );
+    )) as { refreshToken: string };
     expect(ok.refreshToken).toBeTruthy();
   });
   it('logout device revokes only it; logout-all stale step-up blocked, fresh works', async () => {
@@ -486,7 +543,7 @@ describe('session expiry/revocation + refresh', () => {
     const s3 = makeSession(other.id);
     const w = world({ users: [u, other], sessions: [s1, s2, s3] });
     const r = await w.svc.listSessions(u.id, s1.id);
-    expect(r.sessions.map((x: any) => x.id)).toEqual([s1.id]);
+    expect(r.sessions.map((x) => x.id)).toEqual([s1.id]);
   });
 });
 
@@ -520,7 +577,9 @@ describe('step-up', () => {
       stepUpRequired: true,
     });
     const w = world({ users: [u], sessions: [stale] });
-    const r: any = await w.svc.stepUp(u.id, stale.id, PW);
+    const r = (await w.svc.stepUp(u.id, stale.id, PW)) as {
+      steppedUp: boolean;
+    };
     expect(r.steppedUp).toBe(true);
     await expect(w.svc.assertStepUp(u.id, stale.id)).resolves.toBeUndefined();
     const u2 = makeUser();
@@ -594,9 +653,9 @@ describe('step-up', () => {
       (await errOf(ctl.impersonate(me, { employeeId: 'not-a-uuid' }))).status,
     ).toBe(403);
     stale.authTimeAt = new Date();
-    const r: any = await ctl.revokeAllSessions(me, {
+    const r = (await ctl.revokeAllSessions(me, {
       exceptCurrent: true,
-    });
+    })) as { revoked: boolean };
     expect(r.revoked).toBe(true);
     expect(dev.revokedAt).toBeTruthy();
     expect(stale.revokedAt).toBeNull();
