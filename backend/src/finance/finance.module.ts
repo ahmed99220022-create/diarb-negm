@@ -1921,8 +1921,7 @@ export class FinanceService {
       a.returns = round2(a.returns + m.refunded);
     }
     for (const b of bookingList) {
-      const vid =
-        b.vendorId ?? null ?? resolvedVendorByBooking.get(b.id) ?? null;
+      const vid = b.vendorId ?? resolvedVendorByBooking.get(b.id) ?? null;
       if (!vid) continue;
       const m = bookingMoney({
         status: b.status,
