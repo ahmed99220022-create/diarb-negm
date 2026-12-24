@@ -30235,7 +30235,7 @@ h += '<div class="sec-head"><h2>'+(_isOutBiz ? 'حجز مكان الألعاب' 
 h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b, 'tx') : '');
 h += '<div class="sec-head" id="book-service"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة وطلب الخدمة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
 if(b.active&&!prods.length&&typeof refreshServerProducts==='function'){window.__dnBp=window.__dnBp||{};if(!window.__dnBp[b.id]){window.__dnBp[b.id]=1;var __bpDone=function(f){window.__dnBp[b.id]=2;if(f)window.__dnProductsFailed=true;if(view.page==='biz'&&view.biz===b.id)render();};refreshServerProducts(b.id).then(function(){__bpDone(false);},function(){__bpDone(true);});}}
-if(!prods.length&&(!dnCatalogReady()||window.__dnProductsPending||(window.__dnBp&&window.__dnBp[b.id]===1))){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
+if(!prods.length && !dnCatalogReady()){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); } else if(!prods.length && (window.__dnProductsPending||(window.__dnBp&&window.__dnBp[b.id]===1))){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
 else if(!prods.length&&window.__dnProductsFailed){ h += dnCatalogErrorHTML(); }
 else if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
 else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
