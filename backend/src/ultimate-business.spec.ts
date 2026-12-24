@@ -60,14 +60,33 @@ describe('ads: free listing cannot invent paid revenue', () => {
         findOne: () =>
           Promise.resolve({
             id: UUID2,
-            nameAr: 'نشاط',
+            nameAr: 'نشاط عقاري',
             ownerId: UUID,
             categoryId: UUID,
+            status: 'approved',
           }),
+        find: () =>
+          Promise.resolve([
+            {
+              id: UUID2,
+              nameAr: 'نشاط عقاري',
+              ownerId: UUID,
+              categoryId: UUID,
+              status: 'approved',
+            },
+          ]),
       },
       categories: {
-        findOne: () => Promise.resolve(null),
-        find: () => Promise.resolve([]),
+        findOne: ({ where }: { where: { slug?: string; id?: string } }) =>
+          Promise.resolve(
+            where.slug === 'real-estate' || where.id === UUID
+              ? { id: UUID, slug: 'real-estate', isActive: true }
+              : null,
+          ),
+        find: () =>
+          Promise.resolve([
+            { id: UUID, slug: 'real-estate', isActive: true },
+          ]),
       },
       team: { findOne: () => Promise.resolve(null) },
       config: { findOne: () => Promise.resolve(null) },
@@ -75,6 +94,7 @@ describe('ads: free listing cannot invent paid revenue', () => {
       vendorOrAdmin: () => Promise.resolve(undefined),
       notifyAdmins: () => Promise.resolve(undefined),
       ads: {
+        find: () => Promise.resolve([]),
         findOne: () => Promise.resolve(null),
         create: <T>(x: T) => x,
         save: (x: NonNullable<typeof saved>) => {
@@ -95,7 +115,7 @@ describe('ads: free listing cannot invent paid revenue', () => {
       paidAmount: 9999,
       receiptNumber: 'FAKE1',
       paymentMethod: 'instapay',
-      kind: 'campaign',
+      kind: 'listing',
       adType: 'شقة للبيع',
     });
     expect(saved?.paidAmount).toBeNull();
@@ -120,6 +140,14 @@ describe('ads: bump + review gates', () => {
       endsAt: new Date(Date.now() + 86400000),
     };
     Object.assign(svc, {
+      categories: {
+        find: () =>
+          Promise.resolve([
+            { id: UUID2, slug: 'classifieds', isActive: true },
+          ]),
+      },
+      vendors: { findOne: () => Promise.resolve(null) },
+      users: { findOne: () => Promise.resolve(null) },
       ads: {
         findOne: () => Promise.resolve(row),
         increment: (

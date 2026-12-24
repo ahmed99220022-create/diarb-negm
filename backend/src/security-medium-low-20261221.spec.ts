@@ -428,7 +428,11 @@ function makeOps(opts: { adStatus?: string; teamRow?: Row | null } = {}) {
       ),
     ),
   };
-  svc.categories = { find: jest.fn(() => Promise.resolve([])) };
+  svc.categories = {
+    find: jest.fn(() =>
+      Promise.resolve([{ id: 'cat-1', slug: 'restaurants', isActive: true }]),
+    ),
+  };
   svc.team = {
     findOne: jest.fn(() => Promise.resolve(opts.teamRow ?? null)),
   };
