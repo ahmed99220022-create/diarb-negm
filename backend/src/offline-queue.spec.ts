@@ -838,12 +838,12 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
       idempotencyKey: 'k1',
       vendorId: 'v1',
       items: [{ productId: 'p1', quantity: 1 }],
-    } as never);
+    });
     await ctx.dnOfflineQueueEnqueue('/orders', {
       idempotencyKey: 'k2',
       vendorId: 'v1',
       items: [{ productId: 'p1', quantity: 3 }],
-    } as never);
+    });
     expect(ctx.dnOfflineQueuePending().length).toBe(2);
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.__calls.length).toBe(2);
@@ -893,7 +893,7 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
     storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
     const b = boot(storage, { token: jwt({ sub: 'u1' }) });
     b.dnOfflineQueuePending();
-    const msgs = (b.toast as jest.Mock).mock.calls.map((c) => String(c[0]));
+    const msgs = (b.toast).mock.calls.map((c) => String(c[0]));
     expect(msgs.some((m) => m.includes('انتهت مهلتها'))).toBe(true);
   });
 });

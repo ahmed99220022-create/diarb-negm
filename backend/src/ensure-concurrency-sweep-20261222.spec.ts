@@ -48,7 +48,7 @@ const wave = async <T>(fn: (i: number) => Promise<T>): Promise<T[]> => {
 describeLive('ensure concurrency sweep live PG', () => {
   let ds: DataSource;
   const q = (sql: string, params?: unknown[]) =>
-    ds.query(sql, params) as Promise<Array<Record<string, unknown>>>;
+    ds.query<Array<Record<string, unknown>>>(sql, params);
 
   const dropAll = async () => {
     await q(`DROP TABLE IF EXISTS audit_chain_anchor CASCADE`);

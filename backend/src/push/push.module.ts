@@ -1402,14 +1402,14 @@ export class RealtimeService {
           type: 'dn',
           data: { kind: 'resync', tag: null, at: Date.now() },
           id: String(curSeq),
-        } as MessageEvent);
+        });
       }
       for (const item of missed)
         this.enqueue(entry, `replay|${item.seq}`, {
           type: 'dn',
           data: item.event,
           id: String(item.seq),
-        } as MessageEvent);
+        });
     }
     const flushT = setTimeout(() => {
       entry.holdFlush = false;

@@ -308,7 +308,7 @@ describe('realtime P1/P2', () => {
       kind: 'bad kind with spaces',
       tag: 'Ahmed 01001234567',
       at: 1,
-    } as never);
+    });
     expect(got[0].kind).toBe('signal');
     expect(String(got[0].tag)).not.toContain(' ');
     expect(String(got[0].tag)).not.toContain('01001234567');
@@ -323,7 +323,7 @@ describe('realtime P1/P2', () => {
       },
       publish: async () => undefined,
       close: () => undefined,
-    } as never);
+    });
     handler!({
       userId: 'u5',
       kind: 'notification',

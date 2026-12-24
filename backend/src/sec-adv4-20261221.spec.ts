@@ -113,7 +113,7 @@ describe('sec-adv4 P2-1 courier cannot settle his own door cash', () => {
                 set: (patch: Row) => ({
                   where: () => ({
                     execute: () => {
-                      const o = orders.rows[0] as Row;
+                      const o = orders.rows[0];
                       if (!o.courierCashSettledAt) {
                         Object.assign(o, patch);
                         return Promise.resolve({ affected: 1 });
@@ -127,7 +127,7 @@ describe('sec-adv4 P2-1 courier cannot settle his own door cash', () => {
             create: (_e: unknown, x: Row) => ({ ...x }),
             save: (_e: unknown, x: Row) => Promise.resolve(x),
           };
-          return fn(tx as Row);
+          return fn(tx);
         },
       },
     });

@@ -348,7 +348,7 @@ describe('export + frontend consumers do not hide the new money', () => {
         excessRefund: 10,
         paidUnknownCount: 1,
         moneyExceptionCount: 2,
-      } as any,
+      },
       byVendor: [],
       byCustomer: [],
       daily: [],

@@ -136,7 +136,7 @@ function makeSvc(r: Row, remaining: string) {
   };
 }
 const debits = (saved: Row[]) =>
-  saved.filter((s) => typeof s.amount === 'number' && (s.amount as number) < 0);
+  saved.filter((s) => typeof s.amount === 'number' && (s.amount) < 0);
 
 describe('wallet remaining-zero terminal exit', () => {
   it('confirmRefundReceived remaining=0 settles with no debit', async () => {
@@ -180,7 +180,7 @@ describe('wallet remaining-zero terminal exit', () => {
     await svc.submitPayoutProof(
       RID,
       { id: ADMIN, role: 'admin' } as never,
-      { receiptNumber: 'REF999888', payoutMethod: 'instapay' } as never,
+      { receiptNumber: 'REF999888', payoutMethod: 'instapay' },
     );
     expect(r.status).toBe('settled_wallet');
     expect(r.proofSubmittedAt).toBeNull();

@@ -373,7 +373,7 @@ describe('classifieds dynamic synthetic', () => {
     expect(ok).toHaveLength(1);
     expect(bad).toHaveLength(1);
     expect(w.ads).toHaveLength(1);
-    const reason = (bad[0] as PromiseRejectedResult).reason as Row;
+    const reason = (bad[0]).reason as Row;
     expect(reason.code).not.toBe('25P02');
     expect(statusOf(reason)).toBe(403);
     // Loser's transaction was not poisoned: he can still post his own ad.
@@ -390,7 +390,7 @@ describe('classifieds dynamic synthetic', () => {
     ]);
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
     const ids = results.map(
-      (r) => ((r as PromiseFulfilledResult<Row>).value as Row).id,
+      (r) => ((r as PromiseFulfilledResult<Row>).value).id,
     );
     expect(ids[0]).toBe(ids[1]);
     expect(w.ads).toHaveLength(1);
@@ -520,7 +520,7 @@ describe('classifieds dynamic synthetic', () => {
     const a1 = seedAd(w, { kind: 'listing', status: 'pending' });
     seedAd(w, { kind: null });
     const err = await s
-      .updateAd(String(a1.id), U('user-a'), { adType: 'موبايلات' } as never)
+      .updateAd(String(a1.id), U('user-a'), { adType: 'موبايلات' })
       .then(
         () => null,
         (e: unknown) => e,
@@ -718,7 +718,7 @@ describe('classifieds dynamic synthetic', () => {
     await expect(
       assertReplay(
         mine,
-        { id: 'owner-1', role: 'admin' } as unknown as AuthedUser,
+        { id: 'owner-1', role: 'admin' } as AuthedUser,
         { titleAr: 'شقة للبيع في ديرب', kind: 'listing' },
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -770,7 +770,7 @@ describe('classifieds dynamic synthetic', () => {
     ]);
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
     const ids = results.map(
-      (r) => ((r as PromiseFulfilledResult<Row>).value as Row).id,
+      (r) => ((r as PromiseFulfilledResult<Row>).value).id,
     );
     expect(ids[0]).toBe(ids[1]);
     expect(w.ads).toHaveLength(1);

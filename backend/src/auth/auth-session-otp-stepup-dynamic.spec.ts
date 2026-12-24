@@ -194,11 +194,11 @@ function world(
     sessions as never,
     refreshTokens as never,
     notifications as never,
-    undefined as never,
+    undefined,
     new Repo() as never,
-    undefined as never,
-    undefined as never,
-    undefined as never,
+    undefined,
+    undefined,
+    undefined,
     new Repo() as never,
   );
   return { svc, users, otps, sessions, refreshTokens, audit, mailer };
@@ -292,25 +292,25 @@ describe('enumeration: OTP verify/reset must not reveal live-code/account existe
         {
           email: `ghost-${uniq()}@example.invalid`,
           password: 'WrongPass2026!z',
-        } as never,
+        },
         { ip: `10.0.0.${(seq % 200) + 1}` },
       ),
     );
     const r = await errOf(
       w.svc.loginEmail(
-        { email: u.email, password: 'WrongPass2026!z' } as never,
+        { email: u.email, password: 'WrongPass2026!z' },
         { ip: `10.0.1.${(seq % 200) + 1}` },
       ),
     );
     expect(r).toEqual(g);
     const gp = await errOf(
       w.svc.login(
-        { phone: '01099997777', password: 'WrongPass2026!z' } as never,
+        { phone: '01099997777', password: 'WrongPass2026!z' },
         { ip: `10.0.2.${(seq % 200) + 1}` },
       ),
     );
     const rp = await errOf(
-      w.svc.login({ phone: u.phone, password: 'WrongPass2026!z' } as never, {
+      w.svc.login({ phone: u.phone, password: 'WrongPass2026!z' }, {
         ip: `10.0.3.${(seq % 200) + 1}`,
       }),
     );
@@ -585,13 +585,13 @@ describe('step-up', () => {
     ).toBe(403);
     expect(dev.revokedAt).toBeNull();
     expect(
-      (await errOf(ctl.impersonate(me, { employeeId: 'not-a-uuid' } as never)))
+      (await errOf(ctl.impersonate(me, { employeeId: 'not-a-uuid' })))
         .status,
     ).toBe(403);
     stale.authTimeAt = new Date();
     const r: any = await ctl.revokeAllSessions(me, {
       exceptCurrent: true,
-    } as never);
+    });
     expect(r.revoked).toBe(true);
     expect(dev.revokedAt).toBeTruthy();
     expect(stale.revokedAt).toBeNull();

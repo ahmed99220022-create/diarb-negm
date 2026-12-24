@@ -192,7 +192,7 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
       { id: CUSTOMER } as never,
       {
         items: [{ productId: PRODUCT_ID, quantity: 1 }],
-      } as never,
+      },
     );
     expect(product.stock).toBe(2);
     expect(sent).toHaveLength(1);
@@ -211,7 +211,7 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
       { id: CUSTOMER } as never,
       {
         items: [{ productId: PRODUCT_ID, quantity: 3 }],
-      } as never,
+      },
     );
     expect(product.stock).toBe(0);
     const stamped = new Date(product.lastStockoutAt as Date).getTime();
@@ -235,7 +235,7 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
       { id: CUSTOMER } as never,
       {
         items: [{ productId: PRODUCT_ID, quantity: 2 }],
-      } as never,
+      },
     );
     expect(product.stock).toBe(6);
     expect(sent).toHaveLength(0);

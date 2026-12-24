@@ -416,7 +416,7 @@ describe('adv8 P2-11: seeker name bound to account', () => {
         name: 'اسم شخص آخر',
         specialization: 'كهرباء',
         phone: '01012345678',
-      } as never,
+      },
     )) as { name: string };
     expect(out.name).toBe('الاسم الحقيقي');
     expect(seekers[0].name).toBe('الاسم الحقيقي');

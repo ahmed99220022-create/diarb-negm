@@ -18,7 +18,7 @@ import { AuditLog, User } from './entities';
 import type { AuthedUser } from './common';
 
 const authed = (id: string): AuthedUser =>
-  ({ id, sub: id, phone: null, role: 'customer', sid: 's1' }) as AuthedUser;
+  ({ id, sub: id, phone: null, role: 'customer', sid: 's1' });
 
 describe('adv7 P2-1: legacy refusal audit is capped, evidence kept', () => {
   function setup() {

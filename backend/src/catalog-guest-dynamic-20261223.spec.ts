@@ -390,7 +390,7 @@ describe('catalog guest dynamic synthetic', () => {
           categoryId: 'cat-1',
           price,
           stock: 1,
-        } as never),
+        }),
       ).rejects.toThrow(/أكبر من صفر/);
     }
     expect(saved).toHaveLength(0);
@@ -403,7 +403,7 @@ describe('catalog guest dynamic synthetic', () => {
       categoryId: 'cat-1',
       price: 10,
       stock: 1,
-    } as never)) as Row;
+    })) as Row;
     expect(String(a.imageUrl)).toContain('data:image/svg+xml');
     const b = (await svc.createProduct(NORMAL_V, 'owner-normal', {
       nameAr: 'منتج بصورة',
@@ -411,7 +411,7 @@ describe('catalog guest dynamic synthetic', () => {
       price: 10,
       stock: 1,
       imageUrl: 'https://example.com/own.jpg',
-    } as never)) as Row;
+    })) as Row;
     expect(b.imageUrl).toBe('https://example.com/own.jpg');
   });
 

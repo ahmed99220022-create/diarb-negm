@@ -9049,7 +9049,7 @@ export class CommerceService {
         const claim = await tx.update(
           Order,
           { id: o.id, status: statusBefore },
-          { status: status as Order['status'] },
+          { status: status },
         );
         if (!claim.affected)
           throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
@@ -32098,7 +32098,7 @@ export class CommerceService {
         ...[-1, 0, 1].map(
           (off) => `booking:${r!.id}:${shiftDateStr(newDate, off)}`,
         ),
-        ...(r!.type === 'salon' || r!.type === 'lesson'
+        ...(r.type === 'salon' || r.type === 'lesson'
           ? [-1, 0, 1].map(
               (off) => `lesson:${r!.vendorId}:${shiftDateStr(newDate, off)}`,
             )

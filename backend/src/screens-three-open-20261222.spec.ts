@@ -146,9 +146,9 @@ describe('guest add-to-cart: per-business products fetch', () => {
     };
     g.view = { page: 'biz', biz: biz.id, cat: 'food' };
     g.window = g;
-    delete (g as G).__dnBp;
-    delete (g as G).__dnProductsFailed;
-    delete (g as G).__dnProductsPending;
+    delete (g).__dnBp;
+    delete (g).__dnProductsFailed;
+    delete (g).__dnProductsPending;
     g.bizOf = () => biz;
     g.catOf = () => ({
       id: 'food',

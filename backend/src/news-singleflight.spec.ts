@@ -60,7 +60,7 @@ function harness() {
       headers: {},
     };
     const res = new MockRes();
-    mw(req as never, res as never, () => {
+    mw(req, res, () => {
       // Count GET leaders only — mutations are not single-flight.
       if (method === 'GET') {
         concurrent++;

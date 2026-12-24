@@ -295,7 +295,7 @@ describe('P2-5 ledger attribution', () => {
     expect(refund?.courierId).toBe('c1');
   });
   it('booking receipt survives vendor filter via resource vendor', async () => {
-    const led = await build().ledger(owner, { vendorId: 'v1' } as never);
+    const led = await build().ledger(owner, { vendorId: 'v1' });
     const receipt = led.items.find((i) => i.kind === 'receipt');
     expect(receipt?.vendorId).toBe('v1');
   });

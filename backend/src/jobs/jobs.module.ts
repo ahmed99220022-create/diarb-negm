@@ -1106,7 +1106,7 @@ export class JobsService {
     };
     // Pre-check on the read row (fast 400); the authoritative check
     // runs again on the locked row inside the transaction.
-    assertNotExpiredOpen({ ...j, ...patch } as Job);
+    assertNotExpiredOpen({ ...j, ...patch });
     // adv7 P2-2: full-row save of the stale read resurrected a
     // concurrently deleted job. Lock the row, re-read, apply the
     // edited fields onto the locked row; gone = 404.
@@ -1150,9 +1150,9 @@ export class JobsService {
     } else if (typeof this.jobs.update === 'function') {
       const upd = await this.jobs.update({ id }, patch);
       if (!upd.affected) throw new NotFoundException('الوظيفة غير موجودة');
-      savedJob = { ...j, ...patch } as Job;
+      savedJob = { ...j, ...patch };
     } else {
-      savedJob = await this.jobs.save({ ...j, ...patch } as Job);
+      savedJob = await this.jobs.save({ ...j, ...patch });
     }
     // Sections audit: an owner edit to a vendor's job was silent.
     if (v && v.ownerId !== user.id) {

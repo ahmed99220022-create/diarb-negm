@@ -221,7 +221,7 @@ describe('guest vendor read (dynamic synthetic)', () => {
     expect(out.paymentDetails).toEqual({});
   });
   it('publicVendor direct: guest phone null', () => {
-    const out: any = publicVendor(vendorRow() as any, false);
+    const out: any = publicVendor(vendorRow(), false);
     expect(out.phone).toBeNull();
     expect(JSON.stringify(out)).not.toContain(SECRET_WALLET);
   });

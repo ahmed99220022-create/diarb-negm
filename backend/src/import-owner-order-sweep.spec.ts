@@ -127,21 +127,21 @@ describe('catalog products/import owner-before-fingerprint', () => {
     const { ctrl } = makeCatalog();
     await expect(
       status(() =>
-        ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {} as never),
+        ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {}),
       ),
     ).resolves.toBe(403);
     await expect(
       status(() =>
         ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {
           fingerprint: 'not-hex',
-        } as never),
+        }),
       ),
     ).resolves.toBe(403);
     await expect(
       status(() =>
         ctrl.previewImport(VENDOR_ID, asUser(STRANGER), FILE, {
           mapping: '{bad json',
-        } as never),
+        }),
       ),
     ).resolves.toBe(403);
   });
@@ -149,26 +149,26 @@ describe('catalog products/import owner-before-fingerprint', () => {
     const { ctrl } = makeCatalog();
     await expect(
       status(() =>
-        ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {} as never),
+        ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {}),
       ),
     ).resolves.toBe(400);
     await expect(
       status(() =>
         ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {
           fingerprint: 'not-hex',
-        } as never),
+        }),
       ),
     ).resolves.toBe(400);
     const preview = (await ctrl.previewImport(
       VENDOR_ID,
       asUser(OWNER),
       FILE,
-      {} as never,
+      {},
     )) as { fingerprint: string };
     const out = (await ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {
       fingerprint: preview.fingerprint,
       idempotencyKey: 'sweep-idem-1',
-    } as never)) as { createdCount: number };
+    })) as { createdCount: number };
     expect(out.createdCount).toBe(1);
   });
   it('import/undo + latest: non-owner 403 before batch validation, owner missing batch 400', async () => {

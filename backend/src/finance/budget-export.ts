@@ -277,16 +277,16 @@ export function reportExportRows(
   // unbucketed / excess refund / unknown-paid flags are shown when
   // present, never silently dropped from the file.
   if ((t.holdUnknownMethod ?? 0) > 0)
-    rows.push(['معلَّق غير معروف الطريقة', fmtMoney(t.holdUnknownMethod!)]);
+    rows.push(['معلَّق غير معروف الطريقة', fmtMoney(t.holdUnknownMethod)]);
   if ((t.depositSurplusLiability ?? 0) > 0)
     rows.push([
       'فائض عربون مستحق للعميل',
-      fmtMoney(t.depositSurplusLiability!),
+      fmtMoney(t.depositSurplusLiability),
     ]);
   if ((t.unbucketedBalance ?? 0) > 0)
-    rows.push(['رصيد غير مصنّف', fmtMoney(t.unbucketedBalance!)]);
+    rows.push(['رصيد غير مصنّف', fmtMoney(t.unbucketedBalance)]);
   if ((t.excessRefund ?? 0) > 0)
-    rows.push(['استرداد زائد عن المدفوع', fmtMoney(t.excessRefund!)]);
+    rows.push(['استرداد زائد عن المدفوع', fmtMoney(t.excessRefund)]);
   if ((t.paidUnknownCount ?? 0) > 0)
     rows.push(['سطور مدفوعها غير معروف', t.paidUnknownCount!]);
   if ((t.moneyExceptionCount ?? 0) > 0)
