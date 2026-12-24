@@ -598,12 +598,21 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
       },
     );
     expect(selfSuspend.status).toBe(403);
+    // Employee-record deletion is legacy-high owner-only execution:
+    // staff is refused 403 before the active-record 409 ever runs;
+    // the owner himself still gets the 409 protection.
     const delActive = await req(
       'DELETE',
       `/admin/employees/${colRec.body.id}`,
       staff.token,
     );
-    expect(delActive.status).toBe(409);
+    expect(delActive.status).toBe(403);
+    const delActiveOwner = await req(
+      'DELETE',
+      `/admin/employees/${colRec.body.id}`,
+      admin,
+    );
+    expect(delActiveOwner.status).toBe(409);
     // ومنح موظف تاجر (vendors.manage معاه) = مرفوض: التاجر بس لموظفيه.
     const vOwner = await freshCustomer('صاحب نشاط منصة صلاحيات اختبار');
     const vendor = await makeVendor(

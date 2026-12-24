@@ -1292,6 +1292,17 @@ export class OpsService {
     }
     throw new ForbiddenException('النشاط ده مش بتاعك');
   }
+  /** Grant/revoke paths: owner-only FIRST with the grant message —
+   *  vendorOrAdmin's generic 403 must not mask Ahmed's rule that
+   *  only the activity owner grants team permissions. */
+  private async vendorGrantOwnerOnly(vendorId: string, user: AuthedUser) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    assertActivityOwnerOnly(v, user);
+    return v;
+  }
   /** Coverage P1-7: badge paths 404 on a nonexistent vendor
    *  instead of minting orphan verification/violation rows. */
   private async assertBadgeVendorExists(vendorId: string): Promise<Vendor> {
@@ -3003,8 +3014,7 @@ export class OpsService {
     user: AuthedUser,
     dto: unknown,
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: timed permission grant
     assertActivityNotFrozen(teamVendor);
     if (!UUID_RE.test(memberId))
@@ -3091,8 +3101,7 @@ export class OpsService {
     windowId: string,
     user: AuthedUser,
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: timed permission revoke
     assertActivityNotFrozen(teamVendor);
     if (!UUID_RE.test(memberId))
@@ -3178,8 +3187,7 @@ export class OpsService {
     members?: VendorTeamMember[],
     opts: { preview?: boolean } = {},
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     if (!file?.buffer?.length) {
       throw new BadRequestException(
         'اختر ملف Excel ‏(.xlsx) أو CSV فيه تعديلات الصلاحيات الأول.',
@@ -3313,8 +3321,7 @@ export class OpsService {
   }
 
   async permissionsImportTemplate(vendorId: string, user: AuthedUser) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     return buildPermissionsTemplateXlsx();
   }
 
@@ -3324,8 +3331,7 @@ export class OpsService {
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     fingerprint?: string,
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     if (!fingerprint || !/^[0-9a-f]{64}$/.test(fingerprint)) {
       throw new BadRequestException(
         'اعمل معاينة لملف الصلاحيات الأول وراجع كل تغيير، وبعدين طبّق من شاشة المعاينة.',
@@ -3499,8 +3505,7 @@ export class OpsService {
     return scopes;
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
     // فكرة 2 (توضيحات أحمد 2026-12-10): مفيش إضافة لفريق نشاط من
@@ -3524,7 +3529,12 @@ export class OpsService {
     user: AuthedUser,
     rawDto: UpdateTeamMemberDto,
   ) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
+    const teamVendor = await this.vendors.findOne({
+      where: { id: vendorId },
+    });
+    if (!teamVendor) throw new NotFoundException('النشاط غير موجود');
     // Emergency delegation (R6): a non-owner may edit a member ONLY
     // as an ACTIVE emergency delegate (owner-granted, named
     // resources, <=72h, vendor_team.manage effective) and then only
@@ -3985,8 +3995,7 @@ export class OpsService {
       : view;
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
-    const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team member removal (permission revoke)
     // Coverage P2-10: removal is a security-reducing revoke —
     // allowed during a freeze so a compromised member can be cut

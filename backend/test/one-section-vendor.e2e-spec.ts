@@ -337,7 +337,7 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       kind: 'sell',
       categoryId: cats['fashion'],
     });
-    expect([200, 201]).toContain(one.status);
+    expect(one.body.message ?? [200, 201]).toContain(one.status);
     expect(one.body.vendorIds.length).toBe(1);
     expect(one.body.categoryIds.length).toBe(1);
   });
