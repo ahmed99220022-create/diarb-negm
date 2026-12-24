@@ -28525,7 +28525,8 @@ export class CommerceService {
             },
             { sessionIndex: i, packageSessions: sessions },
           );
-          if (i === 0 && dto.idempotencyKey && typeof one.id === 'string') {
+          const oneId = (one as { id?: unknown }).id;
+          if (i === 0 && dto.idempotencyKey && typeof oneId === 'string') {
             // D24-10: atomic shape claim BEFORE extra sessions and
             // before `one` joins createdSessions, so a losing
             // concurrent create 409s and its rollback cannot cancel
@@ -28540,7 +28541,7 @@ export class CommerceService {
                 await this.idem.save(
                   this.idem.create({
                     kind: 'booking_create',
-                    orderId: one.id,
+                    orderId: oneId,
                     idempotencyKey: packageClaimIdempotencyKey(pkgIdemKey),
                     actorId: user.id,
                     amount: sessions,
