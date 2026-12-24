@@ -96,6 +96,22 @@ jobs:
     name: Unit (jest, backend/src)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Postgres service: returning-sweep's real-PG proof must RUN
+    # (any skipped unit test fails this job).
+    services:
+      postgres:
+        image: postgres:16@sha256:ecbbbb0453093dc78b6b392958709fe7a7c631c1e860f0123ef4938c2c5246ea
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     defaults:
       run:
         working-directory: backend
@@ -114,6 +130,8 @@ jobs:
       - name: Typecheck + build
         run: npm run build
       - name: Unit tests
+        env:
+          RET_SWEEP_TEST_DB_URL: postgres://diarbnegm:ci-fake-pg-password@127.0.0.1:5432/postgres
         run: >-
           NODE_OPTIONS='--max-old-space-size=4096'
           ./node_modules/.bin/jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0

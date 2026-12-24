@@ -29772,7 +29772,7 @@ if(!dnCatalogReady()) h += dnCatalogStateHTML('جاري تحميل الأنشط�
 h += '<div class="grid cat-grid">';
 enabledCats.forEach(function(c){
   h += '<div style="position:relative">'+catCardHTML(c)
-    + '<button title="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+escU(c.name)+'" onclick="toggleFavCat(\''+escJs(c.id)+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+((S.favCats||[]).indexOf(c.id)>-1?'#ffd34d':'rgba(255,255,255,.9)')+'">'+((S.favCats||[]).indexOf(c.id)>-1?'★':'☆')+'</button></div>';
+    + '<button title="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(c.name)+'" onclick="toggleFavCat(\''+escJs(c.id)+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+((S.favCats||[]).indexOf(c.id)>-1?'#ffd34d':'rgba(255,255,255,.9)')+'">'+((S.favCats||[]).indexOf(c.id)>-1?'★':'☆')+'</button></div>';
  });
 h += '</div>';
  }

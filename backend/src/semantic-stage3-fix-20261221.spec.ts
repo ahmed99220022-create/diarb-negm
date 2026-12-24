@@ -70,6 +70,10 @@ function makeSvc(existing: WaitRow[], opts?: { txThrows?: unknown }) {
           id: where.id,
           vendorId: VENDOR_ID,
           isActive: true,
+          // Waitlist now enforces resource-type/section binding:
+          // a doctor resource under the clinics category.
+          type: 'doctor',
+          nameAr: 'دكتور',
         }),
       ),
     },

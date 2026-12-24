@@ -79,6 +79,7 @@ type OpsSvc = Omit<
   | 'adReceipts'
   | 'assertOwner'
   | 'requireActiveEmployee'
+  | 'requireEmployeeAnyStatus'
   | 'employeeDisplayName'
   | 'empCommRates'
   | 'empCommPayments'
@@ -103,6 +104,11 @@ type OpsSvc = Omit<
   adReceipts: RepoStub;
   assertOwner: () => Promise<undefined>;
   requireActiveEmployee: () => Promise<{
+    id: string;
+    userId: string;
+    accountStatus: string;
+  }>;
+  requireEmployeeAnyStatus: () => Promise<{
     id: string;
     userId: string;
     accountStatus: string;
@@ -208,6 +214,7 @@ describe('sections audit — badge workflow notifies', () => {
       find: () => Promise.resolve([]),
     };
     svc.tickets = { count: () => Promise.resolve(0) };
+    svc.docs = { find: () => Promise.resolve([]) };
     svc.violations = {
       create: (x: Record<string, unknown>) => x,
       save: (x: Record<string, unknown>) => Promise.resolve(x),
@@ -248,6 +255,7 @@ describe('sections audit — badge workflow notifies', () => {
     svc.vendorOrAdmin = () => Promise.resolve(vendor);
     svc.team = { findOne: () => Promise.resolve(null) };
     svc.docs = {
+      find: () => Promise.resolve([]),
       create: (x: Record<string, unknown>) => x,
       save: (x: Record<string, unknown>) => Promise.resolve({ ...x, id: 'd1' }),
     };
@@ -260,7 +268,9 @@ describe('sections audit — badge workflow notifies', () => {
       VID,
       { id: OWNER, role: 'customer' } as AuthedUser,
       {
-        docType: 'بطاقة',
+        // Required types (بطاقة) now need a real uploaded file;
+        // shop_photo exercises the same submit-notify path.
+        docType: 'صورة النشاط',
       },
     );
     expect(svc.notifyAdmins).toHaveBeenCalledWith(
@@ -362,6 +372,7 @@ describe('sections audit — ticket reopen / ad edit-delete / employee commissio
         userId: 'emp-user1',
         accountStatus: 'active',
       });
+    svc.requireEmployeeAnyStatus = svc.requireActiveEmployee;
     svc.employeeDisplayName = () => Promise.resolve('موظف');
     svc.empCommRates = {
       create: (x: Record<string, unknown>) => x,

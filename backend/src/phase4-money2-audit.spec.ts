@@ -52,6 +52,15 @@ type OpsSvc = Omit<
     remove: jest.MockedFunction<(rows: unknown[]) => Promise<undefined>>;
   };
   isFreeListing: () => Promise<boolean>;
+  categories: {
+    find: () => Promise<unknown[]>;
+    findOne: () => Promise<null>;
+  };
+  users: { findOne: () => Promise<{ id: string; canAds: boolean }> };
+  audit: {
+    create: (x: unknown) => unknown;
+    save: (x: unknown) => Promise<unknown>;
+  };
   ds: unknown;
   log: () => Promise<undefined>;
   vendors: { findOne: () => Promise<null> };
@@ -184,6 +193,19 @@ function adSvc(
     }),
   };
   svc.log = () => Promise.resolve(undefined);
+  // reviewAd now reads categories (dead-section gate + free-two
+  // marker), creator canAds, and writes audit rows in the ad tx.
+  svc.categories = {
+    find: () => Promise.resolve([]),
+    findOne: () => Promise.resolve(null),
+  };
+  svc.users = {
+    findOne: () => Promise.resolve({ id: 'u9', canAds: true }),
+  };
+  svc.audit = {
+    create: (x: unknown) => x,
+    save: (x: unknown) => Promise.resolve(x),
+  };
   svc.vendors = { findOne: () => Promise.resolve(null) };
   svc.notify = () => Promise.resolve(undefined);
   return svc;
