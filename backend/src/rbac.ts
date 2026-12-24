@@ -2065,8 +2065,7 @@ export async function delegationOwnerId(
   ds: DataSource | EntityManager,
   row: TeamRowLike & { vendorId: string },
 ): Promise<string | null | undefined> {
-  if (!normalizeEmergencyDelegation(row.emergencyDelegation))
-    return undefined;
+  if (!normalizeEmergencyDelegation(row.emergencyDelegation)) return undefined;
   try {
     const vendor = await ds
       .getRepository(Vendor)
@@ -2117,11 +2116,7 @@ export async function effectiveTeamPermissionsWithToggles(
 ): Promise<string[]> {
   if (!row || !teamMembershipActive(row)) return [];
   const base = new Set(
-    effectiveTeamPermissions(
-      row,
-      undefined,
-      await delegationOwnerId(ds, row),
-    ),
+    effectiveTeamPermissions(row, undefined, await delegationOwnerId(ds, row)),
   );
   let rows: OptionToggleRow[] = [];
   try {

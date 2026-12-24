@@ -1554,8 +1554,7 @@ export class CardGatewayService {
     }
     if (
       !vendorId &&
-      (session.purpose === 'subscription' ||
-        session.purpose === 'commission')
+      (session.purpose === 'subscription' || session.purpose === 'commission')
     ) {
       // Legacy session without metadata.vendorId: the receipt row
       // names the vendor. Missing receipt/vendor = unresolved =

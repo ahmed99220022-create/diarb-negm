@@ -979,9 +979,7 @@ export class AuthService {
         })
       : [];
     const teamVendorName = new Map(teamVendors.map((v) => [v.id, v.nameAr]));
-    const teamVendorOwner = new Map(
-      teamVendors.map((v) => [v.id, v.ownerId]),
-    );
+    const teamVendorOwner = new Map(teamVendors.map((v) => [v.id, v.ownerId]));
     const isOwner = user?.role === 'admin';
     // Phase1A.2: resolve the scoped-merchant-employee activity.
     let scopeVendorId: string | null = null;

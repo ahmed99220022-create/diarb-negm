@@ -450,18 +450,24 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
   // stays 'ALL'; a column list (SELECT (col)) counts as its verb;
   // REVOKE GRANT OPTION FOR x revokes no privilege itself ([]).
   // Unparseable grant shapes fail closed as ['ALL'].
-  const parsePrivileges = (text: string, verb: 'GRANT' | 'REVOKE'): string[] => {
-    const m = new RegExp(
-      `\\b${verb}\\b([\\s\\S]*?)\\bON\\b`,
-      'i',
-    ).exec(text);
+  const parsePrivileges = (
+    text: string,
+    verb: 'GRANT' | 'REVOKE',
+  ): string[] => {
+    const m = new RegExp(`\\b${verb}\\b([\\s\\S]*?)\\bON\\b`, 'i').exec(text);
     if (!m) return verb === 'GRANT' ? ['ALL'] : [];
     let seg = m[1].trim();
     if (/^GRANT\s+OPTION\s+FOR\b/i.test(seg)) return [];
     seg = seg.replace(/\bGRANT\s+OPTION\b/gi, ' ');
     const privs = seg
       .split(',')
-      .map((x) => x.trim().split(/[\s(]+/)[0]?.toUpperCase() ?? '')
+      .map(
+        (x) =>
+          x
+            .trim()
+            .split(/[\s(]+/)[0]
+            ?.toUpperCase() ?? '',
+      )
       .filter((x) => /^[A-Z]+$/.test(x));
     if (!privs.length) return verb === 'GRANT' ? ['ALL'] : [];
     return privs.includes('ALL') ? ['ALL'] : [...new Set(privs)];
@@ -495,14 +501,13 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
       const pos = m.index + m[0].length + part.off;
       if (/^\s*ENABLE\s+ROW\s+LEVEL\s+SECURITY\b/i.test(part.text)) {
         enableEvents.push({ key, pos, kind: 'explicit', qualified: !!m[2] });
-      } else if (
-        /^\s*DISABLE\s+ROW\s+LEVEL\s+SECURITY\b/i.test(part.text)
-      ) {
+      } else if (/^\s*DISABLE\s+ROW\s+LEVEL\s+SECURITY\b/i.test(part.text)) {
         disableEvents.push({ key, pos });
       } else {
-        const owner = /^\s*OWNER\s+TO\s+("?(?:[^"]|"")+"?|[A-Za-z_][A-Za-z0-9_$]*)/i.exec(
-          part.text,
-        );
+        const owner =
+          /^\s*OWNER\s+TO\s+("?(?:[^"]|"")+"?|[A-Za-z_][A-Za-z0-9_$]*)/i.exec(
+            part.text,
+          );
         if (owner) {
           const role = normIdent(owner[1].replace(/^"|"$/g, ''));
           if (API_ROLES.includes(role)) {
@@ -528,7 +533,6 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
     dropEvents.push({ key: resolveKey(m[1], m[2]), pos: m.index });
   }
   const rollbackPos = [...code.matchAll(/\bROLLBACK\b/gi)].map((m) => m.index);
-
 
   // CREATE POLICY / GRANT / REVOKE / DROP POLICY / default-privilege
   // grants, in explicit code or in an EXECUTE template (joinedAll).
@@ -558,7 +562,9 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
         text,
       );
     if (pol) {
-      const cmd = (/\bFOR\s+(ALL|SELECT|INSERT|UPDATE|DELETE)\b/i.exec(text)?.[1] ?? 'ALL').toUpperCase();
+      const cmd = (
+        /\bFOR\s+(ALL|SELECT|INSERT|UPDATE|DELETE)\b/i.exec(text)?.[1] ?? 'ALL'
+      ).toUpperCase();
       const usingFalse = /\bUSING\s*\(\s*false\s*\)/i.test(text);
       const checkFalse = /\bWITH\s+CHECK\s*\(\s*false\s*\)/i.test(text);
       const provablyDeny =
@@ -567,7 +573,9 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
           : cmd === 'INSERT'
             ? checkFalse
             : usingFalse && checkFalse;
-      const toSeg = /\bTO\s+([^;]*?)(?=\bUSING\b|\bWITH\s+CHECK\b|;|$)/i.exec(text);
+      const toSeg = /\bTO\s+([^;]*?)(?=\bUSING\b|\bWITH\s+CHECK\b|;|$)/i.exec(
+        text,
+      );
       const roles = toSeg
         ? /%[Is]/.test(toSeg[1])
           ? [...API_ROLES]
@@ -737,11 +745,12 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
       ).exec(rest);
       const litCreate = new RegExp(`^${QUALIFIED}`, 'iu').exec(rest);
       if (slotCreate) {
-        const schema = slotCreate[1]
-          ? normIdent(slotCreate[1])
-          : defaultSchema;
+        const schema = slotCreate[1] ? normIdent(slotCreate[1]) : defaultSchema;
         const lit = placeholderValue(args[1] ?? '');
-        if (lit !== null && (slotCreate[2] === 'I' || /^[a-z_][a-z0-9_$]*$/.test(lit))) {
+        if (
+          lit !== null &&
+          (slotCreate[2] === 'I' || /^[a-z_][a-z0-9_$]*$/.test(lit))
+        ) {
           hiddenCreates.push({
             key: literalKey(lit, schema),
             pos: execMatch.index,
@@ -774,8 +783,7 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
       // Concat create: 'CREATE TABLE ' || 'foo' || ' (...)' resolves
       // when every piece is a literal; a variable piece is dynamic.
       const pieces = joinedAll.split('\uE002');
-      const varPieces =
-        (stmt.match(/\|\|/g) ?? []).length + 1 - pieces.length;
+      const varPieces = (stmt.match(/\|\|/g) ?? []).length + 1 - pieces.length;
       const concatCreate = new RegExp(
         String.raw`\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${QUALIFIED}`,
         'iu',
@@ -1111,19 +1119,17 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
           // every other exposure must follow the create.
           (x.kind === 'default-grant' || x.pos > pos) &&
           !rollbackPos.some((r) => r > x.pos && (x.pos > pos || r < pos)) &&
-          !(
-            x.kind === 'policy'
-              ? cures.some(
-                  (c) =>
-                    c.kind === 'policy' &&
-                    c.pos > x.pos &&
-                    (c.key === null || c.key === x.key) &&
-                    c.policyName === x.policyName,
-                )
-              : x.roles
-                  .filter((r) => API_ROLES.includes(r))
-                  .every((r) => curedForRole(x, r))
-          ),
+          !(x.kind === 'policy'
+            ? cures.some(
+                (c) =>
+                  c.kind === 'policy' &&
+                  c.pos > x.pos &&
+                  (c.key === null || c.key === x.key) &&
+                  c.policyName === x.policyName,
+              )
+            : x.roles
+                .filter((r) => API_ROLES.includes(r))
+                .every((r) => curedForRole(x, r))),
       );
       const label = key.startsWith('public.')
         ? key.slice('public.'.length)
@@ -1131,7 +1137,8 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
       return {
         key,
         label,
-        coverage: covering && !exposed && !forceUncovered ? covering.kind : null,
+        coverage:
+          covering && !exposed && !forceUncovered ? covering.kind : null,
       };
     });
   return { creates, tempSkipped };

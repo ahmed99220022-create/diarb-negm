@@ -20367,9 +20367,7 @@ export class CommerceService {
           throw new ConflictException('العرض ده اتحسم أصلًا');
         offer.status = 'accepted';
         offer.decidedAt = new Date();
-        let cancelledAll: Awaited<
-          ReturnType<CommerceService['doCancelOrder']>
-        >;
+        let cancelledAll: Awaited<ReturnType<CommerceService['doCancelOrder']>>;
         try {
           cancelledAll = await this.doCancelOrder(
             o,
@@ -24111,9 +24109,7 @@ export class CommerceService {
     ) {
       throw new ForbiddenException(whatAr);
     }
-    if (
-      await this.employeeMayActOnVendor(user, v.id, 'bookings.reschedule')
-    )
+    if (await this.employeeMayActOnVendor(user, v.id, 'bookings.reschedule'))
       return;
     throw new ForbiddenException(whatAr);
   }

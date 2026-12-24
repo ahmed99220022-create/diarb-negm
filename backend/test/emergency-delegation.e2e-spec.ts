@@ -499,9 +499,7 @@ describe('emergency delegation (R6)', () => {
     const after = await req('GET', `/resources/${docB.id}`, owner);
     expect(after.status).toBe(200);
     const windows = (after.body.absenceWindows ?? []) as unknown as ApiBody[];
-    expect(
-      windows.some((w) => String(w.startsAt).startsWith(D)),
-    ).toBe(false);
+    expect(windows.some((w) => String(w.startsAt).startsWith(D))).toBe(false);
   });
 
   it('proposals need customer consent; original fixed; accept audited', async () => {

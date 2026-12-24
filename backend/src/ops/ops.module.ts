@@ -1363,10 +1363,7 @@ export class OpsService {
       patch.revokedAt = new Date();
       patch.revokeReason = 'مستندات التوثيق لم تعد كاملة';
     }
-    await this.verifs.update(
-      { vendorId },
-      patch,
-    );
+    await this.verifs.update({ vendorId }, patch);
     return complete;
   }
   private async refreshCompletedOrders(v: VendorVerification) {
@@ -2826,11 +2823,7 @@ export class OpsService {
     if (delegateView) {
       return rows.map((r) => {
         const scopes: Record<string, string[]> = {};
-        const effScopes = effectiveResourceScopes(
-          r,
-          undefined,
-          vendor.ownerId,
-        );
+        const effScopes = effectiveResourceScopes(r, undefined, vendor.ownerId);
         for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
           const entry = effScopes[code];
           if (entry) scopes[code] = entry;
@@ -2850,9 +2843,7 @@ export class OpsService {
             r,
             undefined,
             vendor.ownerId,
-          ).filter((c) =>
-            DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
-          ),
+          ).filter((c) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
           resourceScopes: scopes,
           status: r.status,
           effectiveStatus: teamRowEffectiveActive(r) ? 'active' : 'inactive',
@@ -5407,8 +5398,7 @@ export class OpsService {
     // ads already consume via their live row above.
     type AuditRow = { resourceId?: unknown; details?: unknown };
     const auditQuery:
-      | ((sql: string, params: unknown[]) => Promise<AuditRow[]>)
-      | null =
+      ((sql: string, params: unknown[]) => Promise<AuditRow[]>) | null =
       mgr && typeof mgr.query === 'function'
         ? (sql: string, params: unknown[]) =>
             mgr.query(sql, params) as Promise<AuditRow[]>
@@ -8069,7 +8059,7 @@ export class OpsService {
       const actor = await this.users.findOne({ where: { id: user.id } });
       if (platformAuthorityLevel(actor) !== 'platform-owner') {
         patch.status = 'pending';
-        (patch).pendingEscalatedAt = null;
+        patch.pendingEscalatedAt = null;
       }
     }
     {
@@ -9073,10 +9063,10 @@ export class OpsService {
     // deleted department.
     if (typeof this.ds?.transaction === 'function') {
       await this.ds.transaction(async (tx) => {
-        const locked = await tx.findOne(
-          this.departments.target,
-          { where: { id }, lock: { mode: 'pessimistic_write' } } as never,
-        );
+        const locked = await tx.findOne(this.departments.target, {
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        } as never);
         if (!locked) throw new NotFoundException('الإدارة غير موجودة');
         const used = await tx.count(Employee, {
           where: { departmentId: id },
@@ -9617,10 +9607,7 @@ export class OpsService {
         { recruitedByEmployeeId: id },
         { recruitedByEmployeeId: null },
       );
-      await empRepo.update(
-        { managerId: id },
-        { managerId: null } as never,
-      );
+      await empRepo.update({ managerId: id }, { managerId: null } as never);
       await empRepo.remove(e as never);
     };
     if (typeof this.ds?.transaction === 'function') {

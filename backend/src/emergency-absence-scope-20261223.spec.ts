@@ -39,9 +39,7 @@ describe('emergency-absence delegate scope (P1 2026-12-23)', () => {
       }),
     };
     // Activity-wide grant check (the old fallback) passes…
-    expect(effectiveTeamPermissions(row, now)).toContain(
-      'bookings.reschedule',
-    );
+    expect(effectiveTeamPermissions(row, now)).toContain('bookings.reschedule');
     // …but the resource scope allows DOC_A and excludes DOC_B, and
     // resources.create carries no scope entry at all (why the old
     // both-codes-must-deny guard never fired for a delegate).

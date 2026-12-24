@@ -589,12 +589,7 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
       1,
       1,
     ],
-    [
-      'R12 temp view exempt',
-      `CREATE TEMP VIEW foo AS SELECT 1;`,
-      0,
-      0,
-    ],
+    ['R12 temp view exempt', `CREATE TEMP VIEW foo AS SELECT 1;`, 0, 0],
     [
       'R13 owner to anon after enable',
       `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; ALTER TABLE foo OWNER TO anon;`,

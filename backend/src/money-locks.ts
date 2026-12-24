@@ -41,7 +41,10 @@ export function commissionPayLockKey(vendorId: string): string {
  *  manager has no query() still get a no-op for a KNOWN vendor
  *  (production always passes a real transaction manager). */
 export async function lockCommissionPay(
-  em: { query?: (sql: string, params?: unknown[]) => Promise<unknown> } | null | undefined,
+  em:
+    | { query?: (sql: string, params?: unknown[]) => Promise<unknown> }
+    | null
+    | undefined,
   vendorIds: string | Array<string | null | undefined> | null | undefined,
 ): Promise<void> {
   const ids = [
@@ -51,8 +54,7 @@ export async function lockCommissionPay(
       ),
     ),
   ].sort();
-  if (ids.length === 0)
-    throw new Error('commission-pay-lock-vendor-missing');
+  if (ids.length === 0) throw new Error('commission-pay-lock-vendor-missing');
   if (!em || typeof em.query !== 'function') return;
   for (const id of ids)
     await em.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
