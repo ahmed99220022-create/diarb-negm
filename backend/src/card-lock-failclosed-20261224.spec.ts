@@ -14,7 +14,7 @@ const card = readFileSync(
 
 describe('lockCommissionPay fail-closed on empty keys', () => {
   it('empty / null / undefined vendor throws, never silent no-lock', async () => {
-    const em = { query: jest.fn(async () => undefined) };
+    const em = { query: jest.fn(() => Promise.resolve(undefined)) };
     await expect(lockCommissionPay(em, '')).rejects.toThrow(
       'commission-pay-lock-vendor-missing',
     );
@@ -30,8 +30,9 @@ describe('lockCommissionPay fail-closed on empty keys', () => {
   it('known vendor locks sorted+deduplicated commission-pay keys', async () => {
     const seen: string[] = [];
     const em = {
-      query: jest.fn(async (_sql: string, params?: unknown[]) => {
+      query: jest.fn((_sql: string, params?: unknown[]) => {
         seen.push(String(params?.[0]));
+        return Promise.resolve();
       }),
     };
     await lockCommissionPay(em, ['v2', 'v1', 'v2']);

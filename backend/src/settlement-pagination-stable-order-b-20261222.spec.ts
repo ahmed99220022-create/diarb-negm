@@ -87,7 +87,7 @@ function makeService() {
   let call = 0;
   const seenOrders: unknown[] = [];
   const settlementsRepo = {
-    find: async (opts: {
+    find: (opts: {
       order?: Record<string, 'ASC' | 'DESC'>;
       take?: number;
       skip?: number;
@@ -112,7 +112,7 @@ function makeService() {
       });
       const skip = opts.skip ?? 0;
       const take = opts.take ?? sorted.length;
-      return sorted.slice(skip, skip + take);
+      return Promise.resolve(sorted.slice(skip, skip + take));
     },
   };
   const svc = new SettlementsService(

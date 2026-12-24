@@ -113,46 +113,55 @@ function makeCatalog(row: any) {
       }
       return qb;
     };
-  qb.getMany = async () => [row];
+  qb.getMany = () => Promise.resolve([row]);
   const genericRepo = {
-    findOne: async () => null,
-    find: async () => [],
-    count: async () => 0,
+    findOne: () => Promise.resolve(null),
+    find: () => Promise.resolve([]),
+    count: () => Promise.resolve(0),
   };
   const ds = {
     getRepository: () => genericRepo,
-    query: async (sql: string) =>
-      String(sql).includes('AS av') ? [{ av: 0, sv: 0, ac: 0, sc: 0 }] : [],
+    query: (sql: string) =>
+      Promise.resolve(
+        String(sql).includes('AS av') ? [{ av: 0, sv: 0, ac: 0, sc: 0 }] : [],
+      ),
   };
   const cats = {
-    findOne: async () => ({ id: CAT, slug: 'restaurants', isActive: true }),
-    find: async () => [{ id: CAT, slug: 'restaurants', isActive: true }],
+    findOne: () =>
+      Promise.resolve({ id: CAT, slug: 'restaurants', isActive: true }),
+    find: () =>
+      Promise.resolve([{ id: CAT, slug: 'restaurants', isActive: true }]),
   };
   const vendors = {
-    findOne: async () => row,
-    find: async () => [],
+    findOne: () => Promise.resolve(row),
+    find: () => Promise.resolve([]),
     createQueryBuilder: () => qb,
   };
   const users = {
-    findOne: async (o: any) => usersById[o?.where?.id] ?? null,
-    find: async () => [],
+    findOne: (o: any) => Promise.resolve(usersById[o?.where?.id] ?? null),
+    find: () => Promise.resolve([]),
   };
-  const subs = { findOne: async () => null, find: async () => [] };
+  const subs = {
+    findOne: () => Promise.resolve(null),
+    find: () => Promise.resolve([]),
+  };
   const people = {
-    subscriptionSummariesFor: async () => ({}),
-    subscriptionSummariesWithContextFor: async () => ({
-      summaries: {},
-      ctx: {
-        owners: new Map([[OWNER, ownerRow]]),
-        subsByVendor: new Map(),
-        plansById: new Map(),
-        catSlugs: new Map([[CAT, 'restaurants']]),
-      },
-    }),
+    subscriptionSummariesFor: () => Promise.resolve({}),
+    subscriptionSummariesWithContextFor: () =>
+      Promise.resolve({
+        summaries: {},
+        ctx: {
+          owners: new Map([[OWNER, ownerRow]]),
+          subsByVendor: new Map(),
+          plansById: new Map(),
+          catSlugs: new Map([[CAT, 'restaurants']]),
+        },
+      }),
   };
   const favorites = {
-    isFavorite: async () => false,
-    favoriteIds: async () => ({ vendors: new Set(), products: new Set() }),
+    isFavorite: () => Promise.resolve(false),
+    favoriteIds: () =>
+      Promise.resolve({ vendors: new Set(), products: new Set() }),
   };
   const args = [
     {},
@@ -387,31 +396,43 @@ const CANDIDATES = [
 ];
 function makePeople() {
   const args: any[] = Array.from({ length: 32 }, () => ({
-    findOne: async () => null,
-    find: async () => [],
+    findOne: () => Promise.resolve(null),
+    find: () => Promise.resolve([]),
   }));
   args[11] = {
-    findOne: async (o: any) =>
-      o?.where?.id === VID
-        ? { id: VID, ownerId: OWNER, status: 'approved', activityFrozen: false }
-        : null,
+    findOne: (o: any) =>
+      Promise.resolve(
+        o?.where?.id === VID
+          ? {
+              id: VID,
+              ownerId: OWNER,
+              status: 'approved',
+              activityFrozen: false,
+            }
+          : null,
+      ),
   };
   args[13] = {
-    findOne: async (o: any) => {
+    findOne: (o: any) => {
       if (o?.where?.phone)
-        return CANDIDATES.find((c) => c.phone === o.where.phone) ?? null;
-      if (o?.where?.id)
-        return (
-          usersById[o.where.id] ??
-          CANDIDATES.find((c) => c.id === o.where.id) ??
-          null
+        return Promise.resolve(
+          CANDIDATES.find((c) => c.phone === o.where.phone) ?? null,
         );
-      return null;
+      if (o?.where?.id)
+        return Promise.resolve(
+          usersById[o.where.id] ??
+            CANDIDATES.find((c) => c.id === o.where.id) ??
+            null,
+        );
+      return Promise.resolve(null);
     },
   };
   args[27] = {
-    getRepository: () => ({ findOne: async () => null, find: async () => [] }),
-    query: async () => [],
+    getRepository: () => ({
+      findOne: () => Promise.resolve(null),
+      find: () => Promise.resolve([]),
+    }),
+    query: () => Promise.resolve([]),
   };
   return new (PeopleService as any)(...args);
 }

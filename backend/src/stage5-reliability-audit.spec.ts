@@ -43,6 +43,7 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
     const store = new Map<string, number>();
     const calls: Array<{ sql: string; key: string }> = [];
     const query = async (sql: string, params: unknown[]) => {
+      await Promise.resolve();
       const key = String(params[0]);
       calls.push({ sql, key });
       if (failOn(sql, key)) throw new Error('db boom');

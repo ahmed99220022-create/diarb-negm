@@ -314,14 +314,15 @@ describe('realtime P1/P2', () => {
     expect(String(got[0].tag)).not.toContain('01001234567');
     sub.unsubscribe();
   });
-  it('bus-delivered signal enters local replay ring', async () => {
+  it('bus-delivered signal enters local replay ring', () => {
     const rt = new RealtimeService();
     let handler: ((e: never) => void) | null = null;
     rt.attachBus({
-      subscribe: async (h: never) => {
+      subscribe: (h: never) => {
         handler = h;
+        return Promise.resolve();
       },
-      publish: async () => undefined,
+      publish: () => Promise.resolve(undefined),
       close: () => undefined,
     });
     handler!({
@@ -336,6 +337,7 @@ describe('realtime P1/P2', () => {
     });
     expect(tags).toContain('bus');
     sub.unsubscribe();
+    return Promise.resolve();
   });
 });
 

@@ -35,16 +35,16 @@ class Repo {
   constructor(seed: Row[] = []) {
     this.rows = seed;
   }
-  async findOne(opts: any = {}) {
+  findOne(opts: any = {}) {
     const where = opts.where ?? {};
     let found = this.rows.filter((r) => matches(r, where));
     if (opts.order?.createdAt === 'DESC')
       found = [...found].sort(
         (a, b) => +new Date(b.createdAt) - +new Date(a.createdAt),
       );
-    return found[0] ?? null;
+    return Promise.resolve(found[0] ?? null);
   }
-  async find(opts: any = {}) {
+  find(opts: any = {}) {
     let found = this.rows.filter((r) => matches(r, opts.where ?? {}));
     if (opts.order?.lastUsedAt === 'DESC')
       found = [...found].sort(
@@ -54,7 +54,7 @@ class Repo {
       found = [...found].sort(
         (a, b) => +new Date(b.createdAt) - +new Date(a.createdAt),
       );
-    return found;
+    return Promise.resolve(found);
   }
   create(x: Row) {
     return {
@@ -65,14 +65,14 @@ class Repo {
       ...x,
     };
   }
-  async save(x: Row) {
+  save(x: Row) {
     if (!x.id) x.id = uuid();
     const i = this.rows.findIndex((r) => r.id === x.id);
     if (i >= 0) this.rows[i] = x;
     else this.rows.push(x);
-    return x;
+    return Promise.resolve(x);
   }
-  async update(criteria: Row, partial: Row) {
+  update(criteria: Row, partial: Row) {
     let affected = 0;
     for (const r of this.rows) {
       if (!matches(r, criteria)) continue;
@@ -81,24 +81,26 @@ class Repo {
       }
       affected++;
     }
-    return { affected };
+    return Promise.resolve({ affected });
   }
-  async increment(criteria: Row, field: string, by: number) {
+  increment(criteria: Row, field: string, by: number) {
     let affected = 0;
     for (const r of this.rows)
       if (matches(r, criteria)) {
         r[field] = (r[field] ?? 0) + by;
         affected++;
       }
-    return { affected };
+    return Promise.resolve({ affected });
   }
-  async count(opts: any = {}) {
-    return this.rows.filter((r) => matches(r, opts.where ?? {})).length;
+  count(opts: any = {}) {
+    return Promise.resolve(
+      this.rows.filter((r) => matches(r, opts.where ?? {})).length,
+    );
   }
-  async delete(criteria: Row) {
+  delete(criteria: Row) {
     const before = this.rows.length;
     this.rows = this.rows.filter((r) => !matches(r, criteria));
-    return { affected: before - this.rows.length };
+    return Promise.resolve({ affected: before - this.rows.length });
   }
 }
 
@@ -175,22 +177,23 @@ function world(
   const notifications = new Repo();
   const mailer = {
     sent: [] as any[],
-    async sendActivationCode(...a: any[]) {
+    sendActivationCode(...a: any[]) {
       this.sent.push(a);
+      return Promise.resolve();
     },
     lastFileCode: () => null,
   };
   const svc = new AuthService(
     users as never,
     otps as never,
-    { findOne: async () => null } as never,
-    { find: async () => [] } as never,
-    { findOne: async () => null } as never,
+    { findOne: () => Promise.resolve(null) } as never,
+    { find: () => Promise.resolve([]) } as never,
+    { findOne: () => Promise.resolve(null) } as never,
     audit as never,
-    { findOne: async () => null } as never,
+    { findOne: () => Promise.resolve(null) } as never,
     { sign: () => 'synthetic-access-token' } as never,
     mailer as never,
-    { find: async () => [] } as never,
+    { find: () => Promise.resolve([]) } as never,
     sessions as never,
     refreshTokens as never,
     notifications as never,
@@ -310,9 +313,12 @@ describe('enumeration: OTP verify/reset must not reveal live-code/account existe
       ),
     );
     const rp = await errOf(
-      w.svc.login({ phone: u.phone, password: 'WrongPass2026!z' }, {
-        ip: `10.0.3.${(seq % 200) + 1}`,
-      }),
+      w.svc.login(
+        { phone: u.phone, password: 'WrongPass2026!z' },
+        {
+          ip: `10.0.3.${(seq % 200) + 1}`,
+        },
+      ),
     );
     expect(rp).toEqual(gp);
   });
@@ -585,8 +591,7 @@ describe('step-up', () => {
     ).toBe(403);
     expect(dev.revokedAt).toBeNull();
     expect(
-      (await errOf(ctl.impersonate(me, { employeeId: 'not-a-uuid' })))
-        .status,
+      (await errOf(ctl.impersonate(me, { employeeId: 'not-a-uuid' }))).status,
     ).toBe(403);
     stale.authTimeAt = new Date();
     const r: any = await ctl.revokeAllSessions(me, {

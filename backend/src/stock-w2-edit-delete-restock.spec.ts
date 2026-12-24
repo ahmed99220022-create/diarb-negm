@@ -34,32 +34,32 @@ function makeStockWatch(product: Row, watcher: Row, sent: Row[]) {
   };
   const category = { id: CATEGORY_ID, slug: 'grocery', isActive: true };
   const watchers = {
-    find: async () => [watcher],
-    update: async (_where: Row, patch: Row) => {
+    find: () => Promise.resolve([watcher]),
+    update: (_where: Row, patch: Row) => {
       Object.assign(watcher, patch);
-      return { affected: 1 };
+      return Promise.resolve({ affected: 1 });
     },
-    save: async (w: Row) => w,
+    save: (w: Row) => Promise.resolve(w),
   };
   const products = {
-    findOne: async () => product,
-    update: async (_where: Row, patch: Row) => {
+    findOne: () => Promise.resolve(product),
+    update: (_where: Row, patch: Row) => {
       Object.assign(product, patch);
-      return { affected: 1 };
+      return Promise.resolve({ affected: 1 });
     },
-    save: async (p: Row) => p,
+    save: (p: Row) => Promise.resolve(p),
   };
   const notifications = {
     create: (x: Row) => x,
-    save: async (x: Row) => {
+    save: (x: Row) => {
       sent.push(x);
-      return x;
+      return Promise.resolve(x);
     },
     // no createQueryBuilder: cooldown read is optional in the service
   };
-  const vendors = { findOne: async () => vendor };
-  const cats = { findOne: async () => category };
-  const push = { sendToUser: async () => undefined };
+  const vendors = { findOne: () => Promise.resolve(vendor) };
+  const cats = { findOne: () => Promise.resolve(category) };
+  const push = { sendToUser: () => Promise.resolve(undefined) };
   return new StockWatchService(
     watchers as never,
     products as never,
@@ -144,40 +144,43 @@ function makeCommerce(product: Row, oldQty: number, sent: Row[], watcher: Row) {
   const category = { id: CATEGORY_ID, slug: 'grocery', isActive: true };
   const tx = {
     findOneOrFail: async (entity: unknown) => {
+      await Promise.resolve();
       if (entity === Order) return order;
       throw new Error('unexpected findOneOrFail');
     },
-    findOne: async (entity: unknown) => {
-      if (entity === Product) return product;
-      return null;
+    findOne: (entity: unknown) => {
+      if (entity === Product) return Promise.resolve(product);
+      return Promise.resolve(null);
     },
-    find: async (entity: unknown) => {
-      if (entity === OrderItem) return [oldItem];
-      return [];
+    find: (entity: unknown) => {
+      if (entity === OrderItem) return Promise.resolve([oldItem]);
+      return Promise.resolve([]);
     },
-    remove: async () => undefined,
+    remove: () => Promise.resolve(undefined),
     create: (_entity: unknown, x: Row) => x,
-    save: async (x: unknown) => x,
+    save: (x: unknown) => Promise.resolve(x),
   };
   const svc = Object.create(CommerceService.prototype) as Record<
     string,
     unknown
   >;
-  svc.orders = { findOne: async () => order };
-  svc.orderItems = { find: async () => [oldItem] };
-  svc.vendors = { findOne: async () => vendor };
-  svc.categories = { findOne: async () => category };
-  svc.people = { assertVendorActivated: async () => undefined };
-  svc.ds = { transaction: async (fn: (t: typeof tx) => unknown) => fn(tx) };
-  svc.audit = { create: (x: Row) => x, save: async (x: Row) => x };
+  svc.orders = { findOne: () => Promise.resolve(order) };
+  svc.orderItems = { find: () => Promise.resolve([oldItem]) };
+  svc.vendors = { findOne: () => Promise.resolve(vendor) };
+  svc.categories = { findOne: () => Promise.resolve(category) };
+  svc.people = { assertVendorActivated: () => Promise.resolve(undefined) };
+  svc.ds = {
+    transaction: async (fn: (t: typeof tx) => unknown) => await fn(tx),
+  };
+  svc.audit = { create: (x: Row) => x, save: (x: Row) => Promise.resolve(x) };
   svc.stockWatch = makeStockWatch(product, watcher, sent);
-  svc.voidPendingPartialOffer = async () => undefined;
-  svc.auditActorName = async () => 'عميل تجريبي';
-  svc.customerNameOf = async () => 'عميل تجريبي';
-  svc.notify = async () => undefined;
-  svc.notifyAdmins = async () => undefined;
-  svc.notifyVendorTeamWithPerm = async () => undefined;
-  svc.getOrder = async () => ({ id: ORDER_ID, total: order.total });
+  svc.voidPendingPartialOffer = () => Promise.resolve(undefined);
+  svc.auditActorName = () => Promise.resolve('عميل تجريبي');
+  svc.customerNameOf = () => Promise.resolve('عميل تجريبي');
+  svc.notify = () => Promise.resolve(undefined);
+  svc.notifyAdmins = () => Promise.resolve(undefined);
+  svc.notifyVendorTeamWithPerm = () => Promise.resolve(undefined);
+  svc.getOrder = () => Promise.resolve({ id: ORDER_ID, total: order.total });
   return svc as unknown as CommerceService;
 }
 
@@ -187,13 +190,9 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
     const watcher = makeWatcher(null);
     const sent: Row[] = [];
     const svc = makeCommerce(product, 3, sent, watcher);
-    await svc.editOrder(
-      ORDER_ID,
-      { id: CUSTOMER } as never,
-      {
-        items: [{ productId: PRODUCT_ID, quantity: 1 }],
-      },
-    );
+    await svc.editOrder(ORDER_ID, { id: CUSTOMER } as never, {
+      items: [{ productId: PRODUCT_ID, quantity: 1 }],
+    });
     expect(product.stock).toBe(2);
     expect(sent).toHaveLength(1);
     expect(sent[0].userId).toBe(WATCHER_USER);
@@ -206,13 +205,9 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
     const watcher = makeWatcher(T0);
     const sent: Row[] = [];
     const svc = makeCommerce(product, 1, sent, watcher);
-    await svc.editOrder(
-      ORDER_ID,
-      { id: CUSTOMER } as never,
-      {
-        items: [{ productId: PRODUCT_ID, quantity: 3 }],
-      },
-    );
+    await svc.editOrder(ORDER_ID, { id: CUSTOMER } as never, {
+      items: [{ productId: PRODUCT_ID, quantity: 3 }],
+    });
     expect(product.stock).toBe(0);
     const stamped = new Date(product.lastStockoutAt as Date).getTime();
     expect(stamped).toBeGreaterThan(T0.getTime());
@@ -230,13 +225,9 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
     const watcher = makeWatcher(null);
     const sent: Row[] = [];
     const svc = makeCommerce(product, 3, sent, watcher);
-    await svc.editOrder(
-      ORDER_ID,
-      { id: CUSTOMER } as never,
-      {
-        items: [{ productId: PRODUCT_ID, quantity: 2 }],
-      },
-    );
+    await svc.editOrder(ORDER_ID, { id: CUSTOMER } as never, {
+      items: [{ productId: PRODUCT_ID, quantity: 2 }],
+    });
     expect(product.stock).toBe(6);
     expect(sent).toHaveLength(0);
     expect(new Date(product.lastStockoutAt as Date).getTime()).toBe(
@@ -268,41 +259,41 @@ describe('W2 — admin deleteUser stock restore notifies other watchers', () => 
     };
     const ownOrder: Row = { id: ORDER_ID, userId: DELETED_USER };
     const genericRepo = (entity: unknown) => ({
-      findOne: async (opts?: { where?: Row }) => {
+      findOne: (opts?: { where?: Row }) => {
         if (entity === User) {
           const id = opts?.where?.id;
-          if (id === OWNER_ID) return owner;
-          if (id === DELETED_USER) return target;
-          return null;
+          if (id === OWNER_ID) return Promise.resolve(owner);
+          if (id === DELETED_USER) return Promise.resolve(target);
+          return Promise.resolve(null);
         }
-        return null;
+        return Promise.resolve(null);
       },
-      find: async (opts?: { where?: Row }) => {
+      find: (opts?: { where?: Row }) => {
         if (entity === Order && opts?.where?.userId === DELETED_USER)
-          return [ownOrder];
-        if (entity === Vendor) return [];
-        return [];
+          return Promise.resolve([ownOrder]);
+        if (entity === Vendor) return Promise.resolve([]);
+        return Promise.resolve([]);
       },
-      count: async () => 0,
-      delete: async () => ({ affected: 0 }),
-      update: async () => ({ affected: 0 }),
+      count: () => Promise.resolve(0),
+      delete: () => Promise.resolve({ affected: 0 }),
+      update: () => Promise.resolve({ affected: 0 }),
       create: (x: Row) => x,
-      save: async (x: Row) => x,
+      save: (x: Row) => Promise.resolve(x),
       createQueryBuilder: () => {
         const qb: Record<string, unknown> = {};
         for (const m of ['update', 'set', 'where', 'andWhere', 'select']) {
           qb[m] = () => qb;
         }
-        qb.execute = async () => ({ affected: 0 });
-        qb.getRawMany = async () => [];
-        qb.getMany = async () => [];
-        qb.getCount = async () => 0;
+        qb.execute = () => Promise.resolve({ affected: 0 });
+        qb.getRawMany = () => Promise.resolve([]);
+        qb.getMany = () => Promise.resolve([]);
+        qb.getCount = () => Promise.resolve(0);
         return qb;
       },
     });
-    const query = async (sql: string, params?: unknown[]) => {
+    const query = (sql: string, params?: unknown[]) => {
       if (sql.includes('FROM auth_sessions')) {
-        return [
+        return Promise.resolve([
           {
             authTimeAt: new Date(),
             stepUpRequired: false,
@@ -312,22 +303,22 @@ describe('W2 — admin deleteUser stock restore notifies other watchers', () => 
             lastUsedAt: new Date(),
             userRole: 'admin',
           },
-        ];
+        ]);
       }
       if (sql.includes('SUM(quantity)')) {
-        return [{ productId: PRODUCT_ID, qty: '3' }];
+        return Promise.resolve([{ productId: PRODUCT_ID, qty: '3' }]);
       }
       if (sql.includes('UPDATE products SET stock')) {
         product.stock = Number(product.stock) + Number(params?.[0] ?? 0);
         // TypeORM pg UPDATE..RETURNING shape: [rows, affected]
-        return [
+        return Promise.resolve([
           [{ stock: product.stock, isAvailable: product.isAvailable }],
           1,
-        ];
+        ]);
       }
-      if (sql.includes('COUNT(*)')) return [{ c: '0' }];
-      if (sql.includes('wallet_ledger')) return [{ bal: 0 }];
-      return [];
+      if (sql.includes('COUNT(*)')) return Promise.resolve([{ c: '0' }]);
+      if (sql.includes('wallet_ledger')) return Promise.resolve([{ bal: 0 }]);
+      return Promise.resolve([]);
     };
     const tx = {
       getRepository: (entity: unknown) => genericRepo(entity),
@@ -336,7 +327,7 @@ describe('W2 — admin deleteUser stock restore notifies other watchers', () => 
     const ds = {
       getRepository: (entity: unknown) => genericRepo(entity),
       query,
-      transaction: async (fn: (t: typeof tx) => unknown) => fn(tx),
+      transaction: async (fn: (t: typeof tx) => unknown) => await fn(tx),
       // no createQueryRunner: platform lock is a no-op in unit fakes
     };
     const svc = Object.create(AdminService.prototype) as Record<
@@ -345,9 +336,9 @@ describe('W2 — admin deleteUser stock restore notifies other watchers', () => 
     >;
     svc.ds = ds;
     svc.users = genericRepo(User);
-    svc.orders = { ...genericRepo(Order), count: async () => 1 };
+    svc.orders = { ...genericRepo(Order), count: () => Promise.resolve(1) };
     svc.bookings = genericRepo(null);
-    svc.audit = { create: (x: Row) => x, save: async (x: Row) => x };
+    svc.audit = { create: (x: Row) => x, save: (x: Row) => Promise.resolve(x) };
     svc.stockWatch = makeStockWatch(product, watcher, sent);
     const admin = svc as unknown as AdminService;
     const actor = { id: OWNER_ID, sid: U(30) } as never;

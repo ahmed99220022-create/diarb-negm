@@ -132,7 +132,7 @@ function makeService() {
         skipN = n;
         return self;
       };
-      self.getMany = async () => {
+      self.getMany = () => {
         const all = clauses.join('\n');
         let rows = [...products];
         if (all.includes('v.status'))
@@ -153,7 +153,7 @@ function makeService() {
             return false;
           });
         rows.sort((a, b) => a.price - b.price);
-        return rows.slice(skipN, skipN + takeN);
+        return Promise.resolve(rows.slice(skipN, skipN + takeN));
       };
       return self;
     },

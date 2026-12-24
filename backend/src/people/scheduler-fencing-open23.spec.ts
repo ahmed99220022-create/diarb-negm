@@ -14,9 +14,10 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function fakeDs(state: { heartbeatFails: boolean }) {
   const runner = {
-    connect: async () => undefined,
-    release: async () => undefined,
+    connect: () => Promise.resolve(undefined),
+    release: () => Promise.resolve(undefined),
     query: async (sql: string) => {
+      await Promise.resolve();
       if (sql.includes('pg_try_advisory_lock')) return [{ locked: true }];
       if (sql.includes('scheduler_fencing_tokens')) return [{ token: 7 }];
       if (sql.includes('pg_advisory_unlock')) return [{ unlocked: true }];
@@ -49,11 +50,11 @@ describe('OPEN-23 fencing P1 — pooled scheduler lock', () => {
     );
     const out = await svc.withDistributedLock(
       't-ok',
-      async (ctx) => {
+      (ctx) => {
         expect(ctx.fencingToken).toBe(7);
         expect(ctx.isCurrent()).toBe(true);
         ctx.assertCurrent();
-        return 'done';
+        return Promise.resolve('done');
       },
       { exclusive: true, heartbeatMs: 10 },
     );

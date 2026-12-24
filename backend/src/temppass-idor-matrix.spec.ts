@@ -217,16 +217,16 @@ function matchWhere(row: Row, where: unknown): boolean {
 function repoFor(name: string) {
   const rows = tables[name] ?? [];
   return {
-    findOne: async (o?: { where?: unknown }) =>
-      rows.find((r) => matchWhere(r, o?.where)) ?? null,
-    find: async (o?: { where?: unknown }) =>
-      rows.filter((r) => matchWhere(r, o?.where)),
-    count: async (o?: { where?: unknown }) =>
-      rows.filter((r) => matchWhere(r, o?.where)).length,
+    findOne: (o?: { where?: unknown }) =>
+      Promise.resolve(rows.find((r) => matchWhere(r, o?.where)) ?? null),
+    find: (o?: { where?: unknown }) =>
+      Promise.resolve(rows.filter((r) => matchWhere(r, o?.where))),
+    count: (o?: { where?: unknown }) =>
+      Promise.resolve(rows.filter((r) => matchWhere(r, o?.where)).length),
     create: (x: Row) => x,
-    save: async (x: Row) => {
+    save: (x: Row) => {
       rows.push(x);
-      return x;
+      return Promise.resolve(x);
     },
   };
 }

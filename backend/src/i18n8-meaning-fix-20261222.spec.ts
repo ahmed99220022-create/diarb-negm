@@ -68,10 +68,12 @@ describe('i18n8 P1-1 stale manual twin masked on customer read', () => {
   it('fetch + match: only a recorded twin still on the row masks', async () => {
     const id = '11111111-1111-4111-8111-111111111111';
     const ds = {
-      query: jest.fn(async () => [
-        { entityId: id, field: 'nameEn', translatedText: 'My Kofta' },
-        { entityId: id, field: 'descriptionEn', translatedText: 'Old desc' },
-      ]),
+      query: jest.fn(() =>
+        Promise.resolve([
+          { entityId: id, field: 'nameEn', translatedText: 'My Kofta' },
+          { entityId: id, field: 'descriptionEn', translatedText: 'Old desc' },
+        ]),
+      ),
     };
     const map = await fetchStaleTranslationFields(ds, 'products', [id]);
     expect(
@@ -82,6 +84,7 @@ describe('i18n8 P1-1 stale manual twin masked on customer read', () => {
     ).toEqual(['nameEn']);
     const broken = {
       query: jest.fn(async () => {
+        await Promise.resolve();
         throw new Error('no table');
       }),
     };
@@ -221,7 +224,8 @@ describe('i18n8 P2-1/P2-5 frontend label once, swap keeps label', () => {
       typeof s === 'boolean' ||
       typeof s === 'bigint'
         ? String(s)
-        : '')
+        : ''
+      )
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/"/g, '&quot;');

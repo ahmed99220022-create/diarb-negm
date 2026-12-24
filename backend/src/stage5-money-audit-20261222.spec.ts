@@ -11,42 +11,39 @@ type Row = Record<string, unknown> & { id: string };
 function fakeRepo(rows: Row[]) {
   return {
     rows,
-    async findOne({ where }: { where: Record<string, unknown> }) {
-      return (
+    findOne({ where }: { where: Record<string, unknown> }) {
+      return Promise.resolve(
         rows.find((r) => Object.entries(where).every(([k, v]) => r[k] === v)) ??
-        null
+          null,
       );
     },
-    async find({ where }: { where?: Record<string, unknown> } = {}) {
-      if (!where) return [...rows];
-      return rows.filter((r) =>
-        Object.entries(where).every(([k, v]) => r[k] === v),
+    find({ where }: { where?: Record<string, unknown> } = {}) {
+      if (!where) return Promise.resolve([...rows]);
+      return Promise.resolve(
+        rows.filter((r) => Object.entries(where).every(([k, v]) => r[k] === v)),
       );
     },
-    async update(
-      where: Record<string, unknown>,
-      patch: Record<string, unknown>,
-    ) {
+    update(where: Record<string, unknown>, patch: Record<string, unknown>) {
       const hit = rows.find((r) =>
         Object.entries(where).every(([k, v]) => r[k] === v),
       );
-      if (!hit) return { affected: 0 };
+      if (!hit) return Promise.resolve({ affected: 0 });
       Object.assign(hit, patch);
-      return { affected: 1 };
+      return Promise.resolve({ affected: 1 });
     },
     create(x: Record<string, unknown>) {
       return { id: `new-${rows.length + 1}`, ...x };
     },
-    async save(x: Row) {
+    save(x: Row) {
       if (!rows.includes(x)) rows.push(x);
-      return x;
+      return Promise.resolve(x);
     },
-    async remove(xs: Row[]) {
+    remove(xs: Row[]) {
       for (const x of xs) {
         const i = rows.indexOf(x);
         if (i >= 0) rows.splice(i, 1);
       }
-      return xs;
+      return Promise.resolve(xs);
     },
   };
 }

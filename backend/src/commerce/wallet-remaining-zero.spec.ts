@@ -41,39 +41,43 @@ function makeSvc(r: Row, remaining: string) {
       update: () => ({
         set: (patch: Row) => ({
           where: () => ({
-            execute: async () => {
+            execute: () => {
               Object.assign(r, patch);
-              return { affected: 1 };
+              return Promise.resolve({ affected: 1 });
             },
           }),
         }),
       }),
     }),
-    findOne: async () => r,
-    find: async () => [],
+    findOne: () => Promise.resolve(r),
+    find: () => Promise.resolve([]),
     create: (_e: unknown, o: Row) => o,
-    save: async (...a: Row[]) => {
+    save: (...a: Row[]) => {
       saved.push(a[a.length - 1]);
-      return a[a.length - 1];
+      return Promise.resolve(a[a.length - 1]);
     },
-    query: async (sql: string) =>
-      sql.includes('SUM(amount)') ? [{ total: remaining, entries: '2' }] : [],
+    query: (sql: string) =>
+      Promise.resolve(
+        sql.includes('SUM(amount)') ? [{ total: remaining, entries: '2' }] : [],
+      ),
     getRepository: () => ({
-      findOne: async () => ({ role: 'admin', email: 'owner@synthetic.test' }),
-      find: async () => [],
+      findOne: () =>
+        Promise.resolve({ role: 'admin', email: 'owner@synthetic.test' }),
+      find: () => Promise.resolve([]),
     }),
   };
   svc.ds = {
     createQueryRunner: () => ({
-      connect: async () => undefined,
-      startTransaction: async () => undefined,
+      connect: () => Promise.resolve(undefined),
+      startTransaction: () => Promise.resolve(undefined),
       manager,
       isTransactionActive: true,
-      commitTransaction: async () => {
+      commitTransaction: () => {
         committed = true;
+        return Promise.resolve();
       },
-      rollbackTransaction: async () => undefined,
-      release: async () => undefined,
+      rollbackTransaction: () => Promise.resolve(undefined),
+      release: () => Promise.resolve(undefined),
     }),
     transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(manager),
     getRepository: manager.getRepository,
@@ -81,51 +85,55 @@ function makeSvc(r: Row, remaining: string) {
     manager,
   };
   svc.refunds = {
-    findOne: async () => r,
-    find: async () => [],
-    update: async (_w: Row, patch: Row) => {
+    findOne: () => Promise.resolve(r),
+    find: () => Promise.resolve([]),
+    update: (_w: Row, patch: Row) => {
       Object.assign(r, patch);
-      return { affected: 1 };
+      return Promise.resolve({ affected: 1 });
     },
   };
   svc.tickets = {
-    findOne: async () => ({
-      id: 't1',
-      status: 'new',
-      disputeKind: 'refund',
-      disputeRefId: RID,
-      createdById: UID,
-      ticketNumber: 'TK-1',
-    }),
-    update: async () => ({ affected: 1 }),
+    findOne: () =>
+      Promise.resolve({
+        id: 't1',
+        status: 'new',
+        disputeKind: 'refund',
+        disputeRefId: RID,
+        createdById: UID,
+        ticketNumber: 'TK-1',
+      }),
+    update: () => Promise.resolve({ affected: 1 }),
   };
-  svc.vendors = { findOne: async () => null };
-  svc.audit = { create: (o: Row) => o, save: async () => undefined };
-  svc.notify = async (_u: string, _k: string, _t: string, body: string) => {
+  svc.vendors = { findOne: () => Promise.resolve(null) };
+  svc.audit = { create: (o: Row) => o, save: () => Promise.resolve(undefined) };
+  svc.notify = (_u: string, _k: string, _t: string, body: string) => {
     notes.push(body);
+    return Promise.resolve();
   };
-  svc.notifyAdmins = async () => undefined;
-  svc.notifyRefundTeam = async () => undefined;
-  svc.notifyVendorOwnerOfSettlement = async (
+  svc.notifyAdmins = () => Promise.resolve(undefined);
+  svc.notifyRefundTeam = () => Promise.resolve(undefined);
+  svc.notifyVendorOwnerOfSettlement = (
     _v: unknown,
     _u: unknown,
     _t: string,
     body: string,
   ) => {
     notes.push(body);
+    return Promise.resolve();
   };
-  svc.merchantNameOf = async () => 'نشاط اصطناعي';
-  svc.customerNameOf = async () => 'عميل اصطناعي';
-  svc.presentRefund = async (x: Row) => x;
-  svc.assertRefundNotSelf = async () => undefined;
-  svc.assertRefundSettlementActor = async () => ({
-    id: VID,
-    ownerId: ADMIN,
-    nameAr: 'نشاط اصطناعي',
-  });
-  svc.assertPayoutProofFreeCrossTable = async () => undefined;
-  svc.assertPlatformDelegate = async () => true;
-  svc.assertDelegateNotParty = async () => undefined;
+  svc.merchantNameOf = () => Promise.resolve('نشاط اصطناعي');
+  svc.customerNameOf = () => Promise.resolve('عميل اصطناعي');
+  svc.presentRefund = (x: Row) => Promise.resolve(x);
+  svc.assertRefundNotSelf = () => Promise.resolve(undefined);
+  svc.assertRefundSettlementActor = () =>
+    Promise.resolve({
+      id: VID,
+      ownerId: ADMIN,
+      nameAr: 'نشاط اصطناعي',
+    });
+  svc.assertPayoutProofFreeCrossTable = () => Promise.resolve(undefined);
+  svc.assertPlatformDelegate = () => Promise.resolve(true);
+  svc.assertDelegateNotParty = () => Promise.resolve(undefined);
   return {
     svc: svc as never as CommerceService &
       Record<string, (...a: never[]) => Promise<unknown>>,
@@ -136,7 +144,7 @@ function makeSvc(r: Row, remaining: string) {
   };
 }
 const debits = (saved: Row[]) =>
-  saved.filter((s) => typeof s.amount === 'number' && (s.amount) < 0);
+  saved.filter((s) => typeof s.amount === 'number' && s.amount < 0);
 
 describe('wallet remaining-zero terminal exit', () => {
   it('confirmRefundReceived remaining=0 settles with no debit', async () => {
@@ -177,11 +185,10 @@ describe('wallet remaining-zero terminal exit', () => {
       receiptNumber: null,
     });
     const { svc, notes } = makeSvc(r, '0.00');
-    await svc.submitPayoutProof(
-      RID,
-      { id: ADMIN, role: 'admin' } as never,
-      { receiptNumber: 'REF999888', payoutMethod: 'instapay' },
-    );
+    await svc.submitPayoutProof(RID, { id: ADMIN, role: 'admin' } as never, {
+      receiptNumber: 'REF999888',
+      payoutMethod: 'instapay',
+    });
     expect(r.status).toBe('settled_wallet');
     expect(r.proofSubmittedAt).toBeNull();
     expect(notes.join(' ')).not.toContain('100');
@@ -198,7 +205,7 @@ describe('wallet remaining-zero terminal exit', () => {
   it('applyWalletCreditTx sweeps remaining=0 approved to settled_wallet', async () => {
     const r = refund({ cashHold: false, proofSubmittedAt: null });
     const { svc, manager } = makeSvc(r, '0.00');
-    (manager as Record<string, unknown>).find = async () => [r];
+    (manager as Record<string, unknown>).find = () => Promise.resolve([r]);
     const applied = await (
       svc as unknown as {
         applyWalletCreditTx: (...a: unknown[]) => Promise<number>;
@@ -221,13 +228,15 @@ describe('wallet remaining capped at amount on write', () => {
   it('applyWalletCreditTx remaining=150 amount=50 spends only 50 and settles', async () => {
     const r = refund({ amount: 50, cashHold: false, proofSubmittedAt: null });
     const { svc, manager, saved } = makeSvc(r, '150.00');
-    (manager as Record<string, unknown>).find = async () => [r];
-    (manager as Record<string, unknown>).query = async (sql: string) =>
-      sql.includes('GROUP BY')
-        ? [{ refundRequestId: RID, bal: '150.00' }]
-        : sql.includes('SUM(amount)')
-          ? [{ total: '150.00', entries: '1' }]
-          : [];
+    (manager as Record<string, unknown>).find = () => Promise.resolve([r]);
+    (manager as Record<string, unknown>).query = (sql: string) =>
+      Promise.resolve(
+        sql.includes('GROUP BY')
+          ? [{ refundRequestId: RID, bal: '150.00' }]
+          : sql.includes('SUM(amount)')
+            ? [{ total: '150.00', entries: '1' }]
+            : [],
+      );
     const applied = await (
       svc as unknown as {
         applyWalletCreditTx: (...a: unknown[]) => Promise<number>;

@@ -118,11 +118,13 @@ describe('coverage-service P2-15 queue/pubsub', () => {
   it('dedupe is scoped by job type; oversized payload rejected', async () => {
     const q = new InProcessQueue();
     const seen: string[] = [];
-    q.register('a', async () => {
+    q.register('a', () => {
       seen.push('a');
+      return Promise.resolve();
     });
-    q.register('b', async () => {
+    q.register('b', () => {
       seen.push('b');
+      return Promise.resolve();
     });
     await q.enqueue('a', {}, { idempotencyKey: 'k1' });
     await q.enqueue('b', {}, { idempotencyKey: 'k1' });

@@ -34,10 +34,11 @@ function makeSvc(workingHours: unknown) {
   };
   const svc: any = Object.create(CommerceService.prototype);
   Object.assign(svc, {
-    vendors: { findOne: async () => vendor },
-    resources: { findOne: async () => doc },
+    vendors: { findOne: () => Promise.resolve(vendor) },
+    resources: { findOne: () => Promise.resolve(doc) },
     categories: {
-      findOne: async () => ({ id: 'cat-1', isActive: true, slug: 'clinics' }),
+      findOne: () =>
+        Promise.resolve({ id: 'cat-1', isActive: true, slug: 'clinics' }),
     },
   });
   return svc;
