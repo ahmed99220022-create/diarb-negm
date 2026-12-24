@@ -59,7 +59,9 @@ describe('capacity-debt: owner reports aggregate in SQL', () => {
       FINANCE.indexOf('async vendorAccount'),
       FINANCE.indexOf('private async resolveFinanceFilters'),
     );
-    expect(seg).toContain("innerJoin('bookable_resources'");
+    // Orphan-booking vendor resolution joins bookable_resources
+    // (multiline .innerJoin( call — pin the join, not its layout).
+    expect(seg).toMatch(/\.innerJoin\(\s*'bookable_resources'/);
     expect(seg).toContain("addGroupBy('p.kind')");
     expect(seg).not.toContain('orderList.filter');
     expect(seg).not.toContain('bookingList.filter');
@@ -122,9 +124,7 @@ describe('capacity-debt: tesseract self-hosted, hash-pinned', () => {
 describe('capacity-debt: frontend size + minify guard', () => {
   it('minify guard allows comment-stripped localhost, forbids new', () => {
     const min = read('tools/minify-frontend.mjs');
-    expect(min).toContain(
-      "count(out, 'localhost') > count(html, 'localhost')",
-    );
+    expect(min).toContain("count(out, 'localhost') > count(html, 'localhost')");
     expect(min).not.toContain('localhost reference count changed');
   });
 
