@@ -1858,7 +1858,10 @@ else:
 s, jvp_after = call("GET", f"/products/{_jvp_id}")
 _stk_after = jvp_after.get("stockAvailable", jvp_after.get("stock"))
 check("F6 deleted order returns its stock", s == 200 and stock_before is not None and _stk_after is not None and float(_stk_after) == stock_before, (stock_before, _stk_after))
-s, del_bk = call("POST", "/bookings", customer, {
+# Seed customer already holds 5 pending-payment bookings by here
+# (intended cap) — scratch bookings use the separate buyer, who
+# holds none, so the delete/cancel checks test their own subject.
+s, del_bk = call("POST", "/bookings", d8c_buyer, {
     "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "16:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
@@ -1905,13 +1908,16 @@ check("F6 the deleted user's business is gone with him", s == 404, b)
 
 
 # F7 — booking cancellation latency (server-side): timed, must be fast
-s, f7_bk = call("POST", "/bookings", customer, {
+s, f7_bk = call("POST", "/bookings", d8c_buyer, {
     "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "17:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
 })
 check("F7 scratch booking created for cancel timing", s in (200, 201) and f7_bk.get("id"), f7_bk)
 _t0 = time.time()
-s, f7_cx = call("POST", f"/bookings/{f7_bk['id']}/cancel", customer)
+if f7_bk.get("id"):
+    s, f7_cx = call("POST", f"/bookings/{f7_bk['id']}/cancel", d8c_buyer)
+else:  # scratch booking failed above: record FAIL, never crash
+    s, f7_cx = 0, {}
 _f7_elapsed = time.time() - _t0
 check("F7 booking cancel is fast server-side (<5s)", s in (200, 201) and f7_cx.get("status") == "cancelled" and _f7_elapsed < 5, f"elapsed={_f7_elapsed:.2f}s status={f7_cx.get('status')}")
 
