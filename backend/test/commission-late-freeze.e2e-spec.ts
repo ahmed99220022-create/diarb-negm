@@ -8,6 +8,10 @@
 //  4) فك التجميد عند الدفع. E2E over HTTP.
 
 import { lettersOnlyName } from './letters-name';
+import {
+  backdateStatement,
+  backdateStatementExtended,
+} from './backdate';
 
 // Typed view of the JSON this spec reads back from the API: every
 // field the assertions below touch, with the type they rely on.
@@ -369,8 +373,9 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
         stmt.id,
       ),
     ).toBe(false);
-    // بعد المهلة (8 أيام): إشعار التأخر لأحمد والموظف معًا.
-    const r = await runReminders(shiftDays(today, 8));
+    // بعد المهلة (backdating 8 أيام): إشعار التأخر للطرفين.
+    await backdateStatement(String(stmt.id), 8);
+    const r = await runReminders(today);
     expect(r.escalated).toBeGreaterThanOrEqual(1);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmt.id),
@@ -420,8 +425,9 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
     expect(
       hasBell(await bells(v.ownerToken), 'commission_extension', v.id),
     ).toBe(true);
-    // عند موعد التأخر القديم (+8): لسه في المهلة الممدودة — تذكير، بلا تصعيد.
-    await runReminders(shiftDays(today, 8));
+    // عند موعد التأخر القديم (كشف من 8 أيام): لسه في المهلة الممدودة.
+    await backdateStatement(String(stmt.id), 8);
+    await runReminders(today);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmt.id),
     ).toBe(false);
@@ -445,8 +451,9 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
       shiftDays(today, 14),
     );
     expect((list.body as unknown as ApiBody[])[0].late).toBe(false);
-    // بعد المهلة الممدودة (+15): التأخر يتصعّد من جديد للطرفين.
-    await runReminders(shiftDays(today, 15));
+    // بعد المهلة الممدودة (backdating): التأخر يتصعّد من جديد.
+    await backdateStatementExtended(String(stmt.id), 1);
+    await runReminders(today);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmt.id),
     ).toBe(true);

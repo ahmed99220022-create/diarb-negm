@@ -3,6 +3,11 @@
 // موافقة «موافق» ثم صلاحيات، اشتراك > 0 موافقة ثم دفع وإيصال و
 // «تم الاستلام» ثم صلاحيات، تجربة بصلاحيات كاملة ثم نفس التدفق،
 // تغيير رسوم بتاريخ تنفيذ، تفويض كامل وحماية تسلسل.
+import {
+  backdatePendingTerms,
+  backdateStatement,
+  backdateVendorTrial,
+} from './backdate';
 // قبل البوابة مفيش صلاحيات تاجر (403). E2E over HTTP.
 
 type ApiRow = {
@@ -778,8 +783,9 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmtId),
     ).toBe(false);
-    // بعد 8 أيام: تصعيد واحد للمالك، والتاجر لسه معتمَد (بلا إيقاف).
-    const r8 = await runReminders(String(shiftDays(String(today), 8)));
+    // بعد 8 أيام (backdating — future sweeps مرفوضة): تصعيد واحد.
+    await backdateStatement(String(stmtId), 8);
+    const r8 = await runReminders(String(today));
     expect(Number(r8.escalated)).toBeGreaterThanOrEqual(1);
     expect(
       hasBell(await bells(admin), 'commission_late_escalation', v.id, stmtId),
@@ -805,7 +811,8 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const stmts2 = await listStatements(v2.id);
     expect(stmts2).toHaveLength(1);
     const stmt2Id = stmts2[0].id;
-    await runReminders(String(shiftDays(String(today), 8)));
+    await backdateStatement(String(stmt2Id), 8);
+    await runReminders(String(today));
     expect(
       hasBell(
         await bells(delegate.token),
@@ -980,10 +987,8 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const p = await tryProduct(ownerTok, pending.id, restCat.id);
     expect([200, 201]).toContain(p.status);
     // انتهاء التجربة (المهمة اليومية بتاريخ بعد النهاية).
-    const after = shiftDays(String(cairoToday()), 4);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: after,
-    });
+    await backdateVendorTrial(String(pending.id), 1);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
     expect([200, 201]).toContain(job.status);
     const a = await activationView(pending.id, ownerTok);
     expect(a.activationState).toBe('paused_terms');
@@ -1034,9 +1039,8 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const ownerTok = await login(owner.phone);
     const p = await tryProduct(ownerTok, pending.id, restCat.id);
     expect([200, 201]).toContain(p.status);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: shiftDays(String(cairoToday()), 3),
-    });
+    await backdateVendorTrial(String(pending.id), 1);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
     expect([200, 201]).toContain(job.status);
     const a = await activationView(pending.id, ownerTok);
     expect(a.activationState).toBe('paused_terms');
@@ -1076,9 +1080,8 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     expect(String(view.subscriptionPaidUntil || '')).toBe(
       addCalMonth(String(eff), 1),
     );
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: eff,
-    });
+    await backdatePendingTerms(String(v.id), 0);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
     expect([200, 201]).toContain(job.status);
     const a = await activationView(v.id, v.ownerToken);
     expect(a.activationState).toBe('active');
@@ -1102,9 +1105,8 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
       },
     );
     expect([200, 201]).toContain(ch.status);
-    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {
-      date: shiftDays(String(eff), 1),
-    });
+    await backdatePendingTerms(String(v.id), 1);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, {});
     expect([200, 201]).toContain(job.status);
     const a = await activationView(v.id, v.ownerToken);
     expect(a.activationState).toBe('paused_terms');
