@@ -244,6 +244,10 @@ describe('CUS-014 forgot/reset password', () => {
       reserveOtpAttempt: jest.Mock<Promise<undefined>, never[]>;
       clearInboxRecencyGate: jest.Mock<Promise<undefined>, never[]>;
       centralRevoke: jest.Mock<Promise<undefined>, never[]>;
+      limiter: {
+        reserve: jest.Mock<Promise<boolean>, never[]>;
+        release: jest.Mock<Promise<undefined>, never[]>;
+      };
       audit: {
         create: (x: Record<string, unknown>) => Record<string, unknown>;
         save: (x: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -267,6 +271,12 @@ describe('CUS-014 forgot/reset password', () => {
     svc.reserveOtpAttempt = jest.fn(() => Promise.resolve(undefined));
     svc.clearInboxRecencyGate = jest.fn(() => Promise.resolve(undefined));
     svc.centralRevoke = jest.fn(() => Promise.resolve(undefined));
+    // NF-03: forgotPassword now reserves the reset-day cap on the
+    // shared limiter before the enumeration pad.
+    svc.limiter = {
+      reserve: jest.fn(() => Promise.resolve(true)),
+      release: jest.fn(() => Promise.resolve(undefined)),
+    };
     svc.audit = {
       create: (x) => x,
       save: (x) => Promise.resolve(x),
@@ -298,6 +308,8 @@ describe('CUS-014 forgot/reset password', () => {
       'a@b.com',
       'password_reset',
       'أ ب ج د',
+      undefined,
+      { skipInboxCap: true },
     );
 
     const ghost = authSvc(null, null);
@@ -313,6 +325,8 @@ describe('CUS-014 forgot/reset password', () => {
     const user: AuthUser = {
       id: 'u1',
       email: 'a@b.com',
+      fullName: 'أ ب ج د',
+      status: 'active',
       passwordHash: 'old',
       mustChangePassword: true,
       emailVerified: false,
