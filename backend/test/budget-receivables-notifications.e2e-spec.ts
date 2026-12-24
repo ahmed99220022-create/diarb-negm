@@ -301,6 +301,29 @@ async function backdateRefund(refundItemId: string, days: number) {
   }
 }
 
+// Boot scheduled finance check already alerted seeded subscription
+// arrears once-per-state; clear only those rows in the TEST db so the
+// manual check under test creates them itself.
+async function clearBootSubscriptionAlerts() {
+  const { Client } = (await import('pg')) as unknown as {
+    Client: PgClientCtor;
+  };
+  const client = new Client({
+    host: process.env.E2E_DB_HOST || '127.0.0.1',
+    port: Number(process.env.E2E_DB_PORT || '5517'),
+    user: process.env.E2E_DB_USER || 'diarbnegm',
+    database: process.env.E2E_DB_NAME || 'diarbnegm_budgetrcn',
+  });
+  await client.connect();
+  try {
+    await client.query(
+      "DELETE FROM receivable_alerts WHERE kind = 'subscription'",
+    );
+  } finally {
+    await client.end();
+  }
+}
+
 describe('budget-receivables-notifications (إشعارات المستحقات)', () => {
   jest.setTimeout(60000);
   let owner = '';
@@ -612,6 +635,14 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     );
     expect(rf1b).toBeTruthy();
     expect(rf1b.status).toBe('overdue');
+
+    // الفحص المجدول عند الإقلاع (runScheduledFinanceChecks) سبق
+    // ونبّه اشتراكات البذرة المتأخرة مرة واحدة لكل حالة، فالفحص
+    // اليدوي الأول مش هيخلقها تاني. نمسح تنبيهات الاشتراك بتاعة
+    // الإقلاع من قاعدة الاختبار بس عشان الفحص اليدوي يخلقها
+    // بنفسه ويتقاس — قاعدة مرة-واحدة-لكل-حالة لسه متغطية بفحص
+    // «فحص ثانٍ فورًا» اللي لازم يرجع صفر.
+    await clearBootSubscriptionAlerts();
 
     // اشتراك push ميت للمالك أخيرًا: لو اتسجل بدري، كل notify
     // للمالك أثناء تجهيز beforeAll (تسجيل مستخدم/طلبات) بيستنى
