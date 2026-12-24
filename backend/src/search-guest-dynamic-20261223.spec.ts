@@ -9,7 +9,7 @@ const STRANGER = '33333333-3333-4333-8333-333333333333';
 const ADMIN = '44444444-4444-4444-8444-444444444444';
 const CAT = '55555555-5555-4555-8555-555555555555';
 const SECRET_WALLET = '01099998888';
-const vendorRow = (over: any = {}) => ({
+const vendorRow = (over: Record<string, unknown> = {}) => ({
   id: VID,
   ownerId: OWNER,
   categoryId: CAT,
@@ -85,16 +85,28 @@ const adminRow = {
   role: 'admin',
   status: 'active',
 };
-const usersById: any = {
+const usersById: Record<string, Record<string, unknown>> = {
   [OWNER]: ownerRow,
   [STRANGER]: strangerRow,
   [ADMIN]: adminRow,
 };
 
-function makeCatalog(row: any) {
+function makeCatalog(row: Record<string, unknown>) {
   const clauses: string[] = [];
-  const params: any[] = [];
-  const qb: any = {};
+  const params: unknown[] = [];
+  interface Qb {
+    andWhere: (...a: unknown[]) => Qb;
+    where: (...a: unknown[]) => Qb;
+    orderBy: (...a: unknown[]) => Qb;
+    addOrderBy: (...a: unknown[]) => Qb;
+    limit: (...a: unknown[]) => Qb;
+    offset: (...a: unknown[]) => Qb;
+    leftJoin: (...a: unknown[]) => Qb;
+    setParameter: (...a: unknown[]) => Qb;
+    setParameters: (...a: unknown[]) => Qb;
+    getMany: () => Promise<Array<Record<string, unknown>>>;
+  }
+  const qb = {} as Qb;
   for (const m of [
     'andWhere',
     'where',
@@ -105,10 +117,10 @@ function makeCatalog(row: any) {
     'leftJoin',
     'setParameter',
     'setParameters',
-  ])
-    qb[m] = (...a: any[]) => {
+  ] as const)
+    qb[m] = (...a: unknown[]) => {
       if (m.includes('Where')) {
-        clauses.push(String(a[0]));
+        clauses.push(typeof a[0] === 'string' ? a[0] : '');
         if (a[1]) params.push(a[1]);
       }
       return qb;
@@ -138,7 +150,8 @@ function makeCatalog(row: any) {
     createQueryBuilder: () => qb,
   };
   const users = {
-    findOne: (o: any) => Promise.resolve(usersById[o?.where?.id] ?? null),
+    findOne: (o: { where?: { id?: string } }) =>
+      Promise.resolve(usersById[o?.where?.id ?? ''] ?? null),
     find: () => Promise.resolve([]),
   };
   const subs = {
@@ -183,7 +196,9 @@ function makeCatalog(row: any) {
   ];
   // positions: push,cats,vendors,products,users,notif,audit,subs,plans,resources,ds,people,uploads,favorites,stockWatch
   args[13] = favorites;
-  const svc = new (CatalogService as any)(...args);
+  const svc = new (
+    CatalogService as unknown as new (...a: unknown[]) => CatalogService
+  )(...args);
   return { svc, clauses, params };
 }
 const PRIVATE_KEYS = [
@@ -210,7 +225,10 @@ const PRIVATE_KEYS = [
 describe('guest vendor read (dynamic synthetic)', () => {
   it('guest: no phone, no private fields, no payment values', async () => {
     const { svc } = makeCatalog(vendorRow());
-    const out: any = await svc.getVendor(VID, undefined);
+    const out = (await svc.getVendor(VID, undefined)) as unknown as Record<
+      string,
+      unknown
+    >;
     expect(out.phone).toBeNull();
     expect(out.phoneVisible).toBe(false);
     for (const k of PRIVATE_KEYS) expect(out).not.toHaveProperty(k);
@@ -229,16 +247,19 @@ describe('guest vendor read (dynamic synthetic)', () => {
     expect(out.paymentDetails).toEqual({});
   });
   it('publicVendor direct: guest phone null', () => {
-    const out: any = publicVendor(vendorRow(), false);
+    const out = publicVendor(
+      vendorRow() as unknown as Parameters<typeof publicVendor>[0],
+      false,
+    ) as unknown as Record<string, unknown>;
     expect(out.phone).toBeNull();
     expect(JSON.stringify(out)).not.toContain(SECRET_WALLET);
   });
   it('signed-in stranger: business phone only, still no private/money', async () => {
     const { svc } = makeCatalog(vendorRow());
-    const out: any = await svc.getVendor(VID, {
+    const out = (await svc.getVendor(VID, {
       id: STRANGER,
       role: 'customer',
-    });
+    })) as unknown as Record<string, unknown>;
     expect(out.phone).toBe('01011112222');
     for (const k of PRIVATE_KEYS) expect(out).not.toHaveProperty(k);
     expect(JSON.stringify(out)).not.toContain(SECRET_WALLET);
@@ -256,18 +277,24 @@ describe('frozen vendor public leak (dynamic synthetic)', () => {
   it('signed-in stranger direct read of frozen vendor is 404 (no phone)', async () => {
     const { svc } = makeCatalog(vendorRow({ activityFrozen: true }));
     await expect(
-      svc.getVendor(VID, { id: STRANGER, role: 'customer' }),
+      svc.getVendor(VID, { id: STRANGER, role: 'customer' } as never),
     ).rejects.toMatchObject({ status: 404 });
   });
   it('owner still reads own frozen vendor (read-only panel)', async () => {
     const { svc } = makeCatalog(vendorRow({ activityFrozen: true }));
-    const out: any = await svc.getVendor(VID, { id: OWNER, role: 'customer' });
+    const out = (await svc.getVendor(VID, {
+      id: OWNER,
+      role: 'customer',
+    } as never)) as unknown as Record<string, unknown>;
     expect(out.id).toBe(VID);
     expect(out.activityFrozen).toBe(true);
   });
   it('admin still reads frozen vendor', async () => {
     const { svc } = makeCatalog(vendorRow({ activityFrozen: true }));
-    const out: any = await svc.getVendor(VID, { id: ADMIN, role: 'admin' });
+    const out = (await svc.getVendor(VID, {
+      id: ADMIN,
+      role: 'admin',
+    } as never)) as unknown as Record<string, unknown>;
     expect(out.id).toBe(VID);
   });
   it('guest list/search SQL excludes frozen vendors', async () => {
@@ -294,7 +321,7 @@ describe('frozen vendor public leak (dynamic synthetic)', () => {
       undefined,
       undefined,
       undefined,
-      { id: STRANGER, role: 'customer' },
+      { id: STRANGER, role: 'customer' } as never,
     );
     expect(clauses.join(' ')).toMatch(/activityFrozen/);
   });
@@ -308,7 +335,7 @@ describe('frozen vendor public leak (dynamic synthetic)', () => {
       undefined,
       undefined,
       undefined,
-      { id: OWNER, role: 'customer' },
+      { id: OWNER, role: 'customer' } as never,
     );
     expect(clauses.join(' ')).not.toMatch(/activityFrozen/);
   });
@@ -342,7 +369,7 @@ describe('catalog search oracles (dynamic synthetic)', () => {
       '0107777',
       undefined,
       undefined,
-      { id: STRANGER, role: 'customer' },
+      { id: STRANGER, role: 'customer' } as never,
     );
     const sql = clauses.join(' ');
     expect(sql).toContain('v.phone');
@@ -350,7 +377,7 @@ describe('catalog search oracles (dynamic synthetic)', () => {
   });
   it('guest list row carries no phone/private values', async () => {
     const { svc } = makeCatalog(vendorRow());
-    const rows: any[] = await svc.listVendors(
+    const rows = (await svc.listVendors(
       undefined,
       undefined,
       undefined,
@@ -359,7 +386,7 @@ describe('catalog search oracles (dynamic synthetic)', () => {
       undefined,
       undefined,
       undefined,
-    );
+    )) as unknown as Array<Record<string, unknown>>;
     expect(rows[0].phone).toBeNull();
     const json = JSON.stringify(rows);
     for (const s of [
@@ -395,12 +422,12 @@ const CANDIDATES = [
   },
 ];
 function makePeople() {
-  const args: any[] = Array.from({ length: 32 }, () => ({
+  const args: unknown[] = Array.from({ length: 32 }, () => ({
     findOne: () => Promise.resolve(null),
     find: () => Promise.resolve([]),
   }));
   args[11] = {
-    findOne: (o: any) =>
+    findOne: (o: { where?: { id?: string; phone?: string } }) =>
       Promise.resolve(
         o?.where?.id === VID
           ? {
@@ -413,7 +440,7 @@ function makePeople() {
       ),
   };
   args[13] = {
-    findOne: (o: any) => {
+    findOne: (o: { where?: { id?: string; phone?: string } }) => {
       if (o?.where?.phone)
         return Promise.resolve(
           CANDIDATES.find((c) => c.phone === o.where.phone) ?? null,
@@ -434,9 +461,11 @@ function makePeople() {
     }),
     query: () => Promise.resolve([]),
   };
-  return new (PeopleService as any)(...args);
+  return new (
+    PeopleService as unknown as new (...a: unknown[]) => PeopleService
+  )(...args);
 }
-const ACTOR = { id: OWNER, role: 'customer' };
+const ACTOR = { id: OWNER, role: 'customer' } as never;
 describe('employee candidate search name+phone (dynamic synthetic)', () => {
   it('name alone rejected, phone alone rejected, blank rejected', async () => {
     const svc = makePeople();
@@ -477,12 +506,12 @@ describe('employee candidate search name+phone (dynamic synthetic)', () => {
   });
   it('normalized variants + exact phone = found, masked only, no id/phone', async () => {
     const svc = makePeople();
-    const out: any = await svc.searchTeamCandidate(
+    const out = (await svc.searchTeamCandidate(
       VID,
       ACTOR,
       'فاطمه ابراهيم علي حسن',
       '01022223333',
-    );
+    )) as { found: boolean; name: string };
     expect(out.found).toBe(true);
     expect(Object.keys(out).sort()).toEqual(['found', 'name']);
     expect(out.name).not.toContain('إبراهيم'); // masked beyond 2nd initial
@@ -522,18 +551,18 @@ describe('employee candidate search name+phone (dynamic synthetic)', () => {
     expect(normalizeArabicName(CANDIDATES[0].fullName)).toBe(
       normalizeArabicName(CANDIDATES[1].fullName),
     );
-    const a: any = await svc.searchTeamCandidate(
+    const a = (await svc.searchTeamCandidate(
       VID,
       ACTOR,
       'فاطمه ابراهيم علي حسن',
       '01022223333',
-    );
-    const b: any = await svc.searchTeamCandidate(
+    )) as { found: boolean; name: string };
+    const b = (await svc.searchTeamCandidate(
       VID,
       ACTOR,
       'فاطمة إبراهيم على حسن',
       '01033334444',
-    );
+    )) as { found: boolean; name: string };
     expect(a.found).toBe(true);
     expect(b.found).toBe(true);
     // masked names differ by registered spelling of first token
@@ -545,7 +574,7 @@ describe('employee candidate search name+phone (dynamic synthetic)', () => {
     await expect(
       svc.searchTeamCandidate(
         VID,
-        { id: STRANGER, role: 'customer' },
+        { id: STRANGER, role: 'customer' } as never,
         'فاطمة إبراهيم على حسن',
         '01022223333',
       ),
