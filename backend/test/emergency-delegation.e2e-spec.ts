@@ -744,4 +744,43 @@ describe('emergency delegation (R6)', () => {
       expired.filter((a) => a.details?.delegationId === d.id),
     ).toHaveLength(1);
   });
+
+  it('P1-B: former delegate loses GET team (403) after ownership transfer', async () => {
+    // Fresh active delegation from the current owner.
+    const regrant = await req(
+      'PATCH',
+      `/vendors/${clinicId}/team/${delegateMemberId}`,
+      owner,
+      { emergencyDelegation: { resourceIds: [docA.id], durationHours: 72 } },
+    );
+    expect(regrant.status).toBe(200);
+    expect(
+      (await req('GET', `/vendors/${clinicId}/team`, delegate)).status,
+    ).toBe(200);
+    const ownerMe = await req('GET', '/auth/me', owner);
+    const customerMe = await req('GET', '/auth/me', customer);
+    expect(ownerMe.body.id).toBeTruthy();
+    expect(customerMe.body.id).toBeTruthy();
+    try {
+      // Ownership transfer: the delegation was granted by the
+      // PREVIOUS owner, so it dies immediately — listTeam must
+      // 403, not 200 with the delegate's own row.
+      await dbQuery('UPDATE vendors SET "ownerId" = $1 WHERE id = $2', [
+        customerMe.body.id,
+        clinicId,
+      ]);
+      expect(
+        (await req('GET', `/vendors/${clinicId}/team`, delegate)).status,
+      ).toBe(403);
+    } finally {
+      await dbQuery('UPDATE vendors SET "ownerId" = $1 WHERE id = $2', [
+        ownerMe.body.id,
+        clinicId,
+      ]);
+    }
+    // Restored owner: the same delegation is live again.
+    expect(
+      (await req('GET', `/vendors/${clinicId}/team`, delegate)).status,
+    ).toBe(200);
+  });
 });

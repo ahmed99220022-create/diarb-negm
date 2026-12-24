@@ -153,5 +153,11 @@ describe('grantedBy / ownership transfer (booking path)', () => {
     const ops = readFileSync(join(__dirname, 'ops/ops.module.ts'), 'utf8');
     // New owner re-grant clears the dead previous-owner record.
     expect(ops).toContain('emergencyDelegationStateForOwner(');
+    // P1-B regression: vendorOrAdmin's teamPerm gate (listTeam read)
+    // must judge the grant against the CURRENT owner, or a former
+    // delegate keeps 200 (own row) after ownership transfer.
+    expect(ops).toContain(
+      'teamRowGrants(team, teamPerm, undefined, v.ownerId)',
+    );
   });
 });

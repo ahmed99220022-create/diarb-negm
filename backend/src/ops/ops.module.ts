@@ -1271,7 +1271,11 @@ export class OpsService {
           v.id,
           user.id,
           teamPerm,
-          teamRowGrants(team, teamPerm),
+          // P1-B: a delegation granted by a PREVIOUS owner dies at
+          // transfer — without the current owner here, the former
+          // delegate's vendor_team.manage still opened listTeam
+          // (own row) after ownership moved. Fail closed.
+          teamRowGrants(team, teamPerm, undefined, v.ownerId),
         ))
       )
         return v;
