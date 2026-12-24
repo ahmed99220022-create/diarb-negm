@@ -685,7 +685,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(photo.body.payoutState).toBe('awaiting_customer_confirmation');
     expect(photo.body.proofImageUrl).toBeTruthy();
     // proofImageSha is owner-only in the refund presenter.
-    const asOwner = await get(`/refunds/${refund2Id}`, await ownerToken());
+    const asOwner = await req('GET', `/refunds/${refund2Id}`, await ownerToken());
     expect(asOwner.body.proofImageSha).toBeTruthy();
   }, 30000);
 
@@ -806,7 +806,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(dispute.body.status).toBe('disputed');
     expect(dispute.body.payoutState).toBe('disputed');
     // disputeTicketId is vendor/owner-scoped, not customer.
-    const asVendor = await get(`/refunds/${refundId}`, vTok);
+    const asVendor = await req('GET', `/refunds/${refundId}`, vTok);
     expect(asVendor.body.disputeTicketId).toBeTruthy();
     expect(dispute.body.disputeReason).toBe('مفيش فلوس وصلت');
     // The money is still in the wallet while disputed — it is owed.
