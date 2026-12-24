@@ -36722,6 +36722,20 @@ export class CommerceService {
         if (row.courierId === courierId) {
           throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
         }
+        // D113 CAS: the winner of a concurrent reassign flips the
+        // row to pending+newCourier, which the status re-check above
+        // alone reads as a legitimately reassignable pending offer —
+        // so the loser silently overwrote the winner. The row under
+        // the lock must still be exactly the state this request
+        // decided on (d0 courier+status); any drift = a concurrent
+        // reassign/accept landed first and this one is the 409 loser.
+        // A sequential reassign of a pending offer still passes:
+        // its d0 already carries that pending courier.
+        if (row.courierId !== d0.courierId || row.status !== d0.status) {
+          throw new ConflictException(
+            'تغيّرت حالة المهمة — أُعيد إسنادها أو تغيّرت بالفعل، حدّث الصفحة وحاول مرة أخرى',
+          );
+        }
         if ((row.declinedCourierIds ?? []).includes(courierId))
           throw new BadRequestException('المندوب رفض مهمة التوصيل دي');
         const active = await tx.findOne(Delivery, {
