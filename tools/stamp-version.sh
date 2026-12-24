@@ -33,6 +33,12 @@
 #     favicon) and FAILS BEFORE writing anything if any companion asset
 #     (privacy/sw/manifest/icons) is missing — publishing index.html
 #     alone must never look complete while its relative assets 404.
+#   - also copies the fingerprinted logo asset (logo-54008947910a.webp,
+#     extracted from the old base64 data-URI in index.html; sw.js
+#     precaches it for the first offline paint) under the same
+#     fail-before-writing preflight, and lists it in provenance.json.
+#     The mirror deploys the same publish dir, so it carries the
+#     asset + _headers together with the primary.
 #   - minifies the stamped copy before publishing (tools/minify-frontend.mjs:
 #     terser with toplevel names preserved, conservative CSS/HTML) — the
 #     source file stays readable, only the published file shrinks. Needs
@@ -92,7 +98,7 @@ ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.
 # R4-D431 preflight: every relative companion asset must exist and be
 # non-empty BEFORE index.html is written, so a partial publish cannot
 # masquerade as complete.
-for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png logo-54008947910a.webp; do
   [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
 done
 grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
@@ -168,7 +174,7 @@ STAGE_DIR="$(mktemp -d "$PAGES/.stamp-stage.XXXXXX")"
 trap 'rm -f "$TMP_STAMPED" "$TMP_FINAL"; rm -rf "$STAGE_DIR"' EXIT INT TERM
 cp "$TMP_FINAL" "$STAGE_DIR/index.html"
 cp "$STAGE_DIR/index.html" "$STAGE_DIR/404.html"
-for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+for asset in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png logo-54008947910a.webp; do
   cp "$MAIN/frontend/$asset" "$STAGE_DIR/$asset"
 done
 [ -f "$MAIN/frontend/_headers" ] && cp "$MAIN/frontend/_headers" "$STAGE_DIR/_headers"
@@ -178,7 +184,7 @@ else
   printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$STAGE_DIR/version.json"
 fi
 cmp -s "$STAGE_DIR/index.html" "$STAGE_DIR/404.html" || { echo "index.html and 404.html differ — do not publish" >&2; exit 1; }
-for f in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
+for f in privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png logo-54008947910a.webp; do
   mv "$STAGE_DIR/$f" "$PAGES/$f"
 done
 [ -f "$STAGE_DIR/_headers" ] && mv "$STAGE_DIR/_headers" "$PAGES/_headers"
@@ -259,7 +265,7 @@ FULL_SHA="$(git -C "$MAIN" rev-parse HEAD)"
 {
   printf '{\n  "sourceCommit": "%s",\n  "build": "%s",\n  "builtAt": "%s",\n  "files": {\n' "$FULL_SHA" "$SHA" "$BUILT_AT"
   first=1
-  for f in index.html 404.html privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png version.json; do
+  for f in index.html 404.html privacy.html offline.html sw.js manifest.webmanifest manifest-en.webmanifest _headers icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png logo-54008947910a.webp version.json; do
     [ -f "$PAGES/$f" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0

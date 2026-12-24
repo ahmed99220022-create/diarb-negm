@@ -38,6 +38,18 @@ function dnShellUrl() {
 /* U-20 + PWA: precache the app shell AND the static offline.html
    (no data in either beyond the app code itself). */
 var DN_OFFLINE_CACHE = 'dn-offline-v1';
+/* Logo asset extraction: the splash/brand logo used to be a base64
+   webp data-URI inside index.html (~14.9KB of the shell). It now
+   ships as a fingerprinted same-origin file (the name carries the
+   first 12 hex of its sha256, so changed bytes = a new URL) and is
+   precached + served cache-first below, so the first offline paint
+   of the cached shell still shows the logo. Precaching alone would
+   not do: the fetch handler is network-only for non-navigations. */
+var DN_LOGO_CACHE = 'dn-logo-v1';
+var DN_LOGO_FILE = 'logo-54008947910a.webp';
+function dnLogoUrl() {
+  return new URL(DN_LOGO_FILE, self.registration.scope).href;
+}
 self.addEventListener('install', function (event) {
   event.waitUntil(
     Promise.all([
@@ -58,6 +70,12 @@ self.addEventListener('install', function (event) {
           );
         })
         .catch(function () {}),
+      caches
+        .open(DN_LOGO_CACHE)
+        .then(function (cache) {
+          return cache.add(dnLogoUrl());
+        })
+        .catch(function () {}),
     ]),
   );
 });
@@ -71,7 +89,11 @@ self.addEventListener('activate', function (event) {
           return Promise.all(
             names
               .filter(function (n) {
-                return n !== DN_SHELL_CACHE && n !== DN_OFFLINE_CACHE;
+                return (
+                  n !== DN_SHELL_CACHE &&
+                  n !== DN_OFFLINE_CACHE &&
+                  n !== DN_LOGO_CACHE
+                );
               })
               .map(function (n) {
                 return caches.delete(n);
@@ -151,9 +173,17 @@ self.addEventListener('fetch', function (event) {
           try {
             var ct = res.headers.get('content-type') || '';
             var reqPath = new URL(event.request.url).pathname;
+            var scope = self.registration.scope;
             var scopePath = new URL(scope).pathname;
-            var isShellDoc = reqPath === scopePath || reqPath === scopePath + 'index.html';
-            if (shellNav && res.ok && ct.indexOf('text/html') !== -1 && event.request.url.indexOf(scope) === 0 && isShellDoc /* O4: never let privacy/test pages overwrite the shell */) {
+            var isShellDoc =
+              reqPath === scopePath || reqPath === scopePath + 'index.html';
+            if (
+              shellNav &&
+              res.ok &&
+              ct.indexOf('text/html') !== -1 &&
+              event.request.url.indexOf(scope) === 0 &&
+              isShellDoc /* O4: never let privacy/test pages overwrite the shell */
+            ) {
               var copy = res.clone();
               caches
                 .open(DN_SHELL_CACHE)
@@ -180,6 +210,31 @@ self.addEventListener('fetch', function (event) {
               if (hit) return hit;
               return dnOfflineFallback();
             });
+        }),
+    );
+    return;
+  }
+  /* Fingerprinted logo: cache-first (precached at install), network
+     fill on a miss. Exact-URL match only — every other same-origin
+     GET stays network-only, so no data response is ever cached. */
+  if (event.request.url === dnLogoUrl()) {
+    event.respondWith(
+      caches
+        .open(DN_LOGO_CACHE)
+        .then(function (cache) {
+          return cache.match(dnLogoUrl()).then(function (hit) {
+            if (hit) return hit;
+            return fetch(event.request).then(function (res) {
+              if (res && res.ok) {
+                var copy = res.clone();
+                cache.put(dnLogoUrl(), copy).catch(function () {});
+              }
+              return res;
+            });
+          });
+        })
+        .catch(function () {
+          return fetch(event.request);
         }),
     );
     return;

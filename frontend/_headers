@@ -62,6 +62,12 @@
   Cache-Control: public, max-age=3600, stale-while-revalidate=3600
 /*.png
   Cache-Control: public, max-age=86400, stale-while-revalidate=86400
+# Fingerprinted logo asset (logo-54008947910a.webp): the name carries a
+# sha256 prefix, so changed bytes ship under a new URL — cache hard.
+# (GitHub Pages primary ignores _headers; there the SW precache +
+# cache-first handler covers repeat/offline loads.)
+/*.webp
+  Cache-Control: public, max-age=31536000, immutable
 # Vendored OCR assets: versioned path, bytes pinned by SHA256SUMS —
 # cache immutable for a year; a version bump is a new path.
 /vendor/*
