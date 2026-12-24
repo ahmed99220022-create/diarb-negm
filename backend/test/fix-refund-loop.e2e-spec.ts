@@ -812,6 +812,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // disputeTicketId is vendor/owner-scoped, not customer.
     const asVendor = await req('GET', `/refunds/${refundId}`, vTok);
     expect(asVendor.body.disputeTicketId).toBeTruthy();
+    expect(dispute.body.disputeTicketId).toBeFalsy();
     expect(dispute.body.disputeReason).toBe('مفيش فلوس وصلت');
     // The money is still in the wallet while disputed — it is owed.
     expect(walletBalanceFor(await walletMine(customer.token), vendor.id)).toBe(
@@ -821,7 +822,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // The ticket exists for the owner.
     const ticket = await req(
       'GET',
-      `/tickets/${dispute.body.disputeTicketId}`,
+      `/tickets/${asVendor.body.disputeTicketId}`,
       admin,
     );
     expect(ticket.status).toBe(200);
@@ -831,7 +832,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // the vendor must pay again (or the customer spends the credit).
     const upheld = await req(
       'POST',
-      `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`,
+      `/refunds/disputes/${asVendor.body.disputeTicketId}/resolve`,
       admin,
       { upheld: true, note: 'الإيصال غير مقنع' },
     );
@@ -903,9 +904,12 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(dispute.body.status).toBe('disputed');
 
     // Owner rejects the dispute (vendor right): settled like a confirm.
+    const asVendor = await req('GET', `/refunds/${refundId}`, vTok);
+    expect(asVendor.body.disputeTicketId).toBeTruthy();
+    expect(dispute.body.disputeTicketId).toBeFalsy();
     const rejected = await req(
       'POST',
-      `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`,
+      `/refunds/disputes/${asVendor.body.disputeTicketId}/resolve`,
       admin,
       { upheld: false, note: 'التحويل موثّق عند التاجر' },
     );
@@ -1424,9 +1428,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     ).toBeTruthy();
 
     // الحسم لصالح العميل ينبّه الطرفين؛ ثم إثبات جديد + تأكيد ينبّه التاجر.
+    const asVendor = await req('GET', `/refunds/${refundId}`, vTok);
+    expect(asVendor.body.disputeTicketId).toBeTruthy();
     const upheld = await req(
       'POST',
-      `/refunds/disputes/${dispute.body.disputeTicketId}/resolve`,
+      `/refunds/disputes/${asVendor.body.disputeTicketId}/resolve`,
       admin,
       { upheld: true, note: 'الإيصال غير مقنع' },
     );
