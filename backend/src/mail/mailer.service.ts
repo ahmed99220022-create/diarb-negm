@@ -729,16 +729,20 @@ export class MailerService {
     if (!ds || typeof ds.query !== 'function') {
       const now = Date.now();
       this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
-      const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
-      const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
+      // Count only this fallback's own (id-less) entries: the caller
+      // already holds an id entry from reserveQuota for the same
+      // send, and counting it double-charged the cap.
+      const own = this.sendLog.filter((x) => x.id === undefined);
+      const lastHour = own.filter((x) => now - x.at < 3600_000);
+      const distinctDay = new Set(own.map((x) => x.to)).size;
       if (
         lastHour.length >= hourCap ||
-        this.sendLog.length >= dayCap ||
+        own.length >= dayCap ||
         (distinctDay >= dayCap &&
-          !this.sendLog.some((x) => x.to === email.toLowerCase()))
+          !own.some((x) => x.to === email.toLowerCase()))
       ) {
         this.log.warn(
-          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
+          `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${own.length}/${dayCap}) — send refused`,
         );
         throw capError();
       }
@@ -960,17 +964,22 @@ export class MailerService {
     html: string,
     label: string,
     opts: { messageId?: string } = {},
-  ): Promise<'gmail-api' | 'smtp' | null> {
+  ): Promise<{
+    transport: 'gmail-api' | 'smtp' | null;
+    failure: 'confirmed' | 'ambiguous' | null;
+  }> {
     // P1-2 circuit breaker: after repeated provider failures,
     // fail fast for a cooldown instead of every request hammering
     // the provider; one half-open probe tests recovery.
     const now = Date.now();
     if (this.circuit.openUntil > now) {
       this.log.warn(`${label} refused — mail circuit open`);
-      return null;
+      // Nothing was sent: confirmed non-delivery.
+      return { transport: null, failure: 'confirmed' };
     }
     const probing = this.circuit.openUntil !== 0;
-    if (probing && this.circuit.probing) return null;
+    if (probing && this.circuit.probing)
+      return { transport: null, failure: 'confirmed' };
     if (probing) this.circuit.probing = true;
     const deadlineAt = now + this.sendDeadlineMs();
     try {
@@ -978,7 +987,7 @@ export class MailerService {
     } catch (e) {
       if (probing) this.circuit.probing = false;
       this.log.warn(`${label} shed: ${redactLogString((e as Error).message)}`);
-      return null;
+      return { transport: null, failure: 'confirmed' };
     }
     try {
       const result = await this.tryTransportsInner(
@@ -993,9 +1002,12 @@ export class MailerService {
         this.log.warn(
           `${label} transport error: ${redactLogString((e as Error)?.message ?? 'unknown')}`,
         );
-        return null;
+        return {
+          transport: null,
+          failure: classifyMailFailure(e),
+        } as const;
       });
-      if (result) {
+      if (result.transport) {
         this.circuit = { consecutiveFailures: 0, openUntil: 0, probing: false };
       } else {
         this.circuit.consecutiveFailures += 1;
@@ -1034,7 +1046,10 @@ export class MailerService {
     label: string,
     deadlineAt: number,
     messageId?: string,
-  ): Promise<'gmail-api' | 'smtp' | null> {
+  ): Promise<{
+    transport: 'gmail-api' | 'smtp' | null;
+    failure: 'confirmed' | 'ambiguous' | null;
+  }> {
     const attempts = sanitizeBoundedInt(process.env.MAIL_SEND_ATTEMPTS, 2, 3);
     const transports: Array<{
       name: 'gmail-api' | 'smtp';
@@ -1069,12 +1084,13 @@ export class MailerService {
           }
         },
       });
+    let lastFailure: 'confirmed' | 'ambiguous' = 'confirmed';
     for (const tr of transports) {
       for (let attempt = 1; attempt <= attempts; attempt++) {
         const remainingMs = deadlineAt - Date.now();
         if (remainingMs <= 0) {
           this.log.warn(`${label} deadline exceeded — stopping retries`);
-          return null;
+          return { transport: null, failure: lastFailure };
         }
         try {
           await Promise.race([
@@ -1092,7 +1108,7 @@ export class MailerService {
           this.log.log(
             `${label} sent via ${tr.name} to ${redactLogString(email)}`,
           );
-          return tr.name;
+          return { transport: tr.name, failure: null };
         } catch (e) {
           this.failureLog.push(Date.now());
           this.log.warn(
@@ -1107,14 +1123,17 @@ export class MailerService {
             /timeout|timed out|ETIMEDOUT|ESOCKET/i.test(
               String((e as Error)?.message ?? ''),
             );
-          if (ambiguous) return null;
+          lastFailure = ambiguous
+            ? 'ambiguous'
+            : classifyMailFailure(e);
+          if (ambiguous) return { transport: null, failure: 'ambiguous' };
           const backoff = Math.min(250 * attempt, deadlineAt - Date.now());
           if (attempt < attempts && backoff > 0)
             await new Promise((r) => setTimeout(r, backoff));
         }
       }
     }
-    return null;
+    return { transport: null, failure: lastFailure };
   }
 
   private queueNoticeRetry(entry: {
@@ -1209,13 +1228,20 @@ ${entry.text}`,
           entry.text,
           entry.html,
           'notice email (outbox)',
-        ).catch(() => null);
-        if (sent) {
+        ).catch(
+          () =>
+            ({ transport: null, failure: 'ambiguous' }) as const,
+        );
+        if (sent.transport) {
           recordOpsOutcome('mail', true);
           return;
         }
-        if (releaseRetryQuota) await releaseRetryQuota();
-        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+        // Quota releases only on confirmed refusal; an ambiguous
+        // failure may already have delivered (notify8 P1-3).
+        if (sent.failure === 'confirmed') {
+          if (releaseRetryQuota) await releaseRetryQuota();
+          this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+        }
         entry.attempts += 1;
         if (entry.attempts < 5) {
           entry.nextAt =
@@ -1266,16 +1292,19 @@ ${entry.text}`,
     const now = Date.now();
     this.sendLog = this.sendLog.filter((x) => now - x.at < 24 * 3600_000);
     const { hourCap, dayCap } = this.mailCaps();
-    const lastHour = this.sendLog.filter((x) => now - x.at < 3600_000);
-    const distinctDay = new Set(this.sendLog.map((x) => x.to)).size;
+    // Own (id) entries only — the no-DS reserveMailQuota fallback
+    // keeps id-less entries in the same log for the same sends.
+    const own = this.sendLog.filter((x) => x.id !== undefined);
+    const lastHour = own.filter((x) => now - x.at < 3600_000);
+    const distinctDay = new Set(own.map((x) => x.to)).size;
     if (
       lastHour.length >= hourCap ||
-      this.sendLog.length >= dayCap ||
+      own.length >= dayCap ||
       (distinctDay >= dayCap &&
-        !this.sendLog.some((x) => x.to === email.toLowerCase()))
+        !own.some((x) => x.to === email.toLowerCase()))
     ) {
       this.log.warn(
-        `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${this.sendLog.length}/${dayCap}) — send refused`,
+        `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${own.length}/${dayCap}) — send refused`,
       );
       throw new ServiceUnavailableException(
         'خدمة البريد وصلت لحد الإرسال المؤقت — حاول مرة أخرى بعد شوية',
@@ -1320,7 +1349,7 @@ ${entry.text}`,
       }
     }
     if (hasTransport) {
-      const transport = await this.tryTransports(
+      const { transport, failure } = await this.tryTransports(
         email,
         subject,
         text,
@@ -1334,10 +1363,14 @@ ${entry.text}`,
         recordOpsOutcome('mail', true);
         return { sent: true, transport };
       }
-      // Release quota reservation: failed sends do not burn cap.
-      if (releaseQuota) await releaseQuota();
-      if (reservationId !== null)
-        this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+      // Release quota only on confirmed refusal: an ambiguous
+      // failure may already have delivered, and releasing let a
+      // retry loop resend without burning the cap (notify8 P1-3).
+      if (failure === 'confirmed') {
+        if (releaseQuota) await releaseQuota();
+        if (reservationId !== null)
+          this.sendLog = this.sendLog.filter((x) => x.id !== reservationId);
+      }
       recordOpsOutcome('mail', false);
       // Non-code notices retry from the bounded outbox; codes are
       // never queued (see noticeOutbox) and fail retryable-503.
