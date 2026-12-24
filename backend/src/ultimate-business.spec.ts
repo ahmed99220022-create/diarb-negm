@@ -83,8 +83,12 @@ describe('ads: free listing cannot invent paid revenue', () => {
               ? { id: UUID, slug: 'real-estate', isActive: true }
               : null,
           ),
-        find: () =>
-          Promise.resolve([{ id: UUID, slug: 'real-estate', isActive: true }]),
+        find: ({ where }: { where?: unknown }) =>
+          Promise.resolve(
+            Array.isArray(where)
+              ? []
+              : [{ id: UUID, slug: 'real-estate', isActive: true }],
+          ),
       },
       team: { findOne: () => Promise.resolve(null) },
       config: { findOne: () => Promise.resolve(null) },

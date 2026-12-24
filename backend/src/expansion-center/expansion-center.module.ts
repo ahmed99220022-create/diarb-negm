@@ -321,7 +321,7 @@ export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
     freezeAllowed: true,
     testKind: 'config',
     activationNoteAr:
-      'تسجيل وتجهيز بس: التفعيل والتجميد هنا لا يغيّران إرسال Push الفعلي (مفاتيح VAPID على الخادم هي الشغالة) — إيقاف Push فعليًا يتم من متغيرات الخادم.',
+      'تسجيل وتجهيز بس: التفعيل والتجميد هنا لا يغيّران إرسال Push الفعلي (مفاتيح VAPID على الخادم هي الشغالة) — إيقاف Push نفسه بيتم من متغيرات الخادم.',
     fields: [
       providerField('اكتب مزود الإشعارات الجديد.'),
       accountField(
