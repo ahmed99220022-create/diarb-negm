@@ -2956,23 +2956,27 @@ check("I2 vendor is approved again after the payment suspension is paid",
       s == 200 and _gv.get("status") == "approved" and _gv.get("active") is True, _gv)
 
 # --- I3: booking end time heals a blank stored endTime; availability validates date; confirm enriches ---
-s, _bk6 = call("POST", "/bookings", customer, {"resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "18:00", "hoursCount": 2, "paymentMethod": "vodafone_cash"})
+# Fresh customer: the shared seed customer accumulates 5 pending-payment
+# bookings earlier in the suite and hits the pending-booking cap (409),
+# which crashed the harness with KeyError 'id' before FULL could finish.
+_i3_cust, _i3_uid, _ = _mk_email_user("i3cust", "عميل اختبار I3 حجز ملعب")
+s, _bk6 = call("POST", "/bookings", _i3_cust, {"resourceId": field_res["id"], "date": FIELD_DATE, "startTime": "18:00", "hoursCount": 2, "paymentMethod": "vodafone_cash"})
 check("I3 field booking created 18:00 for 2h",
       s in (200, 201) and _bk6.get("endTime") == "20:00" and _bk6.get("durationMinutes") == 120, _bk6)
 _bk6_id = _bk6["id"]
 psql(f"UPDATE bookings SET \"endTime\"='' WHERE id='{_bk6_id}';")
-s, _bl = call("GET", "/bookings", customer)
+s, _bl = call("GET", "/bookings", _i3_cust)
 _brow = next((b for b in _bl if b.get("id") == _bk6_id), None)
 check("I3 list heals a blank stored endTime (18:00 + 2h = 20:00, duration 120)",
       s == 200 and _brow and _brow.get("endTime") == "20:00" and _brow.get("durationMinutes") == 120 and _brow.get("endHour") == 20, _brow)
-s, _bg = call("GET", f"/bookings/{_bk6_id}", customer)
+s, _bg = call("GET", f"/bookings/{_bk6_id}", _i3_cust)
 check("I3 single read heals a blank stored endTime",
       s == 200 and _bg.get("endTime") == "20:00" and _bg.get("durationMinutes") == 120, _bg)
-s, _mo = call("GET", "/my-orders", customer)
+s, _mo = call("GET", "/my-orders", _i3_cust)
 _mrow = next((b for b in _mo if b.get("id") == _bk6_id), None)
 check("I3 my-orders heals a blank stored endTime",
       s == 200 and _mrow and _mrow.get("endTime") == "20:00" and _mrow.get("durationMinutes") == 120, _mrow)
-s, _cf = pay_booking(_bk6, admin, customer)
+s, _cf = pay_booking(_bk6, admin, _i3_cust)
 check("I3 confirm-payment response carries the enriched end-time fields",
       s in (200, 201) and _cf.get("endTime") == "20:00" and _cf.get("durationMinutes") == 120 and _cf.get("endHour") == 20, _cf)
 s, _av = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE}")
