@@ -337,7 +337,10 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       kind: 'sell',
       categoryId: cats['fashion'],
     });
-    expect(one.body.message ?? [200, 201]).toContain(one.status);
+    if (![200, 201].includes(one.status))
+      throw new Error(
+        `grant one section failed ${one.status}: ${JSON.stringify(one.body)}`,
+      );
     expect(one.body.vendorIds.length).toBe(1);
     expect(one.body.categoryIds.length).toBe(1);
   });

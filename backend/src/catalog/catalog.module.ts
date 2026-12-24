@@ -2609,13 +2609,26 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // Authz/step-up BEFORE validation (stepup-coverage).
     await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    // ADV5-GEO P1-3: same service-area pin gate on owner-create.
-    if (!isWithinServiceArea(Number(dto.lat), Number(dto.lng))) {
+    // ADV5-GEO P1-3: same service-area pin gate on owner-create —
+    // but only when a pin was actually supplied. The HTTP route's
+    // DTO requires lat/lng/area, so an absent pin can only come
+    // from the internal location-incomplete callers (owner grant
+    // auto-create, demo vendor): those start with no registered
+    // place and the vendor panel prompts for the real pin (never a
+    // fake centre pin). Gating the absent pin (NaN) broke every
+    // fresh-user sell grant with a 400. A HALF pin is still refused.
+    const pinSupplied = dto.lat != null || dto.lng != null;
+    if (pinSupplied && !isWithinServiceArea(Number(dto.lat), Number(dto.lng))) {
       throw new BadRequestException(
         'الموقع ده برّه نطاق مدينة الخدمة — حدّد دبوس النشاط في مكانه الحقيقي داخل ديرب نجم وقراها',
       );
     }
-    this.assertVendorPinMatchesArea(dto.area, Number(dto.lat), Number(dto.lng));
+    if (pinSupplied)
+      this.assertVendorPinMatchesArea(
+        dto.area,
+        Number(dto.lat),
+        Number(dto.lng),
+      );
     if (!isSafePublicImageUrl(dto.imageUrl)) {
       throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
     }
