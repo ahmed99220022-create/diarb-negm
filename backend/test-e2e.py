@@ -413,11 +413,11 @@ s, resources = call("GET", "/resources?type=field")
 # failure with the body, not a bare KeyError: 0 crash downstream.
 check("resources list is an array (field)", s == 200 and isinstance(resources, list) and len(resources) > 0, f"status={s} body={str(resources)[:200]}")
 assert isinstance(resources, list) and resources, f"resources contract broken: status={s} body={str(resources)[:200]}"
-field_res = resources[0]
+field_res = next((r for r in resources if r.get('nameAr') == 'ملعب النجوم الخماسي'), resources[0])
 s, doc_resources = call("GET", "/resources?type=doctor")
 check("resources list is an array (doctor)", s == 200 and isinstance(doc_resources, list) and len(doc_resources) > 0, f"status={s} body={str(doc_resources)[:200]}")
 assert isinstance(doc_resources, list) and doc_resources, f"doctor resources contract broken: status={s} body={str(doc_resources)[:200]}"
-doc_res = doc_resources[0]
+doc_res = next((r for r in doc_resources if r.get('nameAr') == 'د. أحمد — أطفال'), doc_resources[0])
 
 # --- customer address ---
 s, addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})

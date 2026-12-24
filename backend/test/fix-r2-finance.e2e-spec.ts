@@ -246,7 +246,9 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     // --- Paid field booking (resource booking, vendor = field owner).
     const resList = await get('/resources?type=field');
     expect(resList.status).toBe(200);
-    const fieldRes = (resList.body as unknown as ApiBody[])[0];
+    const fieldRes = (resList.body as unknown as ApiBody[]).find(
+      (r) => r.nameAr === 'ملعب النجوم الخماسي',
+    )!;
     expect(fieldRes).toBeTruthy();
     // Run-unique slot: a fixed date/time would 409 on re-run against
     // the previous run's booking for the same resource.
