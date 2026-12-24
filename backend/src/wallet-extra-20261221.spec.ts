@@ -132,7 +132,7 @@ describe('wallet-extra P1-1/P1-2/P1-3/P2-1/P2-2 coupons', () => {
       coupons.indexOf('async listAll'),
     );
     expect(list).not.toContain('healCouponsSeed');
-    expect(list).toContain('c."vendorId" IS NULL');
+    expect(list).toContain('c.\\"vendorId\\" IS NULL');
   });
   it('seed is tombstoned; DIARB10 seeded first-order once-per-customer', () => {
     expect(coupons).toContain('coupons_seed_diarb10_v1');

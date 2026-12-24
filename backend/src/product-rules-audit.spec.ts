@@ -39,7 +39,7 @@ describe('product rules audit 2026-12-15', () => {
     expect(catalog).toContain('if (full) return filled;');
     expect(catalog).toContain("if (row.slug === 'news') return newsVisible;");
     expect(catalog).toContain(
-      '@UseGuards(OptionalJwtGuard)\n  @Get()\n  list(@CurrentUser() u?: AuthedUser)',
+      '@UseGuards(OptionalJwtGuard)\n  @Get()\n  list(\n    @CurrentUser() u?: AuthedUser,',
     );
     expect(FE).toContain('newsVisible: false');
   });

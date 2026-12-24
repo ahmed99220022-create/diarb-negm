@@ -34,10 +34,12 @@ describe('P2-S4-2/3 migration twins + verify-chain UQ guard (static; PG NOT RUN 
     // names across the chain are forbidden by verify-chain).
     expect(semantic2).toContain('UQ_wallet_ledger_reverses_entry');
     expect(money7).not.toContain('CREATE UNIQUE INDEX');
-    // money7 index is table-guarded now (empty-DB safe claim is true).
-    expect(money7).toContain("to_regclass('public.wallet_ledger')");
-    expect(money7.indexOf('\\if :has_wallet_ledger')).toBeLessThan(
-      money7.indexOf('CREATE UNIQUE INDEX'),
+    // money7 is table-guarded by a DO block (empty-DB safe claim
+    // is true): the to_regclass NULL return precedes any ALTER,
+    // and it creates no index at all (semantic2 owns it).
+    expect(money7).toContain("to_regclass('public.wallet_ledger') IS NULL");
+    expect(money7.indexOf("to_regclass('public.wallet_ledger')")).toBeLessThan(
+      money7.indexOf('ADD COLUMN'),
     );
   });
   it('verify-chain duplicate check covers IDX_ + UQ_ + constraint names', () => {

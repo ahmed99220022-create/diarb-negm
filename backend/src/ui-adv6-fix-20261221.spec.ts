@@ -60,7 +60,8 @@ describe('P2-1 CSP: exact connect-src, no frame-src, loopback stripped at publis
     expect(STAMP).toContain(
       "-e 's| http://127\\.0\\.0\\.1:\\* http://localhost:\\*||'",
     );
-    expect(STAMP).toContain('CSP_LOOPBACK_COUNT');
+    expect(STAMP).toContain('CSP_LOOPBACK_LEFT');
+    expect(STAMP).toContain('CSP_LOOPBACK_FINAL');
     expect(STAMP).toContain('refusing to publish');
   });
 

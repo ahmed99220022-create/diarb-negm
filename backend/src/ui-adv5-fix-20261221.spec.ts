@@ -307,26 +307,10 @@ describe('P2-7 duplicate top-level definitions', () => {
     // design — render/save replacements + early-boot label). Any
     // new name here is a merge-shadowing regression.
     expect(dups).toEqual(
-      [
-        'adminJoinRequests',
-        'adminSubs',
-        'approveJoinRequest',
-        'courierName',
-        'openNotifications',
-        'renderRoleBar',
-        'renderSearchPage',
-        'saveCourierSetup',
-        'saveProduct',
-        'submitAdRequest',
-        'submitListing',
-        'taskForOrder',
-        'vendorCourierBox',
-        'vendorPay',
-        'vendorRenewAd',
-        'vendorRxCourierBox',
-        'wfinActivationLabel',
-        'listingsExtraHTML',
-      ].sort(),
+      // Brace-depth scanner (cycle4): nested helpers are not
+      // shadowing; only these three documented top-level
+      // overrides remain duplicated.
+      ['courierName', 'renderSearchPage', 'taskForOrder'],
     );
   });
 });

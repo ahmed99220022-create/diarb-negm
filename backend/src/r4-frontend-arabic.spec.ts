@@ -523,7 +523,10 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           const vre = /\baction\s*:\s*([A-Za-z_$][\w$.]*)\s*[,}]/g;
           let vm: RegExpExecArray | null;
           while ((vm = vre.exec(src))) {
-            if (vm[1] !== 'string') varActions.add(vm[1]);
+            // 'true'/'false'/'null' are select projections
+            // (action: true), not audit codes.
+            if (!['string', 'true', 'false', 'null', 'undefined'].includes(vm[1]))
+              varActions.add(vm[1]);
           }
         }
       }

@@ -166,7 +166,7 @@ describe('P2-1 composite dnPick pairs never rewrite to "undefined"', () => {
 
 describe('P2-2 EN->AR reverse map is prototype-safe', () => {
   it('rev has no prototype; constructor/toString stay untranslated', () => {
-    const code = slice('  var REV_PREFERRED', '  /* EN->AR composites');
+    const code = slice('var REV_PREFERRED', '/* EN->AR composites');
     const sandbox: Record<string, unknown> = {
       DICT: { 'تسجيل الدخول': 'Sign in' },
       window: { __dnPickPairs: {} },
