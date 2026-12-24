@@ -532,7 +532,12 @@ describe('emergency delegation (R6)', () => {
     expect(String(after.body.date).slice(0, 10)).toBe(D);
     expect(after.body.startTime).toBe('11:00');
     expect(after.body.resourceId).toBe(docA.id);
-    const rec = after.body.emergencyRecovery;
+    // emergencyRecovery internals are vendor/owner-scoped in the
+    // booking presenter (Depths P1-3); the customer sees the proposal
+    // via my-bookings. Read the state as the clinic owner here.
+    const asOwner = await req('GET', `/bookings/${b.id}`, owner);
+    expect(asOwner.status).toBe(200);
+    const rec = asOwner.body.emergencyRecovery;
     expect(rec).toBeTruthy();
     expect(rec.expiresAt).toBeTruthy();
     const ttlH =
