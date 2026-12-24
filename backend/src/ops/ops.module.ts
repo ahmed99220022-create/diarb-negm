@@ -10313,9 +10313,7 @@ export class OpsService {
             })
             .catch(() => null);
           if (!hist)
-            throw new ForbiddenException(
-              'الموظف يقدر يعرض تقرير عمولته هو بس',
-            );
+            throw new ForbiddenException('الموظف يقدر يعرض تقرير عمولته هو بس');
         }
       }
     }

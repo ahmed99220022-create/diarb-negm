@@ -276,14 +276,19 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     product = p.body;
     // Service bookings require kind='service' (P0-1 physical-good
     // guard) — separate bookable service at the same vendor.
-    const sp = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
-      description: 'وصف خدمة اختبار',
-      nameAr: 'خدمة جولة واحد',
-      categoryId: cats['pharmacies'],
-      price: 60,
-      stock: 50,
-      kind: 'service',
-    });
+    const sp = await req(
+      'POST',
+      `/vendors/${vendor.id}/products`,
+      owner.token,
+      {
+        description: 'وصف خدمة اختبار',
+        nameAr: 'خدمة جولة واحد',
+        categoryId: cats['pharmacies'],
+        price: 60,
+        stock: 50,
+        kind: 'service',
+      },
+    );
     expect([200, 201]).toContain(sp.status);
     serviceProduct = sp.body;
     otherOwner = await freshCustomer('صاحب نشاط آخر جولة واحد');

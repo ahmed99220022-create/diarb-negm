@@ -84,9 +84,7 @@ describe('ads: free listing cannot invent paid revenue', () => {
               : null,
           ),
         find: () =>
-          Promise.resolve([
-            { id: UUID, slug: 'real-estate', isActive: true },
-          ]),
+          Promise.resolve([{ id: UUID, slug: 'real-estate', isActive: true }]),
       },
       team: { findOne: () => Promise.resolve(null) },
       config: { findOne: () => Promise.resolve(null) },
@@ -142,9 +140,7 @@ describe('ads: bump + review gates', () => {
     Object.assign(svc, {
       categories: {
         find: () =>
-          Promise.resolve([
-            { id: UUID2, slug: 'classifieds', isActive: true },
-          ]),
+          Promise.resolve([{ id: UUID2, slug: 'classifieds', isActive: true }]),
       },
       vendors: { findOne: () => Promise.resolve(null) },
       users: { findOne: () => Promise.resolve(null) },

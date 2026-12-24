@@ -525,7 +525,9 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           while ((vm = vre.exec(src))) {
             // 'true'/'false'/'null' are select projections
             // (action: true), not audit codes.
-            if (!['string', 'true', 'false', 'null', 'undefined'].includes(vm[1]))
+            if (
+              !['string', 'true', 'false', 'null', 'undefined'].includes(vm[1])
+            )
               varActions.add(vm[1]);
           }
         }

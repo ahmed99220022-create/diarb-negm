@@ -1123,9 +1123,7 @@ export class MailerService {
             /timeout|timed out|ETIMEDOUT|ESOCKET/i.test(
               String((e as Error)?.message ?? ''),
             );
-          lastFailure = ambiguous
-            ? 'ambiguous'
-            : classifyMailFailure(e);
+          lastFailure = ambiguous ? 'ambiguous' : classifyMailFailure(e);
           if (ambiguous) return { transport: null, failure: 'ambiguous' };
           const backoff = Math.min(250 * attempt, deadlineAt - Date.now());
           if (attempt < attempts && backoff > 0)
@@ -1228,10 +1226,7 @@ ${entry.text}`,
           entry.text,
           entry.html,
           'notice email (outbox)',
-        ).catch(
-          () =>
-            ({ transport: null, failure: 'ambiguous' }) as const,
-        );
+        ).catch(() => ({ transport: null, failure: 'ambiguous' }) as const);
         if (sent.transport) {
           recordOpsOutcome('mail', true);
           return;
@@ -1300,8 +1295,7 @@ ${entry.text}`,
     if (
       lastHour.length >= hourCap ||
       own.length >= dayCap ||
-      (distinctDay >= dayCap &&
-        !own.some((x) => x.to === email.toLowerCase()))
+      (distinctDay >= dayCap && !own.some((x) => x.to === email.toLowerCase()))
     ) {
       this.log.warn(
         `mail global cap reached (hour=${lastHour.length}/${hourCap} day=${own.length}/${dayCap}) — send refused`,

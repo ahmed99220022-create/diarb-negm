@@ -630,7 +630,7 @@ export class ActionExecutorService {
       // proven 42P01/42703 only (same DDL restore uses).
       await this.withIdempotencyTable(() =>
         this.ds.query(
-        `INSERT INTO action_idempotency_records
+          `INSERT INTO action_idempotency_records
            (actor_id, action_id, idempotency_key, fingerprint, status,
             result, expires_at)
          VALUES ($1, $2, $3, $4, 'completed', NULL,
@@ -639,12 +639,12 @@ export class ActionExecutorService {
            SET fingerprint = EXCLUDED.fingerprint,
                status = 'completed', result = NULL,
                updated_at = now(), expires_at = EXCLUDED.expires_at`,
-        [
-          actorId,
-          previewApprovalActionId(def.id),
-          hash,
-          previewHash(def.id, input, null),
-          String(PREVIEW_APPROVAL_TTL_MINUTES),
+          [
+            actorId,
+            previewApprovalActionId(def.id),
+            hash,
+            previewHash(def.id, input, null),
+            String(PREVIEW_APPROVAL_TTL_MINUTES),
           ],
         ),
       );
