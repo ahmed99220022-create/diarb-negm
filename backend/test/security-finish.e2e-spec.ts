@@ -414,7 +414,7 @@ describe('security-finish: temp passwords', () => {
     expect(locked.status).toBe(429);
   });
 
-  it('تفويض كامل: staff holding employees.manage CAN reset a non-manager employee password', async () => {
+  it('legacy-high owner-only: staff holding employees.manage CANNOT reset an employee password; owner can', async () => {
     const owner = await ownerToken();
     // A custom role that holds ONLY employees.manage.
     const { status, body } = await req('POST', '/admin/roles', owner, {
@@ -436,13 +436,16 @@ describe('security-finish: temp passwords', () => {
     expect([200, 201]).toContain(changed.status);
     const hrTok2 = (await loginPhone(hr.phone, 'HrPass2026!')).body.token;
     const victim = await freshEmployee('موظف ضحية اختبار');
+    // Legacy-high execution is true owner-only (LegacyHighOwner-
+    // Interceptor): a granted employees.manage permission prepares/
+    // reads but never executes a credential reset.
     const attempt = await req(
       'POST',
       `/admin/employees/${victim.employeeId}/temp-password`,
       hrTok2,
     );
-    expect([200, 201]).toContain(attempt.status);
-    expect(attempt.body.tempPassword).toBeTruthy();
+    expect(attempt.status).toBe(403);
+    expect(attempt.body.tempPassword).toBeFalsy();
     const attempt2 = await req(
       'POST',
       `/admin/employees/${victim.employeeId}/reset-password`,
@@ -451,7 +454,15 @@ describe('security-finish: temp passwords', () => {
         newPassword: 'Delegated2026!',
       },
     );
-    expect([200, 201]).toContain(attempt2.status);
+    expect(attempt2.status).toBe(403);
+    // Positive control: the owner himself still executes both.
+    const ownerAttempt = await req(
+      'POST',
+      `/admin/employees/${victim.employeeId}/temp-password`,
+      owner,
+    );
+    expect([200, 201]).toContain(ownerAttempt.status);
+    expect(ownerAttempt.body.tempPassword).toBeTruthy();
     // Cleanup: the test role is inert after this run; leave it (no delete
     // needed — roles are owner-managed data, not fixtures).
   });
