@@ -1547,8 +1547,10 @@ check("D3 ordering works again after reactivate", s in (200, 201), ok2.get("stat
 # D-GPS — courier live location
 s, loc = call("POST", "/couriers/me/location", courier, {"lat": 30.7515, "lng": 31.4574, "accuracy": 10})
 check("D-GPS courier posts live location", s in (200, 201) and float(loc.get("lat")) == 30.7515 and loc.get("lastLocationAt"), loc)
+s, me_gps = call("GET", "/couriers/me", courier)
 s, free = call("GET", "/deliveries/available-couriers", vendor)
-check("D-GPS available-couriers list carries lat/lng", s == 200 and any(float(c.get("lat") or 0) == 30.7515 for c in free), f"free={len(free)}")
+_gps_row = next((c for c in free if c.get("userId") == (me_gps or {}).get("userId")), None) if s == 200 else None
+check("D-GPS available-couriers carries fresh-location flag, exact lat/lng never exposed", s == 200 and _gps_row is not None and _gps_row.get("hasFreshLocation") is True and _gps_row.get("hasLocation") is True and bool(_gps_row.get("lastLocationAt")) and "lat" not in _gps_row and "lng" not in _gps_row, _gps_row)
 s, b = call("POST", "/couriers/me/location", courier, {"lat": 100, "lng": 31.4, "accuracy": 10})
 check("D-GPS invalid latitude rejected", s == 400, b)
 
@@ -1563,6 +1565,8 @@ check("D-AVAIL vendor free-courier list includes the same courier", s == 200 and
 # refund balance with the restaurant (idempotency section's admin refund),
 # so without this the order would auto-confirm at creation and there
 # would be no receipt left to submit for it.
+s, b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 0})
+assert s in (200, 201), f"prep 0 for D-AVAIL -> {s} {b}"
 s, o6 = call("POST", "/orders", customer, {
     "vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}],
     "addressId": addr["id"], "deliveryType": "delivery",
@@ -1578,7 +1582,16 @@ assert s in (200, 201), f"accept d6 -> {s} {b}"
 s, free = call("GET", "/deliveries/available-couriers", vendor)
 check("D-AVAIL courier busy (not in free list) while on a delivery", s == 200 and not any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
 s, b = call("PATCH", f"/orders/{o6['id']}/status", vendor, {"status": "delivered"})
-check("D-AVAIL vendor marks order delivered", s == 200 and b.get("status") == "delivered", b.get("status"))
+check("D-AVAIL vendor cannot mark delivered over accepted courier -> 409", s == 409, b)
+for st in ("picked_up", "on_way", "delivered"):
+    s, b = call("PATCH", f"/deliveries/{d6['id']}/status", courier, {"status": st})
+    assert s == 200, f"D-AVAIL deliver {st} -> {s} {b}"
+s, track = call("GET", "/deliveries/my-orders", customer)
+t6 = next(x for x in track if x["orderId"] == o6["id"])
+s, b = call("POST", f"/deliveries/{d6['id']}/confirm-code", customer, {"code": str(t6["deliveryCode"])})
+check("D-AVAIL customer code completes the delivery", s in (200, 201) and b.get("status") == "delivered", b)
+s, b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 30, "pickupWindowMinutes": 30})
+assert s in (200, 201), f"prep restore after D-AVAIL -> {s} {b}"
 s, free = call("GET", "/deliveries/available-couriers", vendor)
 check("D-AVAIL courier free again after order-path completion", s == 200 and any(c["id"] == (seed_courier or {}).get("id") for c in free), f"free={len(free)}")
 s, team = call("GET", "/couriers", admin)
@@ -1723,7 +1736,7 @@ if mine:
     check("R18 lifetime total paid == plan amount", abs(m["totalPaidLifetime"] - amt) < 0.01, m)
     check("R18 pattern is continuous after this month's payment", m["pattern"] == "continuous", m["pattern"])
     check("R18 nothing owed after payment", m["owedMonths"] == 0 and m["owedAmount"] == 0, m)
-    check("R18 subscriber row carries identity + amounts", all(k in m for k in ("businessName", "ownerName", "amountMonthly", "status", "startsAt", "paidMonths", "paymentsInRange")), list(m.keys()))
+    check("R18 subscriber row carries identity + amounts", all(k in m for k in ("businessName", "ownerName", "amountMonthly", "status", "startsAt", "paidMonths", "totalPaidInRange")) and m["status"] == "paid" and bool(m["startsAt"]) and abs(m["totalPaidInRange"] - amt) < 0.01, list(m.keys()))
 s, b = call("POST", f"/subscriptions/vendor/{sv_id}/commission-cash-paid", admin, {"amount": 100, "method": "cash"})
 check("R18 commission payment recorded", s in (200, 201), b)
 s, subs = call("GET", "/subscriptions/admin/subscribers", admin)
