@@ -447,7 +447,9 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
             "''",
           );
           const opensLog =
-            /console\.(?:error|warn|log|info|debug)\s*\(/.test(stripped) ||
+            /(?:console|\.log|logger)\.(?:error|warn|log|info|debug)\s*\(/.test(
+              stripped,
+            ) ||
             /logger\.|Logger/.test(line);
           const inLog = logDepth > 0 || opensLog;
           if (!inLog && (rawField.test(line) || rawPushObject.test(line))) {

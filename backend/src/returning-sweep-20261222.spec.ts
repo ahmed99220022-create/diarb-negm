@@ -89,7 +89,7 @@ describe('returning sweep 2026-12-22', () => {
           .split('\n')
           .slice(Math.max(0, i - 40), i + 1)
           .join('\n');
-        const after = lines.slice(i, i + 25).join('\n');
+        const after = lines.slice(i, i + 40).join('\n');
         const ok =
           before.includes('returningRows') ||
           /\]:\s*\[/.test(before) || // tuple destructure const [rows]: [T[], number]

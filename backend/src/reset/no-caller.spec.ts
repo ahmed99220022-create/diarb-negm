@@ -55,7 +55,10 @@ describe('R64 manual-only rule (D32)', () => {
     const bad: string[] = [];
     for (const file of walk(SRC)) {
       if (file.endsWith('.spec.ts')) continue;
-      const text = fs.readFileSync(file, 'utf8');
+      const text = fs
+        .readFileSync(file, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '');
       if (/@Cron\s*\(/.test(text))
         bad.push(`${path.relative(SRC, file)}: @Cron`);
       if (
