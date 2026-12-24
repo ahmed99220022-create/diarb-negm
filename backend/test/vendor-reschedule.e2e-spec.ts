@@ -527,7 +527,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const strangerPhone = `010${String(Date.now()).slice(-8)}`;
     const reg = await req('POST', '/auth/register', undefined, {
       phone: strangerPhone,
-password: <redacted>
+      password: seedPassword(),
       fullName: 'عميل غريب اختبار عام',
     });
     expect(reg.status).toBe(201);
