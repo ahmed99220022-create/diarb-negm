@@ -89,6 +89,7 @@ start-backend)
   NODE_OPTIONS=--max-old-space-size=2048 \
   PLATFORM_BACKUP_ENABLED=true PLATFORM_BACKUP_NIGHTLY_DISABLED=true \
   BUILD_COMMIT_SHA="${GITHUB_SHA:-${CIRCLE_SHA1:-ci-local}}" \
+  WHATSAPP_APP_SECRET="${WHATSAPP_APP_SECRET:-ci-fake-whatsapp-secret}" \
   env -u DATABASE_URL -u E2E_DB_URL -u A2_DB_URL \
   -u TRANSLATION_LIFECYCLE_TEST_DB_URL -u TRANSLATION_R2_TEST_DB_URL \
   nohup node dist/main.js > "$ROOT/backend.log" 2>&1 < /dev/null &

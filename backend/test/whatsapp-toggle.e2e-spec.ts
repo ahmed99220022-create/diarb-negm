@@ -9,7 +9,14 @@
 // تحقق الـ webhook (توكن غلط 403، وصح يرد التحدي)، واستقبال الـ
 // webhook. مسار «متربط» (توكن حقيقي) يُغطى في وحدات الخدمة بمُرسل
 // مزيف — الـ e2e لا يتصل بـ Meta أبدًا.
+import { createHmac } from 'crypto';
+import { embeddedSignupState } from '../src/whatsapp/whatsapp-metrics';
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// Synthetic CI secret: stack.sh boots the test backend with this
+// fake value (never a real Meta secret) so the signed-webhook path
+// is exercised exactly as Meta calls it.
+const WA_SECRET = process.env.WHATSAPP_APP_SECRET || 'ci-fake-whatsapp-secret';
 
 // Typed view of the JSON this spec reads over HTTP. parseApiBody
 // validates every field the spec relies on (present fields must
@@ -19,6 +26,8 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 interface ApiRow {
   [key: string]: unknown;
   activationUrl?: string;
+  category?: string;
+  language?: string;
   checklist?: ApiRow[];
   connected?: boolean;
   enabled?: boolean;
@@ -42,7 +51,9 @@ const API_FIELD_KINDS: Record<string, string[]> = {
   rows: ['checklist', 'templates'],
   string: [
     'activationUrl',
+    'category',
     'code',
+    'language',
     'key',
     'name',
     'senderNumber',
@@ -221,8 +232,15 @@ describe('WhatsApp toggle (owner panel)', () => {
     expect(typeof body.verifyToken).toBe('string');
     expect(body.verifyToken?.length).toBeGreaterThan(10);
     expect(Array.isArray(body.templates)).toBe(true);
-    expect(body.templates?.length).toBeGreaterThanOrEqual(7);
-    expect(body.templates?.[0]?.name).toBe('diarbnegm_update');
+    // Coverage-mail P2-3: ONE utility template, ar+en versions only —
+    // no dead catalog entries counted as ready.
+    expect(body.templates?.length).toBe(2);
+    expect(body.templates?.map((t) => t.name)).toEqual([
+      'diarbnegm_update',
+      'diarbnegm_update',
+    ]);
+    expect(body.templates?.map((t) => t.language)).toEqual(['ar', 'en']);
+    expect(body.templates?.every((t) => t.category === 'UTILITY')).toBe(true);
     expect(body.checklist?.find((c) => c.key === 'connection')?.ready).toBe(
       false,
     );
@@ -326,20 +344,56 @@ describe('WhatsApp toggle (owner panel)', () => {
     expect(await ok.text()).toBe('CHAL-9');
   });
 
-  it('استقبال الـ webhook: 200 {received:true}', async () => {
-    const res = await fetch(BASE + '/whatsapp/webhook', {
+  it('استقبال الـ webhook: موقّع 200 {received:true}، وبلا توقيع/بتوقيع غلط 403', async () => {
+    const payload = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [],
+    });
+    // Coverage-mail P2-12: unsigned POSTs fail closed, always.
+    const unsigned = await fetch(BASE + '/whatsapp/webhook', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ object: 'whatsapp_business_account', entry: [] }),
+      body: payload,
+    });
+    expect(unsigned.status).toBe(403);
+    expect(parseApiBody(await unsigned.json()).received).toBe(false);
+    const badSig = await fetch(BASE + '/whatsapp/webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Hub-Signature-256': 'sha256=' + '0'.repeat(64),
+      },
+      body: payload,
+    });
+    expect(badSig.status).toBe(403);
+    const sig =
+      'sha256=' + createHmac('sha256', WA_SECRET).update(payload).digest('hex');
+    const res = await fetch(BASE + '/whatsapp/webhook', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Hub-Signature-256': sig,
+      },
+      body: payload,
     });
     expect(res.status).toBe(200);
     expect(parseApiBody(await res.json()).received).toBe(true);
   });
 
   it('عودة الـ Embedded Signup: كود صحيح 200 بصفحة خطوات بلا كود، وحالة غلط 403', async () => {
-    const ok = await fetch(
+    // Coverage-mail P2-12: state is a nonce derived from the server
+    // verify token, never the old fixed guessable string.
+    const st = await get('/admin/whatsapp/status', owner);
+    const state = embeddedSignupState(st.body.verifyToken as string);
+    expect(state).not.toBe('whatsapp-activation');
+    const fixed = await fetch(
       BASE +
         '/whatsapp/embedded-signup-return?code=CODE-SECRET-123&state=whatsapp-activation',
+    );
+    expect(fixed.status).toBe(403);
+    const ok = await fetch(
+      BASE +
+        `/whatsapp/embedded-signup-return?code=CODE-SECRET-123&state=${encodeURIComponent(state)}`,
     );
     expect(ok.status).toBe(200);
     const html = await ok.text();
@@ -353,7 +407,7 @@ describe('WhatsApp toggle (owner panel)', () => {
     expect(bad.status).toBe(403);
     const err = await fetch(
       BASE +
-        '/whatsapp/embedded-signup-return?error=access_denied&state=whatsapp-activation',
+        `/whatsapp/embedded-signup-return?error=access_denied&state=${encodeURIComponent(state)}`,
     );
     expect(err.status).toBe(200);
     expect(await err.text()).toContain('عملية الربط اتلغت في Meta');
