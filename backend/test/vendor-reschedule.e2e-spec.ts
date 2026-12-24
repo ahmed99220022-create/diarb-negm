@@ -7,6 +7,7 @@ type ApiBody = {
   bodyAr: string;
   bookingId: string;
   bookingNumber: string;
+  code: string;
   closedFrom: boolean;
   closedReason: string;
   closedUntil: boolean;
@@ -491,7 +492,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     expect(rows.some((r: ApiBody) => r.resourceId === b1.id)).toBe(true);
   });
 
-  it('reschedule guards: 409 double-booking, 400 vacation / outside hours / past, 403 customer', async () => {
+  it('reschedule guards: 409 double-booking, 400 vacation / outside hours / past, 403 stranger customer', async () => {
     const clash = await req(
       'POST',
       `/bookings/${b2.id}/reschedule`,
@@ -520,10 +521,25 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       { date: yesterday(), startTime: '10:00' },
     );
     expect(past.status).toBe(400);
+    // Customer SELF-reschedule of his own booking is a deliberate
+    // feature (Money-adv6); the guard is that a STRANGER customer
+    // cannot move someone else's booking.
+    const strangerPhone = `010${String(Date.now()).slice(-8)}`;
+    const reg = await req('POST', '/auth/register', undefined, {
+      phone: strangerPhone,
+password: <redacted>
+      fullName: 'عميل غريب اختبار عام',
+    });
+    expect(reg.status).toBe(201);
+    const ver = await req('POST', '/auth/verify-phone', undefined, {
+      phone: strangerPhone,
+      code: reg.body.code,
+    });
+    expect([200, 201]).toContain(ver.status);
     const denied = await req(
       'POST',
       `/bookings/${b2.id}/reschedule`,
-      customer,
+      ver.body.token,
       { date: D1, startTime: '12:00' },
     );
     expect(denied.status).toBe(403);
