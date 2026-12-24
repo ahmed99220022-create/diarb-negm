@@ -5409,10 +5409,10 @@ export class OpsService {
       ((sql: string, params: unknown[]) => Promise<AuditRow[]>) | null =
       mgr && typeof mgr.query === 'function'
         ? (sql: string, params: unknown[]) =>
-            mgr.query(sql, params) as Promise<AuditRow[]>
+            mgr.query<AuditRow[]>(sql, params)
         : typeof this.ds?.query === 'function'
           ? (sql: string, params: unknown[]) =>
-              this.ds.query(sql, params) as Promise<AuditRow[]>
+              this.ds.query<AuditRow[]>(sql, params)
           : null;
     if (auditQuery) {
       // Tombstones (ad.deleted) + consumed markers
