@@ -83,6 +83,16 @@ function makeSvc(existing: WaitRow[], opts?: { txThrows?: unknown }) {
         if (opts?.txThrows) throw opts.txThrows as Error;
         return cb({
           query: jest.fn(() => Promise.resolve([])),
+          // ADV8: join locks the target resource row in-tx.
+          findOne: jest.fn(
+            (_e: unknown, q: { where: { id: string } }) =>
+              Promise.resolve({
+                id: q.where.id,
+                vendorId: VENDOR_ID,
+                isActive: true,
+                type: 'doctor',
+              }),
+          ),
           getRepository: () => repo,
         });
       }),

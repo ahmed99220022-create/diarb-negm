@@ -455,7 +455,7 @@ describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
       '2026-12-18T10:00:00.000Z',
     );
     expect(e.teamDurationEndsAt('week', '', now)).toBe(
-      '2099-12-22T10:00:00.000Z',
+      '2026-12-22T10:00:00.000Z',
     );
     expect(e.teamDurationEndsAt('month', '', now)).toBe(
       '2027-01-14T10:00:00.000Z',

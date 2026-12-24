@@ -216,7 +216,7 @@ describe('HIGH pre-hijack via unverified re-register', () => {
 
 describe('HIGH phone squatting', () => {
   it('unverified squatter does not block the real owner registering with that phone', async () => {
-    const { svc } = makeSvc();
+    const { svc, sent } = makeSvc();
     await svc.registerEmail({
       fullName: NAME,
       email: 'squatter@example.test',
@@ -225,9 +225,20 @@ describe('HIGH phone squatting', () => {
     });
     const r = await svc.registerEmail({ ...VICTIM });
     expect(r.sent).toBe(true);
+    // Adv5 P1-3: an unverified registrant detaches NOBODY — the
+    // squatter keeps the number until the owner proves his inbox,
+    // then the unproven holder is detached at verification.
     const squatter = (
       svc as unknown as { users: { rows: Row[] } }
     ).users.rows.find((u: Row) => u.email === 'squatter@example.test');
+    expect(squatter?.phone).toBe(VICTIM.phone);
+    const code = sent[sent.length - 1].code;
+    const verified = await svc.verifyEmail(
+      VICTIM.email,
+      code,
+      VICTIM.password,
+    );
+    expect(verified.phone).toBe(VICTIM.phone);
     expect(squatter?.phone ?? null).toBeNull();
   });
 

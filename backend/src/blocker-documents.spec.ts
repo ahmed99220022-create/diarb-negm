@@ -123,7 +123,8 @@ describe('Blocker-documents — submitDocument fileUrl gate', () => {
     ).resolves.toMatchObject({ fileUrl: docRef(OWNER) });
     await expect(
       svc.submitDocument('vendor-1', admin, {
-        docType: 'trade_license',
+        // Different type: second pending trade_license now 409s.
+        docType: 'tax_card',
         fileUrl: docRef(ADMIN),
       }),
     ).resolves.toMatchObject({ fileUrl: docRef(ADMIN) });
