@@ -22,10 +22,13 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     host.innerHTML='<div id="c1">'+w.dnContentSpan('كفتة مشوية على الفحم','')+'</div>'
       +'<div id="c2">'+w.dnContentSpan('كفتة مشوية','Grilled Kofta')+'</div>';
     await sleep(150);
-    log(Z[0]+'-en-original-label', host.querySelector('#c1 .dn-original-lang')!==null
-      && host.querySelector('#c1').innerText.indexOf('(Original in Arabic)')>-1
+    /* i18n8 P2-1: the label rides inside the swap value, exactly
+       once — there is no separate .dn-original-lang span anymore. */
+    log(Z[0]+'-en-original-label', host.querySelector('#c1 .dn-original-lang')===null
+      && (host.querySelector('#c1').innerText.match(/\(Original in Arabic\)/g)||[]).length===1
       && host.querySelector('#c1').innerText.indexOf('كفتة مشوية')>-1);
     log(Z[0]+'-en-translated-no-label', host.querySelector('#c2 .dn-original-lang')===null
+      && host.querySelector('#c2').innerText.indexOf('(Original in Arabic)')===-1
       && host.querySelector('#c2').innerText.indexOf('Grilled Kofta')>-1);
     /* in-place switch to Arabic: label disappears, original stays */
     w.dnI18n.setLang('ar'); await sleep(300);
@@ -34,8 +37,9 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     /* AR viewer, English original, translation missing */
     host.innerHTML='<div id="c3">'+w.dnContentSpan('','Grilled Chicken')+'</div>';
     await sleep(150);
-    log(Z[0]+'-ar-original-label', host.querySelector('#c3 .dn-original-lang')!==null
-      && host.querySelector('#c3').innerText.indexOf('(الأصل بالإنجليزية)')>-1);
+    log(Z[0]+'-ar-original-label', host.querySelector('#c3 .dn-original-lang')===null
+      && (host.querySelector('#c3').innerText.match(/\(الأصل بالإنجليزية\)/g)||[]).length===1
+      && host.querySelector('#c3').innerText.indexOf('Grilled Chicken')>-1);
     w.dnI18n.setLang('en'); await sleep(300);
     log(Z[0]+'-en-inplace-no-ar-label', host.querySelector('#c3').innerText.indexOf('(الأصل بالإنجليزية)')===-1
       && host.querySelector('#c3').innerText.indexOf('Grilled Chicken')>-1);
