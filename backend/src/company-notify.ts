@@ -508,14 +508,14 @@ export async function dispatchWorkMirror(
         ).query;
         if (typeof q === 'function') {
           try {
-            const rows: unknown[] = await q.call(
+            const rows = (await q.call(
               ds,
               `SELECT 1 FROM notifications
                 WHERE "userId" = $1
                   AND (data->>'eventKey' = $2 OR data->>'mirrorEventKey' = $2)
                 LIMIT 1`,
               [ownerId, key],
-            );
+            )) as unknown[];
             already = rows.length > 0;
           } catch {
             /* fall through to the scan below */

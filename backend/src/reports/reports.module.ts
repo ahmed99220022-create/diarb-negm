@@ -57,7 +57,11 @@ import {
   applyAdReviewInTx,
   isMergedAdsVendor,
 } from '../ad-review-tx';
-import type { EntityManager } from 'typeorm';
+import type {
+  EntityManager,
+  EntityTarget,
+  ObjectLiteral,
+} from 'typeorm';
 import { PushModule, PushService } from '../push/push.module';
 import {
   dispatchWorkMirror,
@@ -265,7 +269,10 @@ export class ReportsService {
         !(
           typeof this.ds?.getRepository === 'function' &&
           (await isMergedAdsVendor(
-            { getRepository: (e) => this.ds.getRepository(e) } as never,
+            {
+              getRepository: (e: EntityTarget<ObjectLiteral>) =>
+                this.ds.getRepository(e),
+            } as never,
             adVendor,
           ))
         )

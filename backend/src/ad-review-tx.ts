@@ -141,10 +141,10 @@ async function healLedger(
         // exactly-once held. Guard the insert with a SAVEPOINT when
         // the caller supplied an active transaction, and roll back
         // to it on failure so the tx stays usable (adv8 P2-1).
-        const savepoint =
+        const savepoint: ((sql: string) => Promise<unknown>) | null =
           typeof mgr.query === 'function' &&
           mgr.queryRunner?.isTransactionActive
-            ? mgr.query.bind(mgr)
+            ? (sql: string) => mgr.query!(sql)
             : null;
         if (savepoint) await savepoint('SAVEPOINT ad_ledger_heal');
         try {

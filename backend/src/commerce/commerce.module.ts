@@ -20367,7 +20367,9 @@ export class CommerceService {
           throw new ConflictException('العرض ده اتحسم أصلًا');
         offer.status = 'accepted';
         offer.decidedAt = new Date();
-        let cancelledAll;
+        let cancelledAll: Awaited<
+          ReturnType<CommerceService['doCancelOrder']>
+        >;
         try {
           cancelledAll = await this.doCancelOrder(
             o,
@@ -20697,7 +20699,7 @@ export class CommerceService {
         details: { orderNumber: o.orderNumber, offerId: offer.id },
       }),
     );
-    let cancelled;
+    let cancelled: Awaited<ReturnType<CommerceService['doCancelOrder']>>;
     try {
       cancelled = await this.doCancelOrder(
         o,

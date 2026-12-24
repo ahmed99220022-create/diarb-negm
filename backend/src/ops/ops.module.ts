@@ -5405,11 +5405,16 @@ export class OpsService {
     // freeTwoConsumed tombstone into audit_log inside the delete
     // transaction, and it keeps consuming here. Expired approved
     // ads already consume via their live row above.
-    const auditQuery =
+    type AuditRow = { resourceId?: unknown; details?: unknown };
+    const auditQuery:
+      | ((sql: string, params: unknown[]) => Promise<AuditRow[]>)
+      | null =
       mgr && typeof mgr.query === 'function'
-        ? mgr.query.bind(mgr)
+        ? (sql: string, params: unknown[]) =>
+            mgr.query(sql, params) as Promise<AuditRow[]>
         : typeof this.ds?.query === 'function'
-          ? this.ds.query.bind(this.ds)
+          ? (sql: string, params: unknown[]) =>
+              this.ds.query(sql, params) as Promise<AuditRow[]>
           : null;
     if (auditQuery) {
       // Tombstones (ad.deleted) + consumed markers
@@ -5427,7 +5432,11 @@ export class OpsService {
       );
       const seen = new Set<string>();
       for (const row of rows ?? []) {
-        const rid = row?.resourceId ? String(row.resourceId) : null;
+        const rid =
+          typeof row?.resourceId === 'string' ||
+          typeof row?.resourceId === 'number'
+            ? String(row.resourceId)
+            : null;
         if (rid && (liveConsumingIds.has(rid) || seen.has(rid))) continue;
         if (rid) seen.add(rid);
         const d = (row?.details ?? {}) as {
@@ -6317,11 +6326,11 @@ export class OpsService {
       // claim beside a replayed winner) and roll back to it on
       // failure so the tx stays usable (same pattern as
       // claimPaymentReference / ad-review healLedger).
-      const createSavepoint =
+      const createSavepoint: ((sql: string) => Promise<unknown>) | null =
         mgr &&
         typeof mgr.query === 'function' &&
         mgr.queryRunner?.isTransactionActive
-          ? mgr.query.bind(mgr)
+          ? (sql: string) => mgr.query(sql)
           : null;
       if (createSavepoint) await createSavepoint('SAVEPOINT ad_create');
       let ad!: AdCampaign;
