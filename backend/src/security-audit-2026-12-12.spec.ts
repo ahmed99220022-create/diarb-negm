@@ -546,8 +546,12 @@ describe('8) City settings stored XSS', () => {
     // wrapped in <bdi> — so the old esc(c.nameAr) pin was stale,
     // not an XSS hole. Pin the actual escaper + its definition.
     expect(html).toContain('escU(c.nameAr)');
-    expect(html).toContain("function escU(s){ return '<bdi data-no-i18n data-user-content>'+esc(s)+'</bdi>'; }");
-    expect(html).not.toContain('innerHTML = en ? (\'Diarb Negm Services<span class="splash-city">\' + (c.nameEn');
+    expect(html).toContain(
+      "function escU(s){ return '<bdi data-no-i18n data-user-content>'+esc(s)+'</bdi>'; }",
+    );
+    expect(html).not.toContain(
+      'innerHTML = en ? (\'Diarb Negm Services<span class="splash-city">\' + (c.nameEn',
+    );
     expect(html).not.toContain("'مدينة ' + c.nameAr + '</span>'");
     expect(html).not.toContain("'مدينة ' + c.nameAr + ' | ' + c.nameEn");
   });

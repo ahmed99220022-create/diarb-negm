@@ -68,7 +68,10 @@ function mockDs(actor: Actor, extra: Record<string, unknown> = {}): Ds {
     id: EMP,
     status: 'active',
     role: actor === 'owner' ? 'admin' : 'customer',
-    customRoleId: actor === 'delegate' || actor === 'scoped' ? '77777777-7777-4777-8777-777777777777' : null,
+    customRoleId:
+      actor === 'delegate' || actor === 'scoped'
+        ? '77777777-7777-4777-8777-777777777777'
+        : null,
     scopeVendorId: actor === 'scoped' ? A : null,
   };
   const repos: Record<string, RepoStub> = {
@@ -698,7 +701,8 @@ describe('ads review/update/delete: team grant on ad vendor only', () => {
       findOne: () => Promise.resolve(null),
     };
     s.users = {
-      findOne: () => Promise.resolve({ id: 'u-other', fullName: 'صاحب الإعلان' }),
+      findOne: () =>
+        Promise.resolve({ id: 'u-other', fullName: 'صاحب الإعلان' }),
     };
     s.isFreeListing = () => Promise.resolve(true);
     s.log = () => Promise.resolve(undefined);

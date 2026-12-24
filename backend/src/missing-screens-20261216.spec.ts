@@ -184,9 +184,9 @@ describe('ADM-040 broadcast', () => {
           { id: 'o' } as never,
         ),
       ).rejects.toMatchObject({ status: 400 });
-      await expect(svc.broadcastAudienceCount(audience)).rejects.toMatchObject(
-        { status: 400 },
-      );
+      await expect(svc.broadcastAudienceCount(audience)).rejects.toMatchObject({
+        status: 400,
+      });
       expect(queried).toBe(false);
       expect(saved).toEqual([]);
       expect(pushes).toEqual([]);

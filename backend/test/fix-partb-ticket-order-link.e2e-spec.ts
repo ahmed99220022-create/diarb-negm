@@ -211,8 +211,8 @@ describe('Part-B D4 — ticket created by order number carries it back', () => {
     const prods = await get(`/vendors/${vendor?.id}/products`);
     const product = [...rowsOf(prods.body)].sort(
       (a, b) =>
-      Number(b.stockAvailable ?? b.stock ?? 0) -
-      Number(a.stockAvailable ?? a.stock ?? 0),
+        Number(b.stockAvailable ?? b.stock ?? 0) -
+        Number(a.stockAvailable ?? a.stock ?? 0),
     )[0];
     const vTok = await vendorToken();
     await req('PATCH', `/products/${product?.id}`, vTok, { stock: 100 });

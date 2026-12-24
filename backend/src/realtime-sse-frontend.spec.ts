@@ -39,9 +39,7 @@ describe('realtime SSE frontend', () => {
   });
   it('revoked من الخادم يوقف إعادة الاتصال بنفس التوكن', () => {
     expect(html).toContain("evType === 'revoked'");
-    expect(html).toContain(
-      'if(localFlags.revoked){ __dnRt.deadToken = tok;',
-    );
+    expect(html).toContain('if(localFlags.revoked){ __dnRt.deadToken = tok;');
   });
   it('permissions-changed يعيد الاتصال (مش توكن ميت) عشان الصلاحيات تتقرأ من جديد', () => {
     expect(html).toContain("dataLine.indexOf('permissions-changed') >= 0");

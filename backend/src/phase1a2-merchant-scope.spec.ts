@@ -397,24 +397,24 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
         find: (q?: { where?: { vendorId?: string } }) =>
           Promise.resolve(
             [
-            {
-              id: 's1',
-              vendorId: SCOPE,
-              period: '2026-12',
-              sales: 1,
-              refundsAmt: 0,
-              net: 1,
-              status: 'review',
-            },
-            {
-              id: 's2',
-              vendorId: OTHER,
-              period: '2026-12',
-              sales: 2,
-              refundsAmt: 0,
-              net: 2,
-              status: 'review',
-            },
+              {
+                id: 's1',
+                vendorId: SCOPE,
+                period: '2026-12',
+                sales: 1,
+                refundsAmt: 0,
+                net: 1,
+                status: 'review',
+              },
+              {
+                id: 's2',
+                vendorId: OTHER,
+                period: '2026-12',
+                sales: 2,
+                refundsAmt: 0,
+                net: 2,
+                status: 'review',
+              },
             ].filter(
               (r) => !q?.where?.vendorId || r.vendorId === q.where.vendorId,
             ),
@@ -437,30 +437,30 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
         find: (q?: { where?: { vendorId?: string } }) =>
           Promise.resolve(
             [
-            {
-              id: 'c1',
-              code: 'A',
-              type: 'pct',
-              value: 5,
-              active: true,
-              vendorId: SCOPE,
-            },
-            {
-              id: 'c2',
-              code: 'B',
-              type: 'pct',
-              value: 5,
-              active: true,
-              vendorId: OTHER,
-            },
-            {
-              id: 'c3',
-              code: 'C',
-              type: 'pct',
-              value: 5,
-              active: true,
-              vendorId: null,
-            },
+              {
+                id: 'c1',
+                code: 'A',
+                type: 'pct',
+                value: 5,
+                active: true,
+                vendorId: SCOPE,
+              },
+              {
+                id: 'c2',
+                code: 'B',
+                type: 'pct',
+                value: 5,
+                active: true,
+                vendorId: OTHER,
+              },
+              {
+                id: 'c3',
+                code: 'C',
+                type: 'pct',
+                value: 5,
+                active: true,
+                vendorId: null,
+              },
             ].filter(
               (r) => !q?.where?.vendorId || r.vendorId === q.where.vendorId,
             ),

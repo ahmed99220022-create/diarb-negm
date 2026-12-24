@@ -102,9 +102,7 @@ describe('R4-D428 dynamic URL scheme allowlist', () => {
       safeUrl('https://example.com/storage/v1/object/public/photos-private/x'),
     ).toBe('');
     expect(
-      safeUrl(
-        'https://example.com/storage/v1/object/public\\photos-private/x',
-      ),
+      safeUrl('https://example.com/storage/v1/object/public\\photos-private/x'),
     ).toBe('');
     expect(
       safeUrl(

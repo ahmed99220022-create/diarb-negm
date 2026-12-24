@@ -685,7 +685,11 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(photo.body.payoutState).toBe('awaiting_customer_confirmation');
     expect(photo.body.proofImageUrl).toBeTruthy();
     // proofImageSha is owner-only in the refund presenter.
-    const asOwner = await req('GET', `/refunds/${refund2Id}`, await ownerToken());
+    const asOwner = await req(
+      'GET',
+      `/refunds/${refund2Id}`,
+      await ownerToken(),
+    );
     expect(asOwner.body.proofImageSha).toBeTruthy();
   }, 30000);
 

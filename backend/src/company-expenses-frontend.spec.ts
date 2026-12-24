@@ -73,7 +73,7 @@ function runExpenses(canManage: boolean, data: unknown): string {
         .replace(/"/g, '&quot;'),
     escU: (s: unknown) =>
       '<bdi data-no-i18n data-user-content>' +
-      String(s ?? '')
+      textOf(s)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')

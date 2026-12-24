@@ -59,7 +59,14 @@ function qbRepo(rows: Row[]) {
     createQueryBuilder: jest.fn(() => {
       const params: Record<string, unknown> = {};
       const qb: Record<string, unknown> = {};
-      for (const m of ['select', 'orderBy', 'addOrderBy', 'leftJoin', 'take', 'skip'])
+      for (const m of [
+        'select',
+        'orderBy',
+        'addOrderBy',
+        'leftJoin',
+        'take',
+        'skip',
+      ])
         qb[m] = () => qb;
       for (const m of ['where', 'andWhere'])
         qb[m] = (_sql: string, p?: Record<string, unknown>) => {

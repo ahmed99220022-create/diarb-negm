@@ -60,7 +60,11 @@ function mockDs(): DataSource {
       findOne: (q) =>
         Promise.resolve(
           q?.where?.id === '77777777-7777-4777-8777-777777777777'
-            ? { id: '77777777-7777-4777-8777-777777777777', name: 'scoped_role', permissions: ROLE_PERMS }
+            ? {
+                id: '77777777-7777-4777-8777-777777777777',
+                name: 'scoped_role',
+                permissions: ROLE_PERMS,
+              }
             : null,
         ),
     },

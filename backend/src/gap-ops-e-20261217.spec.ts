@@ -171,9 +171,9 @@ function baseSvc() {
   svc.ds = {
     query: () => Promise.resolve([]),
     getRepository: () => ({
-        find: () => Promise.resolve([]),
-        findOne: () => Promise.resolve(null),
-      }),
+      find: () => Promise.resolve([]),
+      findOne: () => Promise.resolve(null),
+    }),
   };
   svc.vendors = {
     findOne: () =>
@@ -503,9 +503,9 @@ describe('2) emergency choice conditional writes + partial failure', () => {
           query: () => Promise.resolve([]),
           save: txSave,
           getRepository: () => ({
-        find: () => Promise.resolve([]),
-        findOne: () => Promise.resolve(null),
-      }),
+            find: () => Promise.resolve([]),
+            findOne: () => Promise.resolve(null),
+          }),
         }),
       getRepository: () => ({
         find: () => Promise.resolve([]),

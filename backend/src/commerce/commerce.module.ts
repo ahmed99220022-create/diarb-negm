@@ -28533,9 +28533,7 @@ export class CommerceService {
             // the winner's session 0 (never pushed). Exact replay
             // (same amount + actor) proceeds; non-unique errors
             // propagate fail-closed.
-            const pkgIdemKey = this.normalizeIdempotencyKey(
-              dto.idempotencyKey,
-            );
+            const pkgIdemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
             if (pkgIdemKey) {
               try {
                 await this.idem.save(
@@ -28549,8 +28547,7 @@ export class CommerceService {
                 );
               } catch (e) {
                 if (
-                  (e as QueryFailedError & { code?: string })?.code !==
-                  '23505'
+                  (e as QueryFailedError & { code?: string })?.code !== '23505'
                 )
                   throw e;
                 const claim = await this.idem.findOne({

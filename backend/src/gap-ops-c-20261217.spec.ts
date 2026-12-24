@@ -248,9 +248,7 @@ describe('gap1: ad window moves at approval, stored endsAt respected', () => {
       findOne: () => Promise.resolve(null),
       // activeAds fails closed on an empty category table.
       find: () =>
-        Promise.resolve([
-          { id: 'cat-1', slug: 'restaurants', isActive: true },
-        ]),
+        Promise.resolve([{ id: 'cat-1', slug: 'restaurants', isActive: true }]),
     };
     svc.vendors = { find: () => Promise.resolve([]) };
     svc.config = {
@@ -284,9 +282,7 @@ describe('gap1: ad window moves at approval, stored endsAt respected', () => {
       findOne: () => Promise.resolve(null),
       // activeAds fails closed on an empty category table.
       find: () =>
-        Promise.resolve([
-          { id: 'cat-1', slug: 'restaurants', isActive: true },
-        ]),
+        Promise.resolve([{ id: 'cat-1', slug: 'restaurants', isActive: true }]),
     };
     svc.vendors = { find: () => Promise.resolve([]) };
     svc.config = { findOne: () => Promise.resolve(null) };

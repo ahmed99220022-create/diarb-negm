@@ -233,11 +233,7 @@ describe('HIGH phone squatting', () => {
     ).users.rows.find((u: Row) => u.email === 'squatter@example.test');
     expect(squatter?.phone).toBe(VICTIM.phone);
     const code = sent[sent.length - 1].code;
-    const verified = await svc.verifyEmail(
-      VICTIM.email,
-      code,
-      VICTIM.password,
-    );
+    const verified = await svc.verifyEmail(VICTIM.email, code, VICTIM.password);
     expect(verified.phone).toBe(VICTIM.phone);
     expect(squatter?.phone ?? null).toBeNull();
   });
@@ -297,7 +293,11 @@ describe('HIGH staff permission provenance', () => {
   });
 
   it('custom role explicitly granting orders.view (unscoped) may read all; without the code may not', async () => {
-    const role = { id: '77777777-7777-4777-8777-777777777774', name: 'reception', permissions: ['orders.view'] };
+    const role = {
+      id: '77777777-7777-4777-8777-777777777774',
+      name: 'reception',
+      permissions: ['orders.view'],
+    };
     const ds = dsStub(
       [baseUser({ customRoleId: '77777777-7777-4777-8777-777777777774' })],
       [role],
@@ -316,8 +316,19 @@ describe('HIGH staff permission provenance', () => {
 
   it('customRoleId pointing at the seeded admin base role grants no wildcard', async () => {
     const ds = dsStub(
-      [baseUser({ customRoleId: '77777777-7777-4777-8777-777777777775', scopeVendorId: 'vendor-9' })],
-      [{ id: '77777777-7777-4777-8777-777777777775', name: 'admin', permissions: ['*'] }],
+      [
+        baseUser({
+          customRoleId: '77777777-7777-4777-8777-777777777775',
+          scopeVendorId: 'vendor-9',
+        }),
+      ],
+      [
+        {
+          id: '77777777-7777-4777-8777-777777777775',
+          name: 'admin',
+          permissions: ['*'],
+        },
+      ],
     );
     const eff = await effectivePermissions(ds, { id: 'u1' } as never);
     expect(eff.permissions).not.toContain('*');
