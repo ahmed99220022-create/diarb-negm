@@ -93,6 +93,7 @@ export class InProcessQueue implements JobQueue {
   private seq = 0;
   private closed = false;
   private retryTimers = new Set<NodeJS.Timeout>();
+  private retrySlots = 0; // running slots held by pending retries
   constructor(
     private concurrency = 8,
     private maxPending = 10000,
@@ -212,8 +213,10 @@ export class InProcessQueue implements JobQueue {
         this.retryTimers.add(t1);
         // Keep drain() honest while a retry is scheduled.
         this.running++;
+        this.retrySlots++;
         const t2 = setTimeout(() => {
           this.retryTimers.delete(t2);
+          this.retrySlots--;
           this.running--;
           // P4 (2026-12-17): the requeue pump above runs while this
           // retry still holds its `running` slot, so at concurrency
@@ -254,6 +257,10 @@ export class InProcessQueue implements JobQueue {
     this.closed = true;
     for (const t of this.retryTimers) clearTimeout(t);
     this.retryTimers.clear();
+    // Cleared retry timers held running slots that will now never
+    // decrement — release them or close() waits forever.
+    this.running = Math.max(0, this.running - this.retrySlots);
+    this.retrySlots = 0;
     this.pending = [];
     if (this.running > 0)
       await new Promise<void>((resolve) => this.waiters.push(resolve));
@@ -645,6 +652,9 @@ export class RedisQueue implements JobQueue {
         `[queue] sweeper requeued ${claimed} claimed + ${processing} processing orphan(s)`,
       );
     }
+    // Release our sweep lock so the next sweep is not blocked by
+    // our own PX window (best-effort; requeue Lua is atomic).
+    await this.producer.command('DEL', lockKey).catch(() => undefined);
     return { claimed, processing };
   }
   private pushDead(job: Job, error: string): void {

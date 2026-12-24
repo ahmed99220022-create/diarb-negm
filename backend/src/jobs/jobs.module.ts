@@ -1887,7 +1887,7 @@ export class JobsService {
       const list = await this.apps
         .createQueryBuilder('a')
         .where(
-          `EXISTS (SELECT 1 FROM jobs j WHERE j.id::text = a."jobId"
+          `EXISTS (SELECT 1 FROM jobs j WHERE j.id::text = a."jobId"::text
              AND j."vendorId" IN (:...vendorIds))`,
           { vendorIds: mine.map((v) => v.id) },
         )

@@ -354,6 +354,11 @@ const WORDS: Record<string, string> = {
   مشويات: 'Grill',
   مشوي: 'Grilled',
   مشوية: 'Grilled',
+  بسمتي: 'Basmati',
+  عكاوي: 'Akkawi',
+  جبن: 'Cheese',
+  سهرة: 'Evening',
+  بلوتوث: 'Bluetooth',
   مقلي: 'Fried',
   مقلية: 'Fried',
   محمر: 'Fried',
@@ -982,6 +987,7 @@ const EN_PHRASES = [...EN_TO_AR.entries()]
 // «قشطة» من ترتيب القاموس) والنفي لا يضيع (no/not/free-from).
 const EN_TO_AR_OVERRIDES: Record<string, string> = {
   cream: 'كريم',
+  spicy: 'حارة',
   'whipped cream': 'كريمة مخفوقة',
   no: 'لا',
   not: 'لا',
@@ -1580,7 +1586,13 @@ export function assessTranslationQuality(
   // i18n8 P2-8: mirror the AR->EN short-text rule — one unknown
   // word in a short text is a large share of it, never stored as
   // a complete translation (original + language label instead).
+  const longProperName =
+    toks.length >= 4 &&
+    toks.every(
+      (t) => /^[A-Z][a-z]+$/.test(t) && !EN_TO_AR.has(t.toLowerCase()),
+    );
   const incomplete =
+    longProperName ||
     safetyUnknown ||
     (safetyContext && unknown.length > 0) ||
     (unknown.length >= 1 && toks.length <= 4) ||
@@ -1709,7 +1721,10 @@ export function bilingualPair(
     // the literal itself (unknown proper name).
     if (brandLike && pLang === 'en') {
       const arGen = arabicVersionOf(primaryIn);
-      if (!arGen || arGen === primaryIn) return { ar: primaryIn, en: enIn };
+      // Partial generation («Coca كولا») is not a translation of a
+      // brand twin — Latin residue means keep both literals.
+      if (!arGen || arGen === primaryIn || /[A-Za-z]/.test(arGen))
+        return { ar: primaryIn, en: enIn };
     } else if (brandLike) return { ar: primaryIn, en: enIn };
     if (pLang === 'en' && eLang === 'en')
       return { ar: arabicVersionOf(primaryIn), en: enIn };

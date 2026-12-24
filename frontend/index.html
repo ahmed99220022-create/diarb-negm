@@ -4634,7 +4634,7 @@ function dnAltAttrs(ar, en, stale){ ar = ar || ''; en = en || '';
  Arabic original with no label after switching language. */
 function langOf(t){ var a=(String(t||'').match(/[\u0600-\u06FF]/g)||[]).length;
 var e=(String(t||'').match(/[A-Za-z]/g)||[]).length;
-if(!a && !e) return 'none'; return a>=e ? 'ar' : 'en'; }
+if(!a && !e) return 'none'; return a>e ? 'ar' : 'en'; }
 if(stale) en = '';
 var altAr, altEn;
 if(langOf(ar)==='ar' && langOf(en)==='en'){ altAr = ar; altEn = en; }
@@ -34203,7 +34203,7 @@ S.joinRequests = (list || []).map(srvVendorToJoinReq).concat(local);
 }
 function refreshServerJoinRequests(rerender, force){
 if(!(S.account && S.account.customerId)) return Promise.resolve();
-try{var __ex=[];[S.scopeVendorId].concat((S.meTeamMemberships||[]).map(function(m){return m.vendorId;})).forEach(function(id){if(id&&!bizOf(id)&&__ex.indexOf(id)<0)__ex.push(id);});__ex.forEach(function(id){apiGet('/vendors/'+encodeURIComponent(id)).then(function(v){if(v&&v.id&&!w9IsDeleted('vendor',v.id)){upsertBizFromServer(v);if(typeof role!=='undefined'&&role==='vendor')render();}}).catch(function(){});});}catch(e){dnCatchLog(e)}
+try{var __ex=[];[S.scopeVendorId].concat((S.meTeamMemberships||[]).map(function(m){return m.vendorId;})).forEach(function(id){if(id&&!bizOf(id)&&__ex.indexOf(id)<0)__ex.push(id);});__ex.forEach(function(id){apiGet('/vendors/'+encodeURIComponent(id)).then(function(v){if(v&&v.id&&!w9IsDeleted('vendor',v.id)){upsertBizFromServer(v);if(typeof role!=='undefined'&&role==='vendor')render();}}).catch(function(e){dnCatchLog(e)});});}catch(e){dnCatchLog(e)}
 var reqs = [dnGetDeduped('/vendors?ownerId=' + encodeURIComponent(S.account.customerId), !!force)];
 /* W20-M1: استعلامات حالة الأنشطة (pending/approved/rejected) للمالك بس —
  بنفس شرط بوابة غلاف W11 حول GET /join-requests. الجلب بـ ownerId أعلاه

@@ -34977,7 +34977,10 @@ export class CommerceService {
           const recreated = await this.createDeliveryForOrder(anchor, vendor);
           recreatedDeliveryId = recreated?.id ?? null;
         } catch (e) {
-          console.error('[delete-delivery-recreate] failed', e);
+          console.error(
+            '[delete-delivery-recreate] failed',
+            redactLogString(e instanceof Error ? e.message : String(e)),
+          );
         }
         // ADV8 P1-4: if the order was cancelled in the recreate
         // window, no job was minted on purpose — no vendor notice.

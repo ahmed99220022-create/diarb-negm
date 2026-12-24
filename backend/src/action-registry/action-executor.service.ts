@@ -315,10 +315,7 @@ export class ActionExecutorService {
       this.refusalAuditSuppressed++;
       if (this.refusalAuditSuppressed === 1)
         console.error(
-          JSON.stringify({
-            event: 'action_refusal_audit_suppressed',
-            userId: rKey,
-          }),
+          'action_refusal_audit_suppressed userId=' + rKey,
         );
       this.refusalHits.set(rKey, recentRefusals);
       return;
