@@ -4488,14 +4488,27 @@ export class AdminService {
     const bodyAr = String(dto.bodyAr ?? '').trim();
     if (!titleAr || !bodyAr)
       throw new BadRequestException('اكتب عنوان الإعلان ونصه الأول');
-    const roles =
+    // D24-01: object-literal lookup inherits Object.prototype, so
+    // '__proto__'/'constructor'/'toString' resolved truthy and
+    // slipped past fail-closed. Whitelist by equality only; an
+    // unknown audience is a 400 before any query/send.
+    const audienceRole =
+      dto.audience === 'customers'
+        ? 'customer'
+        : dto.audience === 'vendors'
+          ? 'vendor'
+          : dto.audience === 'couriers'
+            ? 'courier'
+            : null;
+    const roles = (
       dto.audience === 'all'
         ? ['customer', 'vendor', 'courier']
-        : [
-            { customers: 'customer', vendors: 'vendor', couriers: 'courier' }[
-              dto.audience
-            ],
-          ];
+        : [audienceRole]
+    ).filter(Boolean);
+    if (!roles.length)
+      throw new BadRequestException(
+        'حدّد الجمهور: الكل أو العملاء أو أصحاب الأنشطة أو مسؤولو التوصيل',
+      );
     // Notify-extra P2-1: idempotency + cooldown + paging. The key
     // rides in every bell row's data.broadcastKey. An explicit key
     // (one per compose/confirm in the UI) resumes a partial send:
@@ -4745,14 +4758,17 @@ export class AdminService {
   /** ADM-040 preview count: how many active accounts an audience
    *  holds right now, so the owner sees the reach before sending. */
   async broadcastAudienceCount(audience: string) {
-    const roles =
-      audience === 'all'
-        ? ['customer', 'vendor', 'courier']
-        : [
-            { customers: 'customer', vendors: 'vendor', couriers: 'courier' }[
-              audience as 'customers'
-            ],
-          ].filter(Boolean);
+    const audienceRole =
+      audience === 'customers'
+        ? 'customer'
+        : audience === 'vendors'
+          ? 'vendor'
+          : audience === 'couriers'
+            ? 'courier'
+            : null;
+    const roles = (
+      audience === 'all' ? ['customer', 'vendor', 'courier'] : [audienceRole]
+    ).filter(Boolean);
     if (!roles.length)
       throw new BadRequestException(
         'حدّد الجمهور: الكل أو العملاء أو أصحاب الأنشطة أو مسؤولو التوصيل',

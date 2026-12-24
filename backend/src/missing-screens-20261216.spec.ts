@@ -158,6 +158,41 @@ describe('ADM-040 broadcast', () => {
     await expect(svc.broadcastAudienceCount('bogus')).rejects.toThrow();
   });
 
+  it('D24-01: prototype-key audiences -> 400, nothing queried/sent', async () => {
+    for (const audience of ['__proto__', 'constructor', 'toString']) {
+      const saved: Row[] = [];
+      const pushes: string[] = [];
+      let queried = false;
+      const svc = adminSvc(
+        {
+          find: () => {
+            queried = true;
+            return Promise.resolve([{ id: 'u1' }]);
+          },
+          count: () => {
+            queried = true;
+            return Promise.resolve(1);
+          },
+        },
+        saved,
+        [],
+        pushes,
+      );
+      await expect(
+        svc.broadcast(
+          { titleAr: 't', bodyAr: 'b', audience: audience as never },
+          { id: 'o' } as never,
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(svc.broadcastAudienceCount(audience)).rejects.toMatchObject(
+        { status: 400 },
+      );
+      expect(queried).toBe(false);
+      expect(saved).toEqual([]);
+      expect(pushes).toEqual([]);
+    }
+  });
+
   it('rejects an empty title/body', async () => {
     const svc = adminSvc(
       { find: () => Promise.resolve([]), count: () => Promise.resolve(0) },
