@@ -29,19 +29,22 @@ describe('P2-S4-2/3 migration twins + verify-chain UQ guard (static; PG NOT RUN 
       );
       expect(sql).toContain('ALTER COLUMN "reversesEntryId" TYPE uuid');
       expect(sql).toContain('RAISE EXCEPTION');
-      expect(sql).toContain('UQ_wallet_ledger_reverses_entry');
     }
+    // Index owned by semantic2 only (adv8 P2-4: duplicate UQ_
+    // names across the chain are forbidden by verify-chain).
+    expect(semantic2).toContain('UQ_wallet_ledger_reverses_entry');
+    expect(money7).not.toContain('CREATE UNIQUE INDEX');
     // money7 index is table-guarded now (empty-DB safe claim is true).
     expect(money7).toContain("to_regclass('public.wallet_ledger')");
     expect(money7.indexOf('\\if :has_wallet_ledger')).toBeLessThan(
       money7.indexOf('CREATE UNIQUE INDEX'),
     );
   });
-  it('verify-chain duplicate check covers UQ_ with identical-definition allowlist', () => {
-    expect(verify).toContain('(IDX_|UQ_)');
+  it('verify-chain duplicate check covers IDX_ + UQ_ + constraint names', () => {
+    expect(verify).toContain('UQ_DUPES=');
+    expect(verify).toContain('CON_DUPES=');
+    expect(verify).toContain('duplicate UQ_ index names across chain');
     expect(verify).toContain('UQ_wallet_ledger_reverses_entry');
-    expect(verify).toContain('definitions identical (normalized)');
-    expect(verify).not.toContain("grep -h 'CREATE .*INDEX.*IDX_'");
   });
 });
 

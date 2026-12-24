@@ -35,6 +35,12 @@ BEGIN
     IF blank_links > 0 THEN
       RAISE NOTICE 'money-adv7: % blank reversesEntryId value(s) (empty/whitespace = no link) convert to NULL -- documented exception, counted here, not silent', blank_links;
     END IF;
+    IF EXISTS (SELECT 1 FROM public.wallet_ledger
+       WHERE "reversesEntryId" IS NOT NULL
+         AND btrim("reversesEntryId"::text) <> ''
+         AND btrim("reversesEntryId"::text) !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') THEN
+      RAISE EXCEPTION 'reversesEntryId holds non-uuid values -- clean them manually; money linkage is never silently nulled';
+    END IF;
     ALTER TABLE public.wallet_ledger
       ALTER COLUMN "reversesEntryId" TYPE uuid
       USING NULLIF(btrim("reversesEntryId"::text), '')::uuid;

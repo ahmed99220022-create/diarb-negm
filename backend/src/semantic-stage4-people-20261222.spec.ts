@@ -248,17 +248,17 @@ describe('P2-S4-9c allSettled semantics (stricter kept, documented)', () => {
 
 describe('P2-S4-1 wallet planner legacy = all-or-nothing in the planner itself', () => {
   const spends = [
-    { id: 's1', refundRequestId: 'r1' },
-    { id: 's2', refundRequestId: 'r1' },
+    { id: 's1', refundRequestId: 'r1', amount: -30 },
+    { id: 's2', refundRequestId: 'r1', amount: -20 },
   ];
   it('legacy unlinked reversal -> [] (never earliest-spend assumption)', () => {
     expect(
-      planWalletSpendReversals(spends, [{ refundRequestId: 'r1' }]),
+      planWalletSpendReversals(spends, [{ refundRequestId: 'r1', amount: 50 }]),
     ).toEqual([]);
     expect(
       planWalletSpendReversals(spends, [
-        { refundRequestId: 'r1', reversesEntryId: 's1' },
-        { refundRequestId: 'r1' },
+        { refundRequestId: 'r1', reversesEntryId: 's1', amount: 30 },
+        { refundRequestId: 'r1', amount: 20 },
       ]),
     ).toEqual([]);
   });

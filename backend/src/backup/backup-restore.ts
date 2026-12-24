@@ -82,6 +82,8 @@ export const RESTORE_PRESERVE_TABLES: readonly string[] = [
   // Pre-migration audit archive (2026-12-20): created after older
   // backups, never replaced or cleared by a restore.
   'audit_log_backup_20261220_premigration',
+  // Reliability7 dedupe archive: never replaced/cleared by restore.
+  'notifications_dedupe_archive',
   'schema_migrations',
   'auth_sessions',
   'auth_refresh_tokens',

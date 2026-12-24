@@ -241,6 +241,10 @@ export const EXCLUDED_TABLES = [
   // Pre-migration audit archive: operational copy, not app data;
   // excluding it keeps older backups restorable (preserved on restore).
   'audit_log_backup_20261220_premigration',
+  // Reliability7 dedupe archive: operational copy of archived
+  // duplicate notifications, not app data; excluding it keeps
+  // older backups restorable (preserved on restore).
+  'notifications_dedupe_archive',
   // Idempotency claims/results are runtime state, not business data:
   // backing them up would resurrect stale replays after a restore.
   'action_idempotency_records',
@@ -270,6 +274,8 @@ export const EXCLUDED_TABLE_REASONS: Record<string, string> = {
   platform_backup_chunks: 'backup storage itself',
   audit_log_backup_20261220_premigration:
     'pre-migration audit archive (operational copy, preserved on restore, not app data)',
+  notifications_dedupe_archive:
+    'dedupe duplicate archive (operational copy, preserved on restore, not app data)',
   action_idempotency_records:
     'runtime idempotency claims (restoring them would resurrect stale replays)',
   phone_claims:

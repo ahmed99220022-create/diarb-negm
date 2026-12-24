@@ -966,6 +966,7 @@ export function byModelBreakdownRows(
   const inRows = new Set(rows.map((r) => r.vendorId));
   for (const r of extraCommissionRows) {
     if (inRows.has(r.vendorId)) continue;
+    inRows.add(r.vendorId);
     const m: string = r.revenueModel ?? 'subscription';
     const b = out[m] ?? (out[m] = blank());
     b.totalCommissionOwed += Number(r.commissionOwed ?? 0);
@@ -8709,18 +8710,24 @@ export class PeopleService {
       // holds in this response by construction (it did not: the
       // total read rows only while buckets included debtors).
       ...(() => {
-        const byModel = this.byModelBreakdown(
-          [...rows, ...this.commissionDebtors(scopedAllRows, rows)],
-          scopedAllRows.filter(
+        const byModel = this.byModelBreakdown(rows, [
+          ...this.commissionDebtors(scopedAllRows, rows),
+          ...scopedAllRows.filter(
             (r) =>
               r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
           ),
-        );
+        ]);
         return {
           byModel,
           totalCommissionOwed: round2(
             Object.values(byModel).reduce(
               (a, b) => a + b.totalCommissionOwed,
+              0,
+            ),
+          ),
+          totalCommissionPaid: round2(
+            Object.values(byModel).reduce(
+              (a, b) => a + b.totalCommissionPaid,
               0,
             ),
           ),
@@ -8995,12 +9002,12 @@ export class PeopleService {
       // Money-adv8 P1-4: same call shape as listSubscribers;
       // totalCommissionOwed is then overwritten with the bucket
       // sum so Σ buckets === total in this response too.
-      byModel: this.byModelBreakdown(
-        [...rows, ...commDebtors],
-        allRows.filter(
+      byModel: this.byModelBreakdown(rows, [
+        ...commDebtors,
+        ...allRows.filter(
           (r) => r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
         ),
-      ),
+      ]),
     };
     duesOut.totalCommissionOwed = round2(
       Object.values(duesOut.byModel).reduce(

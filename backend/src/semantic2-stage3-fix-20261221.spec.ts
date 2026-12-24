@@ -100,6 +100,7 @@ describe('semantic2 P1-1 optional tables + classification gate', () => {
     // table (multi-line @Entity) and NORMAL below; listing it
     // here too hid the overlap inside the known Set.
     'estate_fee_archive_manifest',
+    'notifications_dedupe_archive',
     'orders_r35_backup_20261202',
     'payment_receipts_r35_backup_20261202',
     'schema_migrations',
@@ -521,7 +522,7 @@ describe('semantic2 P2-1 wallet double-reversal DB link', () => {
       `WHERE "kind" = 'spend_reversal' AND "reversesEntryId" IS NOT NULL`,
     );
     expect(sql).toContain(
-      'ALTER TABLE wallet_ledger ENABLE ROW LEVEL SECURITY',
+      'ALTER TABLE public.wallet_ledger ENABLE ROW LEVEL SECURITY',
     );
     const entities = src('entities.ts');
     expect(entities).toContain(
@@ -617,7 +618,7 @@ describe('semantic2 P2-1 wallet double-reversal DB link', () => {
   it('legacy unlinked reversal stays conservative: no new reversal', async () => {
     const { tx, saved, reverse } = makeSvc(
       [spend('s1', -30), spend('s2', -20)],
-      [{ id: 'x1', kind: 'spend_reversal', reversesEntryId: null }],
+      [{ id: 'x1', kind: 'spend_reversal', reversesEntryId: null, amount: 50 }],
     );
     await expect(reverse(tx, input)).resolves.toBe(0);
     expect(saved).toEqual([]);
