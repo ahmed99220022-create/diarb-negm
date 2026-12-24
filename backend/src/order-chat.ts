@@ -28,12 +28,32 @@ export function isOrderChatActive(status: string): boolean {
 /** هل يحتوي النص رقم تليفون مصري؟ تُزال المسافات والشرطات والنقاط
  *  أولًا حتى لا يمرّ الرقم مكتوبًا «0100 123 4567» أو «0100-123-4567».
  *  النمط: 01 ثم 0/1/2/5 ثم 8 أرقام (11 رقمًا بالمجموع). */
-/** تطبيع قبل الفحص (P1-7): أرقام عربية مشرقية/فارسية -> لاتينية،
- *  وحذف المحارف الصفرية وعلامات الاتجاه التي تُدس بين الخانات. */
+/** تطبيع قبل الفحص (P1-7 + 2026-12-24): كل أرقام Unicode من فئة
+ *  Nd -> لاتينية ASCII — لا العربية/الفارسية/العريضة فقط؛ الرياضي
+ *  العريض (𝟎-𝟗) والديفاناغاري (०-९) وكل نظام عشري آخر يطوى بنفس
+ *  القاعدة: كتل Nd أنظمة عشرية متتالية (0..9)، فقيمة الخانة هي
+ *  بُعدها عن صفر كتلتها (أول خانة Nd متصلة قبلها في فضاء
+ *  اليونيكود) modulo 10 — الكتل المتجاورة (رياضي بخمسة أشكال =
+ *  50 خانة متصلة) تنقسم بنفس الحساب. وحذف المحارف الصفرية
+ *  وعلامات الاتجاه التي تُدس بين الخانات.
+ *  حدّ مقصود: حرف واحد ملتصق بين مجموعتين («0100x1234567»)
+ *  يبقى مارًّا — كسر الرقم بحرف يجعله غير مؤكد كتليفون، وطيّ
+ *  الحروف كان سيصنع إيجابًا كاذبًا من نص عادي فيه أرقام وحروف. */
+const ND_RE = /\p{Nd}/u;
+const ndFoldCache = new Map<string, string>();
+function foldNdDigit(ch: string): string {
+  const hit = ndFoldCache.get(ch);
+  if (hit !== undefined) return hit;
+  let cp = ch.codePointAt(0) ?? 0;
+  const start = cp;
+  while (cp > 0 && ND_RE.test(String.fromCodePoint(cp - 1))) cp--;
+  const folded = String((start - cp) % 10);
+  ndFoldCache.set(ch, folded);
+  return folded;
+}
 export function normalizeChatDigits(text: string): string {
   return String(text)
-    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/\p{Nd}/gu, (d) => foldNdDigit(d))
     .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '');
 }
 const DIGIT_WORDS = new Set([
