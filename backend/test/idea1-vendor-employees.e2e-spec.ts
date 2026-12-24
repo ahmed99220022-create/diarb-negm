@@ -124,7 +124,12 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
   let empC!: VendorOwner; // orders.view only
   let empBRowId = '';
 
-  async function makeVendor(owner: VendorOwner, slug: string, name: string) {
+  async function makeVendor(
+    owner: VendorOwner,
+    slug: string,
+    name: string,
+    kind: 'product' | 'service' = 'product',
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -158,7 +163,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
         categoryId: cats[slug],
         price: 60,
         stock: 50,
-        kind: 'product',
+        kind,
       },
     );
     expect([200, 201]).toContain(p.status);
@@ -231,10 +236,13 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
       'صيدلية موظفين فكرة واحد',
     ));
     eduOwner = await freshCustomer('صاحب مركز فكرة واحد اختبار');
+    // Service bookings require kind='service' (P0-1 physical-good
+    // guard) — the edu centre's bookable item is a service.
     ({ vendor: eduVendor, product: eduProduct } = await makeVendor(
       eduOwner,
       'education',
       'مركز موظفين فكرة واحد',
+      'service',
     ));
     customer = await freshCustomer('زبون اختبار فكرة واحد توصيل');
     empA = await freshCustomer('موظف عرض فكرة واحد اختبار');

@@ -146,6 +146,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
   let owner: ApiRow;
   let vendor: ApiRow;
   let product: ApiRow;
+  let serviceProduct: ApiRow;
   let otherOwner: ApiRow;
   let otherVendor: ApiRow;
   let customer: ApiRow;
@@ -273,6 +274,18 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     });
     expect([200, 201]).toContain(p.status);
     product = p.body;
+    // Service bookings require kind='service' (P0-1 physical-good
+    // guard) — separate bookable service at the same vendor.
+    const sp = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
+      description: 'وصف خدمة اختبار',
+      nameAr: 'خدمة جولة واحد',
+      categoryId: cats['pharmacies'],
+      price: 60,
+      stock: 50,
+      kind: 'service',
+    });
+    expect([200, 201]).toContain(sp.status);
+    serviceProduct = sp.body;
     otherOwner = await freshCustomer('صاحب نشاط آخر جولة واحد');
     otherVendor = await makeVendor(otherOwner, 'صيدلية أخرى جولة واحد');
     customer = await freshCustomer('زبون جولة واحد موظفين');
@@ -668,7 +681,7 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     // حجز خدمة + إيصال: e1 لا يؤكد، e2 يؤكد بالصلاحية الصريحة
     const bk = await req('POST', '/bookings/service', customer.token, {
       vendorId: vendor.id,
-      productId: product.id,
+      productId: serviceProduct.id,
       date: datePlus(20),
       timeSlot: '12:00',
       paymentMethod: 'instapay',
