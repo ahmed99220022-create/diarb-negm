@@ -251,17 +251,30 @@ describe('W6 D-W4-1 — seeded bookable vendors accept a prepaid method', () => 
     await req('POST', `/bookings/${bookingId}/cancel`, customer, {});
   }
 
-  it('seeded lesson vendor offers instapay and books with it (zero total auto-confirms)', async () => {
+  it('seeded lesson vendor offers instapay and books a course with it', async () => {
     await methodsIncludeInstapay(resources.lesson);
+    // Lesson price comes from the chosen course (service product);
+    // a bare zero-price lesson resource booking is refused.
+    const prods = await req(
+      'GET',
+      `/vendors/${resources.lesson.vendorId}/products`,
+      customer,
+    );
+    expect(prods.status).toBe(200);
+    const course = (prods.body as ApiRow[]).find(
+      (x) => x.kind === 'service' && Number(x.price) > 0,
+    );
+    expect(course).toBeTruthy();
     const { status, body } = await req('POST', '/bookings', customer, {
       resourceId: resources.lesson.id,
+      productId: course!.id,
       date: '2027-01-21',
       startTime: '16:00',
       paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
-    expect(Number(body.totalPrice)).toBe(0);
+    expect(Number(body.totalPrice)).toBe(Number(course!.price));
     await cancelQuietly(body.id);
   });
 
