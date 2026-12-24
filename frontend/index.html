@@ -4787,7 +4787,7 @@ if(__m172 && +__m172[1] >= 16 && +__m172[1] <= 31) return '';
 var __path = v.slice(8 + __auth.length).split(/[?#]/)[0];
 try { for(var __i = 0; __i < 3 && __path.indexOf('%') > -1; __i++) __path = decodeURIComponent(__path); } catch(__e){ dnCatchLog(__e); return ''; }
 __path = __path.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-for(var __di = 0; __di < 8; __di++){ var __np = __path.replace(/^\/\.\.(?=\/|$)/, '').replace(/\/\.(?=\/|$)/g, '').replace(/\/[^\/]+\/\.\.(?=\/|$)/g, ''); if(__np === __path) break; __path = __np; }
+for(var __di = 0; __di < 8; __di++){ var __np = __path.replace(/^\/\.\.(?=\/|$)/, '').replace(/\/\.(?=\/|$)/g, '').replace(/\/[^/]+\/\.\.(?=\/|$)/g, ''); if(__np === __path) break; __path = __np; }
 if(/\/storage\/v1\/object\/(public\/|sign\/|authenticated\/)?photos-private\//i.test(__path)) return '';
 if(/\/storage\/v1\/object\/(public\/|sign\/|authenticated\/)?photos\/(rx|receipt|document)\//i.test(__path)) return '';
 return v;
