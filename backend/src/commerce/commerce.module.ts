@@ -296,6 +296,7 @@ import {
   teamMembershipActive,
   teamRowGrantsWithToggles,
   effectiveResourceScopes,
+  delegationOwnerId,
   platformOptionVeto,
 } from '../rbac';
 import {
@@ -2848,8 +2849,8 @@ export class CommerceService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
+    if (!row) return false;
     return (
-      !!row &&
       teamMembershipActive(row) &&
       !teamRowDenies(row, perm) &&
       !teamRowDenies(row, null) &&
@@ -2858,7 +2859,13 @@ export class CommerceService {
         vendorId,
         userId,
         perm,
-        teamRowGrants(row, perm),
+        // Previous owner's delegation: no booking codes either.
+        teamRowGrants(
+          row,
+          perm,
+          undefined,
+          await delegationOwnerId(this.ds, row),
+        ),
       ))
     );
   }
@@ -2882,14 +2889,21 @@ export class CommerceService {
       teamRowDenies(row, null)
     )
       return false;
-    if (!resourceScopeAllows(effectiveResourceScopes(row), perm, resourceId))
+    const ownerId = await delegationOwnerId(this.ds, row);
+    if (
+      !resourceScopeAllows(
+        effectiveResourceScopes(row, undefined, ownerId),
+        perm,
+        resourceId,
+      )
+    )
       return false;
     return teamOptionEnabled(
       this.ds,
       vendorId,
       userId,
       perm,
-      teamRowGrants(row, perm),
+      teamRowGrants(row, perm, undefined, ownerId),
     );
   }
   /** True when a team row explicitly scopes this code away from the
@@ -2905,7 +2919,11 @@ export class CommerceService {
       where: { userId, vendorId },
     });
     if (!row || !teamMembershipActive(row)) return false;
-    const scopes = effectiveResourceScopes(row);
+    const scopes = effectiveResourceScopes(
+      row,
+      undefined,
+      await delegationOwnerId(this.ds, row),
+    );
     if (!(perm in scopes)) return false;
     return !resourceScopeAllows(scopes, perm, resourceId);
   }
@@ -2927,7 +2945,7 @@ export class CommerceService {
     if (user.role === 'admin' || vendor.ownerId === user.id) return null;
     const row = await this.teamRowOf(user.id, vendor.id);
     if (!row || !teamMembershipActive(row)) return null;
-    const scopes = effectiveResourceScopes(row);
+    const scopes = effectiveResourceScopes(row, undefined, vendor.ownerId);
     const entry = scopes[perm];
     if (entry === undefined || entry.includes('*')) return null;
     return scopes;
@@ -3052,7 +3070,7 @@ export class CommerceService {
           if (
             (await teamRowGrantsWithToggles(this.ds, row, x)) &&
             resourceScopeAllows(
-              effectiveResourceScopes(row),
+              effectiveResourceScopes(row, undefined, vendor.ownerId),
               x,
               typeof data.resourceId === 'string' ? data.resourceId : null,
             )
@@ -3349,7 +3367,12 @@ export class CommerceService {
           row.vendorId,
           user.id,
           viewPerm,
-          teamRowGrants(row, viewPerm),
+          teamRowGrants(
+            row,
+            viewPerm,
+            undefined,
+            await delegationOwnerId(this.ds, row),
+          ),
         ))
       ) {
         ids.push(row.vendorId);
@@ -14376,13 +14399,21 @@ export class CommerceService {
       if (r.kind === 'booking') {
         const b = r.bookingId ? byBid.get(r.bookingId) : undefined;
         return resourceScopeAllows(
-          effectiveResourceScopes(trow),
+          effectiveResourceScopes(
+            trow,
+            undefined,
+            byVid.get(r.vendorId)?.ownerId ?? null,
+          ),
           'bookings.confirm_payment',
           b?.resourceId ?? null,
         );
       }
       return resourceScopeAllows(
-        effectiveResourceScopes(trow),
+        effectiveResourceScopes(
+          trow,
+          undefined,
+          byVid.get(r.vendorId)?.ownerId ?? null,
+        ),
         'orders.confirm_payment',
         null,
       );
@@ -23954,35 +23985,42 @@ export class CommerceService {
     if (v.ownerId === user.id || user.role === 'admin') return;
     if (r.assignedUserId && r.assignedUserId === user.id) return;
     if (
-      (await this.teamScopeDeniesResource(
+      (await this.teamMemberHasPermForResource(
         user.id,
         v.id,
         'bookings.reschedule',
         r.id,
-      )) &&
-      (await this.teamScopeDeniesResource(
+      )) ||
+      (await this.teamMemberHasPermForResource(
         user.id,
         v.id,
         'resources.create',
         r.id,
       ))
-    ) {
-      throw new ForbiddenException(whatAr);
-    }
+    )
+      return;
+    // P1 (2026-12-23): a scoped bookings.reschedule row that excludes
+    // this resource (e.g. an emergency delegate named for ONE doctor)
+    // must deny here, before the employeeMayActOnVendor fallback —
+    // that fallback's team check is activity-wide (teamMemberHasPerm,
+    // no resource scope), so it re-admitted the delegate to every
+    // other resource. The old guard denied only when BOTH codes were
+    // scoped away, and resources.create has no scope entry for a
+    // delegate, so it never fired. Same narrowing assertRescheduleScope
+    // already applies; a platform employee with no scoped team row is
+    // unaffected and still reaches the fallback below.
     if (
-      (await this.teamMemberHasPermForResource(
+      await this.teamScopeDeniesResource(
         user.id,
         v.id,
         'bookings.reschedule',
         r.id,
-      )) ||
-      (await this.teamMemberHasPermForResource(
-        user.id,
-        v.id,
-        'resources.create',
-        r.id,
-      )) ||
-      (await this.employeeMayActOnVendor(user, v.id, 'bookings.reschedule'))
+      )
+    ) {
+      throw new ForbiddenException(whatAr);
+    }
+    if (
+      await this.employeeMayActOnVendor(user, v.id, 'bookings.reschedule')
     )
       return;
     throw new ForbiddenException(whatAr);

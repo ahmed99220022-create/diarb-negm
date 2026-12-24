@@ -482,7 +482,10 @@ describe('emergency delegation (R6)', () => {
         )
       ).status,
     ).toBe(403);
-    // Emergency absence outside delegation scope: direct API 403.
+    // Emergency absence outside delegation scope: direct API 403,
+    // and no absence window is created on the out-of-scope resource
+    // (P1 2026-12-23: this returned 201 and created the window via
+    // the activity-wide employee fallback in assertEmergencyActor).
     const D = cairoDatePlus(70);
     expect(
       (
@@ -493,6 +496,12 @@ describe('emergency delegation (R6)', () => {
         })
       ).status,
     ).toBe(403);
+    const after = await req('GET', `/resources/${docB.id}`, owner);
+    expect(after.status).toBe(200);
+    const windows = (after.body.absenceWindows ?? []) as unknown as ApiBody[];
+    expect(
+      windows.some((w) => String(w.startsAt).startsWith(D)),
+    ).toBe(false);
   });
 
   it('proposals need customer consent; original fixed; accept audited', async () => {

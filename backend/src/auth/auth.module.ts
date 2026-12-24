@@ -974,10 +974,13 @@ export class AuthService {
     const teamVendors = teamVendorIds.length
       ? await this.vendors.find({
           where: teamVendorIds.map((id) => ({ id })),
-          select: { id: true, nameAr: true },
+          select: { id: true, nameAr: true, ownerId: true },
         })
       : [];
     const teamVendorName = new Map(teamVendors.map((v) => [v.id, v.nameAr]));
+    const teamVendorOwner = new Map(
+      teamVendors.map((v) => [v.id, v.ownerId]),
+    );
     const isOwner = user?.role === 'admin';
     // Phase1A.2: resolve the scoped-merchant-employee activity.
     let scopeVendorId: string | null = null;
@@ -1010,7 +1013,11 @@ export class AuthService {
         r.id,
         this.ds
           ? await effectiveTeamPermissionsWithToggles(this.ds, r)
-          : effectiveTeamPermissions(r),
+          : effectiveTeamPermissions(
+              r,
+              undefined,
+              teamVendorOwner.get(r.vendorId) ?? null,
+            ),
       );
     }
     const approved = mine.filter((v) => v.status === 'approved');
@@ -1041,7 +1048,13 @@ export class AuthService {
               ? ('active' as const)
               : ('inactive' as const),
             permissionWindows: visibleTeamWindows(r),
-            resourceScopes: effectiveResourceScopes(r),
+            // Previous owner's delegation shows no named-resource
+            // scope after a transfer (same rule as the API checks).
+            resourceScopes: effectiveResourceScopes(
+              r,
+              undefined,
+              teamVendorOwner.get(r.vendorId) ?? null,
+            ),
             emergencyDelegation:
               (r.emergencyDelegation as Record<string, unknown> | null) ?? null,
             expiresAt: r.expiresAt ?? null,

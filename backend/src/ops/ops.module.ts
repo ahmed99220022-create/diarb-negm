@@ -224,6 +224,7 @@ import {
   buildEmergencyDelegation,
   normalizeEmergencyDelegation,
   emergencyDelegationState,
+  emergencyDelegationStateForOwner,
   delegatedSchedulingGrantError,
   DELEGATED_SCHEDULING_PERMISSIONS,
   type EmergencyDelegation,
@@ -2833,7 +2834,11 @@ export class OpsService {
     if (delegateView) {
       return rows.map((r) => {
         const scopes: Record<string, string[]> = {};
-        const effScopes = effectiveResourceScopes(r);
+        const effScopes = effectiveResourceScopes(
+          r,
+          undefined,
+          vendor.ownerId,
+        );
         for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
           const entry = effScopes[code];
           if (entry) scopes[code] = entry;
@@ -2849,7 +2854,11 @@ export class OpsService {
           permissions: (r.permissions ?? []).filter((c) =>
             DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
           ),
-          effectivePermissions: effectiveTeamPermissions(r).filter((c) =>
+          effectivePermissions: effectiveTeamPermissions(
+            r,
+            undefined,
+            vendor.ownerId,
+          ).filter((c) =>
             DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
           ),
           resourceScopes: scopes,
@@ -2868,6 +2877,7 @@ export class OpsService {
         r,
         byId.get(r.userId)?.fullName ?? null,
         byId.get(r.userId)?.phone ?? null,
+        vendor.ownerId,
       ),
     );
   }
@@ -2876,12 +2886,23 @@ export class OpsService {
     r: VendorTeamMember,
     name?: string | null,
     phone?: string | null,
+    // Current owner: a previous owner's delegation must not show
+    // as effective booking permissions/scopes after a transfer.
+    currentOwnerId?: string | null,
   ) {
     return {
       ...r,
       permissionWindows: visibleTeamWindows(r),
-      effectivePermissions: effectiveTeamPermissions(r),
-      effectiveResourceScopes: effectiveResourceScopes(r),
+      effectivePermissions: effectiveTeamPermissions(
+        r,
+        undefined,
+        currentOwnerId,
+      ),
+      effectiveResourceScopes: effectiveResourceScopes(
+        r,
+        undefined,
+        currentOwnerId,
+      ),
       effectiveStatus: teamRowEffectiveActive(r) ? 'active' : 'inactive',
       name: name ?? null,
       fullName: name ?? null,
@@ -3060,6 +3081,7 @@ export class OpsService {
         saved,
         memberUser?.fullName ?? null,
         memberUser?.phone ?? null,
+        teamVendor.ownerId,
       ),
       window,
     };
@@ -3142,6 +3164,7 @@ export class OpsService {
         saved,
         memberUser?.fullName ?? null,
         memberUser?.phone ?? null,
+        teamVendor.ownerId,
       ),
       deletedWindowId: windowId,
       window: removed,
@@ -3351,7 +3374,11 @@ export class OpsService {
             // record so the standing code is not shadowed by it
             // (effectiveTeamPermissions legacy-plant guard).
             if (
-              emergencyDelegationState(m.emergencyDelegation) !== 'active' &&
+              emergencyDelegationStateForOwner(
+                m.emergencyDelegation,
+                Date.now(),
+                teamVendor.ownerId,
+              ) !== 'active' &&
               normalizeEmergencyDelegation(m.emergencyDelegation)
             ) {
               m.emergencyDelegation = null;
@@ -3679,8 +3706,16 @@ export class OpsService {
           }
         }
         const grantError = delegatedSchedulingGrantError({
-          actorPermissions: effectiveTeamPermissions(fresh),
-          actorScopes: effectiveResourceScopes(fresh),
+          actorPermissions: effectiveTeamPermissions(
+            fresh,
+            undefined,
+            teamVendor.ownerId,
+          ),
+          actorScopes: effectiveResourceScopes(
+            fresh,
+            undefined,
+            teamVendor.ownerId,
+          ),
           delegationResourceIds: freshDelegation.resourceIds,
           targetPermissions: resulting,
           targetScopes: newResourceScopes ?? m.resourceScopes ?? {},
@@ -3769,7 +3804,11 @@ export class OpsService {
         dto.permissions !== undefined &&
         delegationGrant === undefined &&
         normalizeEmergencyDelegation(m.emergencyDelegation) &&
-        emergencyDelegationState(m.emergencyDelegation) !== 'active'
+        emergencyDelegationStateForOwner(
+          m.emergencyDelegation,
+          Date.now(),
+          teamVendor.ownerId,
+        ) !== 'active'
       ) {
         m.emergencyDelegation = null;
       }
@@ -3920,6 +3959,7 @@ export class OpsService {
       saved,
       memberUser?.fullName ?? null,
       delegate ? null : (memberUser?.phone ?? null),
+      teamVendor.ownerId,
     );
     return delegate
       ? {

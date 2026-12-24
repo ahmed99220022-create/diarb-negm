@@ -72,6 +72,7 @@ import {
 import { platformOwnerEmail } from './platform-owner';
 import {
   emergencyDelegationState,
+  emergencyDelegationStateForOwner,
   normalizeEmergencyDelegation,
   DELEGATED_SCHEDULING_PERMISSIONS,
 } from './emergency-delegation';
@@ -1159,6 +1160,10 @@ export function teamRowDenies(
 export function effectiveTeamPermissions(
   row: TeamRowLike | null | undefined,
   now?: Date | number,
+  // Current activity owner: a delegation granted by a PREVIOUS
+  // owner is dead for the scheduling codes too, not only in the
+  // team path. Decision points must pass it (null = fail closed).
+  currentOwnerId?: string | null,
 ): string[] {
   // Expired grant = no permissions at all (an allow window cannot
   // revive it; renewal is the activity owner's explicit act).
@@ -1183,9 +1188,10 @@ export function effectiveTeamPermissions(
   // allow window below is a separate owner grant and still counts,
   // and the owner re-granting the codes explicitly clears the dead
   // record (updateTeamMember), so standing grants stay possible.
-  const delegationState = emergencyDelegationState(
+  const delegationState = emergencyDelegationStateForOwner(
     row.emergencyDelegation,
     nowMs,
+    currentOwnerId,
   );
   if (delegationState === 'active') {
     out.add('vendor_team.manage');
@@ -1214,10 +1220,11 @@ export function teamRowGrants(
   row: TeamRowLike | null | undefined,
   code: string,
   now?: Date | number,
+  currentOwnerId?: string | null,
 ): boolean {
   if (!row || !TEAM_GRANTABLE_PERMISSIONS.has(code)) return false;
   if (isGrantExpired(row.expiresAt, nowMsOf(now))) return false;
-  const eff = effectiveTeamPermissions(row, now);
+  const eff = effectiveTeamPermissions(row, now, currentOwnerId);
   if (eff.includes(code)) return true;
   if (
     code === 'subscriptions.view' &&
@@ -1236,6 +1243,7 @@ export function teamRowGrants(
 export function effectiveResourceScopes(
   row: TeamRowLike | null | undefined,
   now?: Date | number,
+  currentOwnerId?: string | null,
 ): Record<string, string[]> {
   const stored =
     row?.resourceScopes && typeof row.resourceScopes === 'object'
@@ -1247,7 +1255,12 @@ export function effectiveResourceScopes(
   }
   if (!row) return out;
   const d = normalizeEmergencyDelegation(row.emergencyDelegation);
-  if (!d || emergencyDelegationState(d, nowMsOf(now)) !== 'active') return out;
+  if (
+    !d ||
+    emergencyDelegationStateForOwner(d, nowMsOf(now), currentOwnerId) !==
+      'active'
+  )
+    return out;
   const storedPerms = Array.isArray(row.permissions) ? row.permissions : [];
   for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
     const cur = out[code];
@@ -2044,6 +2057,26 @@ export async function teamOptionEnabled(
   if (r.source === 'vendor' && isTeamSensitivePermission(perm)) return false;
   return r.enabled && (r.source === 'vendor' || r.source === 'employee');
 }
+/** Current owner of a team row's activity, for the grantedBy
+ *  check. Only read when a delegation record exists; any read
+ *  failure / missing vendor returns null so the delegation reads
+ *  as dead (fail closed) instead of riding the previous owner. */
+export async function delegationOwnerId(
+  ds: DataSource | EntityManager,
+  row: TeamRowLike & { vendorId: string },
+): Promise<string | null | undefined> {
+  if (!normalizeEmergencyDelegation(row.emergencyDelegation))
+    return undefined;
+  try {
+    const vendor = await ds
+      .getRepository(Vendor)
+      .findOne({ where: { id: row.vendorId }, select: { ownerId: true } });
+    return vendor?.ownerId ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** ONE team-row decision incl. timed option toggles — the helper
  *  service/notification sites must use instead of bare
  *  teamRowGrants (which ignores global/vendor/employee/user toggle
@@ -2058,12 +2091,18 @@ export async function teamRowGrantsWithToggles(
 ): Promise<boolean> {
   if (!row || !teamMembershipActive(row)) return false;
   if (teamRowDenies(row, perm) || teamRowDenies(row, null)) return false;
+  // Previous owner's delegation grants nothing here either.
+  const ownerId =
+    perm === 'vendor_team.manage' ||
+    DELEGATED_SCHEDULING_PERMISSIONS.includes(perm)
+      ? await delegationOwnerId(ds, row)
+      : undefined;
   return teamOptionEnabled(
     ds,
     row.vendorId,
     row.userId,
     perm,
-    teamRowGrants(row, perm),
+    teamRowGrants(row, perm, undefined, ownerId),
   );
 }
 
@@ -2077,7 +2116,13 @@ export async function effectiveTeamPermissionsWithToggles(
   row: (TeamRowLike & { vendorId: string; userId: string }) | null | undefined,
 ): Promise<string[]> {
   if (!row || !teamMembershipActive(row)) return [];
-  const base = new Set(effectiveTeamPermissions(row));
+  const base = new Set(
+    effectiveTeamPermissions(
+      row,
+      undefined,
+      await delegationOwnerId(ds, row),
+    ),
+  );
   let rows: OptionToggleRow[] = [];
   try {
     rows = await optionToggleRows(
@@ -2428,6 +2473,7 @@ export async function assertOwnerOrGrantedForVendor(
         vendorId,
       });
       if (team && teamMembershipActive(team)) {
+        const ownerId = await delegationOwnerId(ds, team);
         for (const perm of grantedPermissions) {
           if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) continue;
           if (teamRowDenies(team, perm) || teamRowDenies(team, null)) continue;
@@ -2437,7 +2483,7 @@ export async function assertOwnerOrGrantedForVendor(
               vendorId,
               user.id,
               perm,
-              teamRowGrants(team, perm),
+              teamRowGrants(team, perm, undefined, ownerId),
             )
           )
             return;
@@ -3128,7 +3174,7 @@ export class PermissionsGuard implements CanActivate {
             vendorId,
             userId,
             perm,
-            teamRowGrants(team, perm),
+            teamRowGrants(team, perm, undefined, target?.ownerId ?? null),
           ))
         ) {
           teamGrants = false;
@@ -3407,11 +3453,16 @@ export class PermissionsGuard implements CanActivate {
     // منه) — subscriptions.view في صف الفريق أو payments.view
     // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
     if (!row || !teamMembershipActive(row)) return false;
+    // Previous owner's emergency delegation opens no route here:
+    // bookings.* on its named resources dies with the transfer,
+    // exactly as vendor_team.manage already did in the team path.
+    const ownerId = await delegationOwnerId(this.ds, row);
     for (const p of required) {
       if (teamRowDenies(row, p) || teamRowDenies(row, null)) return false;
       const rowGrants =
-        teamRowGrants(row, p) ||
-        (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view'));
+        teamRowGrants(row, p, undefined, ownerId) ||
+        (p === 'subscriptions.view' &&
+          teamRowGrants(row, 'payments.view', undefined, ownerId));
       if (!(await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants)))
         return false;
     }

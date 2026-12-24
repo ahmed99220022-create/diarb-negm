@@ -100,6 +100,30 @@ export function emergencyDelegationState(
   return 'active';
 }
 
+/**
+ * Delegation state against the activity's CURRENT owner.
+ * A delegation is the granting owner's act: once ownership moves,
+ * a record granted by the PREVIOUS owner is dead immediately —
+ * for team management AND for the booking/scheduling codes on its
+ * named resources — not only when its 72h run out (the team path
+ * checked grantedBy, the booking path did not). Passing
+ * `currentOwnerId === undefined` means the caller has no vendor
+ * context (pure/presentation helpers); every authorization
+ * decision point must pass the vendor's current ownerId (null =
+ * vendor gone/unresolvable, fail closed).
+ */
+export function emergencyDelegationStateForOwner(
+  input: unknown,
+  now: Date | number,
+  currentOwnerId: string | null | undefined,
+): DelegationState {
+  const state = emergencyDelegationState(input, now);
+  if (state === 'none' || currentOwnerId === undefined) return state;
+  const d = normalizeEmergencyDelegation(input);
+  if (!d || !currentOwnerId || d.grantedBy !== currentOwnerId) return 'revoked';
+  return state;
+}
+
 export function isEmergencyDelegationActive(
   input: unknown,
   now: Date | number = Date.now(),
