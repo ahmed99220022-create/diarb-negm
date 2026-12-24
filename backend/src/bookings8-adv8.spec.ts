@@ -182,3 +182,18 @@ describe('ADV8 P2-9 courier status/delete race with accept', () => {
     expect(del).toContain('courierAssignedAt: null');
   });
 });
+
+describe('D24-10 package-claim race (shape-independent claim)', () => {
+  it('claim key inserted after session 0, amount=sessions, conflict 409', () => {
+    const s = commerce();
+    expect(s).toContain('export function packageClaimIdempotencyKey');
+    expect(s).toContain('packageClaimIdempotencyKey(pkgIdemKey)');
+    expect(s).toContain('amount: sessions');
+    expect(s).toContain('Number(claim.amount) !== sessions');
+    // claim precedes createdSessions.push(one) in the package loop
+    const claimAt = s.indexOf('atomic shape claim BEFORE extra sessions');
+    const pushAt = s.indexOf('createdSessions.push(one);', claimAt);
+    expect(claimAt).toBeGreaterThan(-1);
+    expect(pushAt).toBeGreaterThan(claimAt);
+  });
+});

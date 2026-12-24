@@ -652,6 +652,19 @@ export function packageSessionIdempotencyKey(
   const digest = createHash('sha256').update(key).digest('hex');
   return `pkg:${digest}:s${sessionIndex}`;
 }
+/** D24-10 package-claim race: per-session keys are shape-dependent
+ *  in effect — two concurrent creates with the same base key and
+ *  different session counts share session 0 (replay) and the larger
+ *  then creates the extra paid sessions under the original intent.
+ *  This shape-INDEPENDENT claim key is inserted (amount = sessions)
+ *  right after session 0, before any extra session exists: the
+ *  unique index admits one shape, a conflicting amount/actor 409s,
+ *  an exact replay proceeds. */
+export function packageClaimIdempotencyKey(key: string): string {
+  if (key.length <= 120) return `${key}:pkgclaim`;
+  const digest = createHash('sha256').update(key).digest('hex');
+  return `pkg:${digest}:pkgclaim`;
+}
 
 /** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي) — R4-D464
  *  (train 19): same 2000–2100 window as input-limits.isRealDateStr,
@@ -28512,6 +28525,50 @@ export class CommerceService {
             },
             { sessionIndex: i, packageSessions: sessions },
           );
+          if (i === 0 && dto.idempotencyKey && typeof one.id === 'string') {
+            // D24-10: atomic shape claim BEFORE extra sessions and
+            // before `one` joins createdSessions, so a losing
+            // concurrent create 409s and its rollback cannot cancel
+            // the winner's session 0 (never pushed). Exact replay
+            // (same amount + actor) proceeds; non-unique errors
+            // propagate fail-closed.
+            const pkgIdemKey = this.normalizeIdempotencyKey(
+              dto.idempotencyKey,
+            );
+            if (pkgIdemKey) {
+              try {
+                await this.idem.save(
+                  this.idem.create({
+                    kind: 'booking_create',
+                    orderId: one.id,
+                    idempotencyKey: packageClaimIdempotencyKey(pkgIdemKey),
+                    actorId: user.id,
+                    amount: sessions,
+                  }),
+                );
+              } catch (e) {
+                if (
+                  (e as QueryFailedError & { code?: string })?.code !==
+                  '23505'
+                )
+                  throw e;
+                const claim = await this.idem.findOne({
+                  where: {
+                    kind: 'booking_create',
+                    idempotencyKey: packageClaimIdempotencyKey(pkgIdemKey),
+                  },
+                });
+                if (
+                  !claim ||
+                  Number(claim.amount) !== sessions ||
+                  (claim.actorId && claim.actorId !== user.id)
+                )
+                  throw new ConflictException(
+                    'نفس مفتاح عدم التكرار بمحتوى حجز مختلف — أعد المحاولة من التطبيق',
+                  );
+              }
+            }
+          }
           createdSessions.push(one);
         }
       } catch (e) {
