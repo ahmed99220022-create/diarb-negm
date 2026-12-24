@@ -5,6 +5,7 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { computeTotals, orderMoney } from './finance-buckets';
+import type { OrderMoneyInput } from './finance-buckets';
 import { FinanceService } from './finance.module';
 import { reportExportRows } from './budget-export';
 import {
@@ -15,7 +16,7 @@ import {
 import type { AuthedUser } from '../common';
 
 const owner = { id: 'owner-1', role: 'admin' } as AuthedUser;
-const base: any = {
+const base: OrderMoneyInput = {
   status: 'confirmed',
   paymentMethod: 'vodafone_cash',
   paymentStatus: 'partially_paid',
@@ -29,7 +30,7 @@ const base: any = {
   amountDueNow: 300,
   balanceDue: 700,
 };
-const om = (over: Record<string, unknown> = {}) =>
+const om = (over: Partial<OrderMoneyInput> = {}) =>
   orderMoney({ ...base, ...over });
 
 describe('computeTotals carries every new OrderMoney field', () => {
@@ -45,7 +46,7 @@ describe('computeTotals carries every new OrderMoney field', () => {
       }), // excessRefund 100 + exception
       om({ amountDueNow: NaN }), // paidKnown false, holdUnknown 700, unbucketed 300
     ];
-    const t: any = computeTotals({
+    const t = computeTotals({
       lines,
       buckets: lines.map(() => 'sold' as const),
       subscription: 0,
@@ -64,10 +65,10 @@ describe('computeTotals carries every new OrderMoney field', () => {
 
 // --- minimal fake-repo harness (same pattern as money-reports-fix) ---
 type Row = Record<string, unknown>;
-function matchWhere(row: Row, where: any): boolean {
-  if (!where) return true;
+function matchWhere(row: Row, where: unknown): boolean {
+  if (!where || typeof where !== 'object') return true;
   if (Array.isArray(where)) return where.some((w) => matchWhere(row, w));
-  return Object.entries(where).every(([k, v]) => {
+  return Object.entries(where as Row).every(([k, v]) => {
     const op =
       v && typeof v === 'object'
         ? (v as {
@@ -91,10 +92,10 @@ function matchWhere(row: Row, where: any): boolean {
 }
 function repo(rows: Row[]) {
   return {
-    find: jest.fn((q: { where?: any } = {}) =>
+    find: jest.fn((q: { where?: unknown } = {}) =>
       Promise.resolve(rows.filter((r) => matchWhere(r, q?.where))),
     ),
-    findOne: jest.fn((q: { where?: any } = {}) =>
+    findOne: jest.fn((q: { where?: unknown } = {}) =>
       Promise.resolve(rows.find((r) => matchWhere(r, q?.where)) ?? null),
     ),
   };
@@ -103,7 +104,22 @@ function qbRepo(rows: Row[]) {
   return {
     ...repo(rows),
     createQueryBuilder: jest.fn(() => {
-      const qb: any = {
+      interface Qb {
+        select: () => Qb;
+        addSelect: () => Qb;
+        innerJoin: () => Qb;
+        groupBy: () => Qb;
+        addGroupBy: () => Qb;
+        getRawMany: () => Promise<Row[]>;
+        leftJoin: () => Qb;
+        orderBy: () => Qb;
+        take: () => Qb;
+        skip: () => Qb;
+        where: () => Qb;
+        andWhere: () => Qb;
+        getMany: () => Promise<Row[]>;
+      }
+      const qb: Qb = {
         select: () => qb,
         addSelect: () => qb,
         innerJoin: () => qb,
@@ -201,7 +217,7 @@ const orderRow = (over: Row = {}): Row => ({
 
 describe('finance/report aggregations carry the new fields', () => {
   it('byVendor/byCustomer/bySection/daily: hold split reconciles, surplus/unbucketed visible', async () => {
-    const rep: any = await reportSvc([
+    const rep = await reportSvc([
       orderRow(), // holdUnknown 700
       orderRow({
         id: 'o2',
@@ -219,9 +235,12 @@ describe('finance/report aggregations carry the new fields', () => {
       rep.byCustomer,
       rep.bySection,
       rep.daily,
-    ]) {
+    ] as Array<Array<Record<string, unknown>>>) {
       const sum = (k: string) =>
-        rows.reduce((s: number, r: any) => s + Number(r[k] ?? 0), 0);
+        rows.reduce(
+          (s: number, r) => s + (typeof r[k] === 'number' ? r[k] : 0),
+          0,
+        );
       expect(sum('hold')).toBe(
         sum('holdOnline') + sum('holdCash') + sum('holdUnknownMethod'),
       );
@@ -241,7 +260,7 @@ describe('SQL mirror == orderMoney commission in tracked scope', () => {
     commissionExplicit: true,
     commissionPercent: 10,
   };
-  const cases: Array<[string, Record<string, unknown>]> = [
+  const cases: Array<[string, Partial<OrderMoneyInput>]> = [
     ['cash_full tracked deposit', { paymentModeSnapshot: 'cash_full' }],
     ['online_full tracked deposit', { paymentModeSnapshot: 'online_full' }],
     ['null snapshot surplus', { total: 250, subtotal: 250 }],
@@ -270,7 +289,7 @@ describe('SQL mirror == orderMoney commission in tracked scope', () => {
     ],
   ];
   it.each(cases)('%s', (_name, over) => {
-    const o: any = { ...base, ...over };
+    const o: OrderMoneyInput = { ...base, ...over };
     const ts = orderMoney(o).commission;
     const sql = orderCommissionTs(
       {
