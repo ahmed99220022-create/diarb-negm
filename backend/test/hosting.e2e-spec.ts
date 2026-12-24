@@ -291,10 +291,19 @@ describe('hosting panel — payment initiate + switch request', () => {
   });
 
   it('H-8 payment initiate records only: billing URL, card required, nothing paid', async () => {
-    const { status, body } = await req(
+    // Granted hosting.pay prepares/reads only — legacy high
+    // execution is the Platform Owner alone.
+    const denied = await req(
       'POST',
       '/admin/hosting/payment/initiate',
       payer,
+      {},
+    );
+    expect(denied.status).toBe(403);
+    const { status, body } = await req(
+      'POST',
+      '/admin/hosting/payment/initiate',
+      admin,
       {},
     );
     expect([200, 201]).toContain(status);
@@ -311,7 +320,7 @@ describe('hosting panel — payment initiate + switch request', () => {
     const { status, body } = await req(
       'POST',
       '/admin/hosting/switch/request',
-      payer,
+      admin,
       {
         provider: 'render',
         newBaseUrl: url,
@@ -347,7 +356,7 @@ describe('hosting panel — payment initiate + switch request', () => {
     const { status, body } = await req(
       'POST',
       '/admin/hosting/switch/request',
-      payer,
+      admin,
       {
         provider: 'zeabur',
         newBaseUrl: 'http://127.0.0.1:9',
@@ -362,7 +371,7 @@ describe('hosting panel — payment initiate + switch request', () => {
   });
 
   it('H-11 URL with a path and unknown provider both 400', async () => {
-    const withPath = await req('POST', '/admin/hosting/switch/request', payer, {
+    const withPath = await req('POST', '/admin/hosting/switch/request', admin, {
       provider: 'render',
       newBaseUrl: `http://127.0.0.1:${mockPort}/v1`,
     });
@@ -370,7 +379,7 @@ describe('hosting panel — payment initiate + switch request', () => {
     const badProvider = await req(
       'POST',
       '/admin/hosting/switch/request',
-      payer,
+      admin,
       {
         provider: 'fly.io',
         newBaseUrl: `http://127.0.0.1:${mockPort}`,
