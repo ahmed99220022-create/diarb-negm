@@ -2151,6 +2151,9 @@ export class FinanceService {
       commissionPercent: true,
       commissionExplicit: true,
       carsKind: true,
+      // accruedEmployeeCommission filters recruited vendors from
+      // these rows — without the column it always read 0.
+      recruitedByEmployeeId: true,
     } as const;
     const vendorRows = scope.vendorIds
       ? await this.vendors.find({
