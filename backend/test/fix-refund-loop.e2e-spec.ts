@@ -1053,19 +1053,32 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     // Fresh customer: the first customer's wallet now holds the
     // partial refund from the accept leg.
     const customer2 = await freshCustomer();
-    const order2 = await makePaidOrder(
+    // Two-item paid order: a partial offer must leave something
+    // behind (offering the ONLY item is a full cancel, refused 400).
+    const order2 = await makeOrder(
       customer2.token,
-      vTok,
       vendor.id,
-      product.id,
+      [
+        { productId: product.id, quantity: 1 },
+        { productId: product2.id, quantity: 1 },
+      ],
+      'instapay',
     );
+    const sub2 = await req('POST', `/orders/${order2.id}/receipt`, customer2.token, {
+      method: 'instapay',
+      receiptNumber: receiptNo('RL-PO2'),
+      amount: Number(order2.onlinePayableTotal),
+    });
+    expect([200, 201]).toContain(sub2.status);
+    const conf2 = await req('POST', `/orders/${order2.id}/confirm-receipt`, vTok);
+    expect(conf2.body.paymentStatus).toBe('paid');
     const total2 = Number(order2.total);
     const offer2 = await req(
       'POST',
       `/orders/${order2.id}/partial-offer`,
       vTok,
       {
-        items: [{ productId: product.id, quantity: 1 }],
+        items: [{ productId: product2.id, quantity: 1 }],
       },
     );
     expect([200, 201]).toContain(offer2.status);
