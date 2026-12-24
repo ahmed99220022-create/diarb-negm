@@ -21,6 +21,14 @@ import {
 } from './people/people.module';
 import { isReadOnlyCandidateSearchPost } from './http-cache';
 
+// Exact handler function Nest decorated, without an unbound method
+// reference (metadata lives on the function object itself).
+const handlerOf = (proto: object, name: string): object => {
+  const d = Object.getOwnPropertyDescriptor(proto, name);
+  if (!d) throw new Error(`missing handler ${name}`);
+  return d.value as object;
+};
+
 const NAME = 'محمد أحمد علي حسن';
 const PHONE = '01000000001';
 const VENDOR = '11111111-1111-4111-8111-111111111111';
@@ -43,8 +51,8 @@ describe('team-candidate search POST transport (synthetic)', () => {
       VendorTeamInvitationsController,
       VendorDeliveryCompanyController,
     ]) {
-      expect(Reflect.getMetadata('path', Ctl.prototype.search)).toBe('search');
-      expect(Reflect.getMetadata('method', Ctl.prototype.search)).toBe(
+      expect(Reflect.getMetadata('path', handlerOf(Ctl.prototype, 'search'))).toBe('search');
+      expect(Reflect.getMetadata('method', handlerOf(Ctl.prototype, 'search'))).toBe(
         RequestMethod.POST,
       );
       const svc = fakeSvc();
@@ -66,7 +74,7 @@ describe('team-candidate search POST transport (synthetic)', () => {
       VendorTeamInvitationsController,
       VendorDeliveryCompanyController,
     ]) {
-      expect(Reflect.getMetadata('method', Ctl.prototype.searchLegacyGet)).toBe(
+      expect(Reflect.getMetadata('method', handlerOf(Ctl.prototype, 'searchLegacyGet'))).toBe(
         RequestMethod.GET,
       );
       const svc = fakeSvc();

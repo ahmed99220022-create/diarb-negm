@@ -36150,9 +36150,6 @@ export class CommerceService {
       accepted.d,
     );
     try {
-      const _accCourier = await this.couriers.findOne({
-        where: { id: accepted.courierId },
-      });
       // fix2: هدف نسخة القبول من الـsnapshot المقصوص نفسه.
       const _accCompanyId = cleanId(accepted.d.companyIdSnapshot) || null;
       const _accCompany = _accCompanyId

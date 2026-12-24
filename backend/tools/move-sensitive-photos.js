@@ -20,7 +20,7 @@ if (!BASE || !KEY) {
 }
 const H = { apikey: KEY, Authorization: `Bearer ${KEY}` };
 
-const crypto = require('node:crypto');
+const nodeCrypto = require('node:crypto');
 async function listAll(bucket, prefix) {
   // Coverage-infra P1-7: paginate every prefix (limit+offset until a
   // short page) and walk folders to any depth — objects beyond the
@@ -110,7 +110,7 @@ async function ensurePrivateBucket() {
       failures.push(path);
       continue;
     }
-    const srcHash = crypto.createHash('sha256').update(src.body).digest('hex');
+    const srcHash = nodeCrypto.createHash('sha256').update(src.body).digest('hex');
     // Never silently overwrite an existing private object: if one is
     // already there it must be byte-identical, else stop on this
     // path and report (a different private copy may be the real one).
@@ -151,7 +151,7 @@ async function ensurePrivateBucket() {
       if (
         !verify ||
         verify.body.length !== src.body.length ||
-        crypto.createHash('sha256').update(verify.body).digest('hex') !==
+        nodeCrypto.createHash('sha256').update(verify.body).digest('hex') !==
           srcHash
       ) {
         console.error(

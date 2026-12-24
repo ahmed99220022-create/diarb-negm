@@ -178,8 +178,6 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
   let restCat: ApiRow;
   let customer: { token: string };
   let photoServer: http.Server;
-  let photoA: string;
-  let photoB: string;
 
   beforeAll(async () => {
     admin = await ownerToken();
@@ -208,9 +206,6 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     await new Promise<void>((resolve) =>
       photoServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    const port = (photoServer.address() as { port: number }).port;
-    photoA = `http://127.0.0.1:${port}/a.png`;
-    photoB = `http://127.0.0.1:${port}/b.png`;
   });
 
   afterAll(async () => {

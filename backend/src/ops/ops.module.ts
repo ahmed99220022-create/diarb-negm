@@ -73,9 +73,7 @@ import {
   Between,
   IsNull,
   LessThan,
-  LessThanOrEqual,
   MoreThan,
-  MoreThanOrEqual,
   Not,
 } from 'typeorm';
 import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
@@ -4218,7 +4216,7 @@ export class OpsService {
     user: AuthedUser,
     q: { optionKey?: string; memberId?: string },
   ) {
-    const { vendor, member } = await this.employeeOptionTarget(
+    const { member } = await this.employeeOptionTarget(
       vendorId,
       user,
       q.memberId,

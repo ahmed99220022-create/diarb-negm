@@ -190,7 +190,7 @@ describe('RedisQueue sweeper + DLQ cap (Phase6)', () => {
       (c) => c[0] === 'LRANGE' && c[1].endsWith(':claimed'),
     );
     expect(lrange?.slice(2)).toEqual(['-1000', '-1']); // tail = oldest
-    q.close();
+    await q.close();
   });
 });
 

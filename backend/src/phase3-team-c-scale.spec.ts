@@ -109,7 +109,7 @@ describe('RedisQueue reliable claim/ack/cap (fake Redis lists)', () => {
     ).rejects.toThrow(/queue full/);
     const dup = await q.enqueue('push.send', { n: 1 }, { idempotencyKey: 'a' });
     expect(dup.deduped).toBe(true);
-    q.close();
+    await q.close();
   });
 
   it('claimed job runs, acks, and drain sees every list empty', async () => {
@@ -124,7 +124,7 @@ describe('RedisQueue reliable claim/ack/cap (fake Redis lists)', () => {
     expect(done).toEqual([7]);
     expect(fake.lists.get('dn:test:jobs:claimed')).toEqual([]);
     expect(fake.lists.get('dn:test:jobs:processing')).toEqual([]);
-    q.close();
+    await q.close();
   });
 
   it('handler failure requeues with attempts, then succeeds', async () => {
@@ -145,7 +145,7 @@ describe('RedisQueue reliable claim/ack/cap (fake Redis lists)', () => {
     await q.drain(10000);
     expect(calls).toBe(2);
     expect(q.deadLetters()).toEqual([]);
-    q.close();
+    await q.close();
   });
 
   it('visibility sweep requeues a claim orphaned by a crashed worker', async () => {
@@ -172,7 +172,7 @@ describe('RedisQueue reliable claim/ack/cap (fake Redis lists)', () => {
     });
     await q.drain(5000);
     expect(done).toEqual([9]);
-    q.close();
+    await q.close();
   });
 
   it('raw processing orphan (died mid-claim) requeues after persisting across sweeps', async () => {
@@ -189,14 +189,14 @@ describe('RedisQueue reliable claim/ack/cap (fake Redis lists)', () => {
     expect((await q.sweepOnce(t0)).processing).toBe(0); // first sighting
     expect((await q.sweepOnce(t0 + 600)).processing).toBe(1); // > visibility/2
     expect(fake.lists.get('dn:test:jobs')).toEqual([raw]);
-    q.close();
+    await q.close();
   });
 
   it('drain throws on timeout instead of silently returning with jobs listed', async () => {
     const { q } = queueWithFake();
     await q.enqueue('push.send', { n: 1 }); // no handler registered: stays pending
     await expect(q.drain(300)).rejects.toThrow(/drain timed out/);
-    q.close();
+    await q.close();
   });
 });
 

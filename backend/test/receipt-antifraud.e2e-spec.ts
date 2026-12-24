@@ -291,7 +291,6 @@ async function pendingRow(token: string, orderId: string) {
 // (a confirmed receipt keeps its hash live). The S4.3 test itself
 // uses tags 'a' and 'b'.
 let imgServer: http.Server;
-let imgBase = '';
 const IMG_SALT = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 
 describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () => {
@@ -315,7 +314,6 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     await new Promise<void>((resolve) =>
       imgServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    imgBase = `http://127.0.0.1:${(imgServer.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {

@@ -31,10 +31,7 @@ import {
 } from '../commission-freeze';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { assertOwnerOrGranted } from '../rbac';
-import {
-  CATEGORY_DISABLED_MESSAGE_AR,
-  isCategoryActive,
-} from '../category-gates';
+import { isCategoryActive } from '../category-gates';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository, Not, IsNull, DataSource } from 'typeorm';
 import {

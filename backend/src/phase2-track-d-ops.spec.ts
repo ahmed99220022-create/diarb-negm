@@ -148,7 +148,7 @@ describe('RedisQueue P0s (fake RESP)', () => {
       expect(retry.deduped).toBe(false);
       expect(cmds.filter((c) => c === 'EVAL').length).toBe(2);
     } finally {
-      q.close();
+      await q.close();
       server.close();
     }
   });
@@ -188,7 +188,7 @@ describe('RedisQueue P0s (fake RESP)', () => {
     expect(job.attempts).toBe(3);
     expect(q.deadLetters().length).toBe(1);
     expect(pushed).toContain('LPUSH dn:test:jobs:dlq');
-    q.close();
+    await q.close();
   });
 });
 

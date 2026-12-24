@@ -189,6 +189,7 @@ describe('broadcast V12 missing ds.query fails closed', () => {
         noQuery: true,
       });
       const { idempotencyKey: _k, ...noKey } = dto;
+      void _k; // omitted on purpose: broadcast without idempotency key
       await expect(service.broadcast(noKey, owner)).rejects.toMatchObject({
         status: 503,
       });

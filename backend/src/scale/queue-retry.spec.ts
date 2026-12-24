@@ -29,7 +29,7 @@ describe('InProcessQueue retry at saturation (P4)', () => {
       running: 0,
       dead_letters: 1,
     });
-    q.close();
+    await q.close();
   });
 
   it('concurrency=1: job failing once then succeeding completes, drain resolves', async () => {
@@ -49,6 +49,6 @@ describe('InProcessQueue retry at saturation (P4)', () => {
     ]);
     expect(calls).toBe(2);
     expect(q.deadLetters()).toHaveLength(0);
-    q.close();
+    await q.close();
   });
 });

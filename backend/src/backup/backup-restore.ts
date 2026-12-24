@@ -883,6 +883,21 @@ export function restoreToleratedColumns(
  *  scheduler_fencing_tokens entity-vs-migration shape split
  *  (uuid vs varchar(255), varchar vs varchar(255)) in both
  *  directions until the entities converge (done alongside). */
+// DB/backup scalar -> string without Object's default
+// '[object Object]' (which also collides distinct objects in FK
+// keys). Objects/arrays use JSON so length/UUID/key checks see the
+// real content; scalars keep String() semantics exactly.
+const scalarString = (v: unknown): string =>
+  typeof v === 'string'
+    ? v
+    : typeof v === 'number' ||
+        typeof v === 'boolean' ||
+        typeof v === 'bigint'
+      ? String(v)
+      : v instanceof Date
+        ? v.toISOString()
+        : (JSON.stringify(v) ?? '');
+
 const UUID_VALUE_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -913,18 +928,18 @@ export function restoreTypeChangeSafe(
     // value check.
     return values.every(
       (v) =>
-        v === null || v === undefined || String(v).length <= (cLen as number),
+        v === null || v === undefined || scalarString(v).length <= (cLen as number),
     );
   }
   if (b === 'text' && cLen !== undefined) {
     if (cLen === null) return true;
     return values.every(
-      (v) => v === null || v === undefined || String(v).length <= cLen,
+      (v) => v === null || v === undefined || scalarString(v).length <= cLen,
     );
   }
   if ((bLen !== undefined || b === 'text') && c === 'uuid') {
     return values.every(
-      (v) => v === null || v === undefined || UUID_VALUE_RE.test(String(v)),
+      (v) => v === null || v === undefined || UUID_VALUE_RE.test(scalarString(v)),
     );
   }
   if (b === 'uuid' && (cLen !== undefined || c === 'text')) return true;
@@ -1608,7 +1623,7 @@ export function restoreForeignKeyOrphans(
     cols
       .map((c) => {
         const v = row[c];
-        return v === null || v === undefined ? null : String(v);
+        return v === null || v === undefined ? null : scalarString(v);
       })
       .join('\u0001');
   for (const fk of fks) {

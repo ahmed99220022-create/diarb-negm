@@ -216,7 +216,12 @@ describe('i18n8 P2-1/P2-5 frontend label once, swap keeps label', () => {
     const end = h.indexOf('/* ===== Team C', start);
     const code = h.slice(start, end);
     const esc = (s: unknown) =>
-      String(s ?? '')
+      (typeof s === 'string' ||
+      typeof s === 'number' ||
+      typeof s === 'boolean' ||
+      typeof s === 'bigint'
+        ? String(s)
+        : '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/"/g, '&quot;');

@@ -41,7 +41,7 @@ const mk = (): { svc: EnsurePriv; order: string[]; saved: unknown[] } => {
 
 const fakeEm = (svc: EnsurePriv, order: string[]) => ({
   query: (sql: string, params?: unknown[]) => {
-    order.push(`lock:${String(params?.[0] ?? '')}`);
+    order.push(`lock:${typeof params?.[0] === 'string' ? params[0] : ''}`);
     expect(sql).toContain('pg_advisory_xact_lock');
     return Promise.resolve([]);
   },

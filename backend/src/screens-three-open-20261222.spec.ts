@@ -24,13 +24,24 @@ const g = globalThis as unknown as G;
 function installBase(): void {
   g.window = g;
   g.esc = (s: unknown) =>
-    String(s ?? '')
+    (typeof s === 'string' ||
+    typeof s === 'number' ||
+    typeof s === 'boolean' ||
+    typeof s === 'bigint'
+      ? String(s)
+      : '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/"/g, '&quot;');
   g.escU = (s: unknown) =>
     `<bdi data-no-i18n>${(g.esc as (x: unknown) => string)(s)}</bdi>`;
-  g.escJs = (s: unknown) => String(s ?? '');
+  g.escJs = (s: unknown) =>
+    typeof s === 'string' ||
+    typeof s === 'number' ||
+    typeof s === 'boolean' ||
+    typeof s === 'bigint'
+      ? String(s)
+      : '';
   g.dnLang = () => 'en';
   g.icon = () => '<svg></svg>';
   g.safeColor = (c: string) => c || '#000000';

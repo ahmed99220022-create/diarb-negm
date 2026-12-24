@@ -2372,7 +2372,7 @@ export class ServiceRequestsService {
         'طلب الخدمة المؤكد بحجز ماينفعش يتمسح — ألغي الحجز أو اقفل دورة الطلب الأول',
       );
     }
-    const { requestNumber, type, status } = r;
+    const { requestNumber, type } = r;
     const notifyVendorId = r.vendorId ?? null;
     const notifyCustomerId = r.userId;
     const actor = await this.users.findOne({ where: { id: admin.id } });

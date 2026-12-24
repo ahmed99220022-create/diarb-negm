@@ -157,6 +157,6 @@ describe('PushService queue failure honesty (P4)', () => {
     }
     expect(q.deadLetters()).toHaveLength(1);
     expect(sender.mock.calls.length).toBe(3); // MAX_ATTEMPTS
-    q.close();
+    await q.close();
   });
 });

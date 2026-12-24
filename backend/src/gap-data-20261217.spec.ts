@@ -261,7 +261,7 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
     );
     await q.drain();
     expect(seen).toEqual(['a', 'a2']);
-    q.close();
+    await q.close();
   });
 
   it('InProcess: close يلغي إعادة المحاولة المعلقة ويرفض enqueue جديد', async () => {
@@ -275,7 +275,7 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
     await new Promise<void>((r) => {
       setTimeout(r, 5);
     }); // first attempt failed, retry pending
-    q.close();
+    await q.close();
     await expect(q.enqueue('boom', null)).rejects.toThrow(/closed/);
     await new Promise<void>((r) => {
       setTimeout(r, 80);
@@ -321,7 +321,7 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
     expect(res.claimed).toBe(0);
     expect(lists.get('dn:gap:jobs:claimed')).toEqual([]);
     expect(lists.get('dn:gap:jobs:dlq')).toHaveLength(2);
-    q.close();
+    await q.close();
   });
 
   it('EventBus: نشر بعد close لا يوصل، واشتراك مكرر لا يضاعف بصمت', async () => {

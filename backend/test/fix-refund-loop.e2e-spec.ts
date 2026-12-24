@@ -382,7 +382,6 @@ async function assignRole(
 // the tag AND a per-run salt, so every test uses its OWN image and the
 // global photo-hash dedup never collides across tests or runs.
 let imgServer: http.Server;
-let imgBase = '';
 const IMG_SALT = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 
 describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute, partial offer', () => {
@@ -404,7 +403,6 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     await new Promise<void>((resolve) =>
       imgServer.listen(0, '127.0.0.1', () => resolve()),
     );
-    imgBase = `http://127.0.0.1:${(imgServer.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {
