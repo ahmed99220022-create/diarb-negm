@@ -22,6 +22,7 @@ import { returningRows } from '../returning-rows';
 import { effectivePermissions } from '../rbac';
 import { tryPlatformDestructiveLock } from '../single-flight';
 import { redactLogString } from '../observability';
+import { ensureActionIdempotencyTable } from '../backup/backup-restore';
 import {
   ActionDef,
   ActionRegistry,
@@ -497,6 +498,7 @@ export class ActionExecutorService {
         [actorId, def.id, key, fingerprint],
       );
     try {
+      await ensureActionIdempotencyTable(this.ds);
       if (returningRows(await insert()).length) return { claimed: true };
       const rows = await q(
         `SELECT fingerprint, status, result,
@@ -602,6 +604,9 @@ export class ActionExecutorService {
     hash: string,
   ): Promise<void> {
     try {
+      // Fresh sync DBs lack the migration-only table; self-heal
+      // (same DDL restore uses) instead of 500ing every preview.
+      await ensureActionIdempotencyTable(this.ds);
       await this.ds.query(
         `INSERT INTO action_idempotency_records
            (actor_id, action_id, idempotency_key, fingerprint, status,

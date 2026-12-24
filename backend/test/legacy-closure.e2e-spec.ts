@@ -107,7 +107,25 @@ describe('legacy closure — delegate prepares, never executes', () => {
       password: created.body.tempPassword,
     });
     expect([200, 201]).toContain(dlogin.status);
-    delegate = String(dlogin.body.token);
+    // mustChangePassword gate: a temp-password session is refused
+    // everywhere («لازم تغيّر كلمة المرور المؤقتة الأول») — change it
+    // and relogin so previews reach the permission layer.
+    const changed = await req(
+      'POST',
+      '/auth/change-password',
+      String(dlogin.body.token),
+      {
+        currentPassword: created.body.tempPassword,
+        newPassword: 'DelegatePass2026!',
+      },
+    );
+    expect([200, 201]).toContain(changed.status);
+    const relogin = await req('POST', '/auth/login', undefined, {
+      phone,
+      password: 'DelegatePass2026!',
+    });
+    expect([200, 201]).toContain(relogin.status);
+    delegate = String(relogin.body.token);
   });
 
   it('registry: delegate previews provider.activate, execute is 403', async () => {
