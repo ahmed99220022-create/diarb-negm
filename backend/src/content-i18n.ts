@@ -1508,7 +1508,9 @@ export function assessTranslationQuality(
       .split(/[\s/\\|،,؛;:!?؟()«»"'-]+/)
       .map((t) => t.replace(/^[.]+|[.]+$/g, ''))
       .filter((t) => /[\u0621-\u064A\u0671-\u06D3]/.test(t));
-    const unknown = toks.filter((t) => !knownArWord(t));
+    // Digit/unit tokens (120م, 30) are codes/units, not unknown
+    // words — mirror of the EN->AR digit exclusion below.
+    const unknown = toks.filter((t) => !/\d/.test(t) && !knownArWord(t));
     const safetyUnknown = unknown.some((t) => SAFETY_AR.has(normKey(t)));
     const ratio = toks.length ? unknown.length / toks.length : 0;
     // ADV5 catalog P1-2 + Coverage TR-P1-3: safety context ANY
