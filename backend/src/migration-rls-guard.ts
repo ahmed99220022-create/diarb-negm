@@ -542,11 +542,7 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
   // (USING (false) and, where the command needs it, WITH CHECK
   // (false) -- the exact deny_anon_authenticated shape). Policies
   // only for service_role/postgres/supabase_admin are not exposures.
-  const auditPolicyOrGrantText = (
-    rawText: string,
-    pos: number,
-    dynamic: boolean,
-  ): void => {
+  const auditPolicyOrGrantText = (rawText: string, pos: number): void => {
     const text = rawText.replace(/\uE002/g, ' ');
     const targetKey = (seg: string): string | null => {
       const slot = new RegExp(
@@ -685,7 +681,7 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
             chunk,
           )
         ) {
-          auditPolicyOrGrantText(chunk, chunkStart, false);
+          auditPolicyOrGrantText(chunk, chunkStart);
         }
         chunkStart = i + 1;
       }
@@ -816,7 +812,7 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
         disableAllPos.push(execMatch.index);
       }
     }
-    auditPolicyOrGrantText(joinedAll, execMatch.index, true);
+    auditPolicyOrGrantText(joinedAll, execMatch.index);
     const tmpl = new RegExp(
       String.raw`^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(.+?)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b`,
       'i',
