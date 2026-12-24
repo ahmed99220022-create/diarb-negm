@@ -40,6 +40,7 @@
 // tables exempt). Static only: this proves nothing about a live DB.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { auditMigrationSql } from './migration-rls-guard';
 
 const MIGRATIONS = join(__dirname, '..', 'migrations');
 
@@ -58,708 +59,6 @@ const LEGACY_ALLOWLIST = new Map<string, string>([
     'orders_r35_backup_20261202',
   ],
 ]);
-
-// ---------------------------------------------------------------------------
-// Lexer: strip -- and /* */ (nested) comments, and replace every string
-// literal (single-quoted, E/B/X/U& prefixed, dollar-quoted) with a
-// placeholder '<U+E000>N<U+E001>' whose value is kept in `strings`. A DO body
-// (DO $$...$$ or DO '...') is code, so it is lexed recursively and inlined;
-// any other dollar-quoted / quoted body (e.g. a function body after AS, or
-// a plain SELECT $$...$$) stays a string and can never fake an ENABLE.
-// Quoted identifiers "..." are kept verbatim (names may contain '-').
-interface Lexed {
-  code: string;
-  strings: string[];
-}
-
-function lexSql(sql: string): Lexed {
-  const strings: string[] = [];
-  let code = '';
-  const pushString = (value: string): string => {
-    strings.push(value);
-    return `'\uE000${strings.length - 1}\uE001'`;
-  };
-  const inlineDoBody = (body: string): string => {
-    const inner = lexSql(body);
-    return (
-      ' ' +
-      inner.code.replace(/'\uE000(\d+)\uE001'/g, (_m, n: string) =>
-        pushString(inner.strings[Number(n)]),
-      ) +
-      ' '
-    );
-  };
-  const isDoContext = (): boolean =>
-    /\bDO\s+(?:LANGUAGE\s+[A-Za-z_][A-Za-z0-9_$]*\s*)?$/i.test(code);
-
-  let i = 0;
-  while (i < sql.length) {
-    const ch = sql[i];
-    const two = sql.slice(i, i + 2);
-    if (two === '--') {
-      const nl = sql.indexOf('\n', i);
-      code += ' ';
-      i = nl === -1 ? sql.length : nl;
-      continue;
-    }
-    if (two === '/*') {
-      let depth = 1;
-      i += 2;
-      while (i < sql.length && depth > 0) {
-        if (sql.slice(i, i + 2) === '/*') depth += 1;
-        else if (sql.slice(i, i + 2) === '*/') depth -= 1;
-        i +=
-          depth > 0 &&
-          sql.slice(i, i + 2) !== '/*' &&
-          sql.slice(i, i + 2) !== '*/'
-            ? 1
-            : 2;
-        if (depth === 0) break;
-      }
-      code += ' ';
-      continue;
-    }
-    if (ch === '"') {
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === '"') {
-          if (sql[j + 1] === '"') j += 2;
-          else {
-            j += 1;
-            break;
-          }
-        } else j += 1;
-      }
-      code += sql.slice(i, j);
-      i = j;
-      continue;
-    }
-    // String literal, optionally E'..' / B'..' / X'..' / U&'..'.
-    const prefix = /^(E|B|X|U&)'/i.exec(sql.slice(i, i + 3));
-    if (ch === "'" || (prefix && !/[A-Za-z0-9_$]/.test(code.slice(-1)))) {
-      const isEscape = !!prefix && /^E/i.test(prefix[1]);
-      let j = i + (prefix ? prefix[0].length : 1);
-      let value = '';
-      while (j < sql.length) {
-        const c = sql[j];
-        if (isEscape && c === '\\' && j + 1 < sql.length) {
-          value += sql[j + 1];
-          j += 2;
-        } else if (c === "'") {
-          if (sql[j + 1] === "'") {
-            value += "'";
-            j += 2;
-          } else {
-            j += 1;
-            break;
-          }
-        } else {
-          value += c;
-          j += 1;
-        }
-      }
-      code += isDoContext() ? inlineDoBody(value) : pushString(value);
-      i = j;
-      continue;
-    }
-    if (ch === '$') {
-      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
-      if (tag) {
-        const close = sql.indexOf(tag[0], i + tag[0].length);
-        if (close !== -1) {
-          const value = sql.slice(i + tag[0].length, close);
-          code += isDoContext() ? inlineDoBody(value) : pushString(value);
-          i = close + tag[0].length;
-          continue;
-        }
-      }
-    }
-    code += ch;
-    i += 1;
-  }
-  return { code, strings };
-}
-
-// Remove statically-dead PL/pgSQL branches so an ENABLE inside
-// IF false / WHILE false can never count, while the live ELSE arm of
-// IF false (and the THEN arm of IF true) still does.
-function stripDeadBranches(code: string): string {
-  let prev = '';
-  while (prev !== code) {
-    prev = code;
-    code = stripOneDeadBranch(code);
-    code = stripDeadCaseArm(code);
-    code = stripEmptyForLoop(code);
-    code = stripExceptionHandler(code);
-    code = stripAfterReturnExit(code);
-  }
-  return code;
-}
-
-// CASE WHEN false THEN dead WHEN/ELSE ... END CASE: drop the dead arm.
-function stripDeadCaseArm(code: string): string {
-  const m = /\bCASE\b[^;]*?\bWHEN\s+(?:false|not\s+true)\s+THEN\b/i.exec(code);
-  if (!m) return code;
-  const rest = code.slice(m.index + m[0].length);
-  const next = /\bWHEN\b[^;]*?\bTHEN\b|\bELSE\b|\bEND\s+CASE\b/i.exec(rest);
-  if (!next) return code;
-  const keepFrom = m.index + m[0].length + next.index;
-  // Keep CASE head up to WHEN so a live ELSE arm stays reachable text.
-  const head = code
-    .slice(m.index, m.index + m[0].length)
-    .replace(/WHEN[\s\S]*$/i, '');
-  return code.slice(0, m.index) + head + ' ' + code.slice(keepFrom);
-}
-
-// FOR i IN 1..0 LOOP dead END LOOP (empty ascending range, no REVERSE).
-function stripEmptyForLoop(code: string): string {
-  const m =
-    /\bFOR\s+[A-Za-z_][A-Za-z0-9_$]*\s+IN\s+(\d+)\s*\.\.\s*(\d+)\s+LOOP\b/i.exec(
-      code,
-    );
-  if (!m || Number(m[1]) <= Number(m[2])) return code;
-  const end = matchEndLoop(code, m.index + m[0].length);
-  return end === -1 ? code : code.slice(0, m.index) + ' ' + code.slice(end);
-}
-
-// EXCEPTION WHEN ... handler arms run only on error: an ENABLE that
-// exists only there is not coverage. Strip handler to its END.
-function stripExceptionHandler(code: string): string {
-  const m = /\bEXCEPTION\s+WHEN\b/i.exec(code);
-  if (!m) return code;
-  const rest = code.slice(m.index);
-  const end = /\bEND\s*;/i.exec(rest);
-  if (!end) return code;
-  return (
-    code.slice(0, m.index) +
-    ' END;' +
-    code.slice(m.index + end.index + end[0].length)
-  );
-}
-
-// Statements after RETURN; / EXIT; in the same block never run.
-function stripAfterReturnExit(code: string): string {
-  const m = /\b(?:RETURN|EXIT)\s*;/i.exec(code);
-  if (!m) return code;
-  const rest = code.slice(m.index + m[0].length);
-  const end = /\bEND\s+(?:LOOP|IF|CASE)\b|\bEND\s*;/i.exec(rest);
-  if (!end) return code;
-  return (
-    code.slice(0, m.index + m[0].length) +
-    ' ' +
-    code.slice(m.index + m[0].length + end.index)
-  );
-}
-
-function stripOneDeadBranch(code: string): string {
-  const ifMatch =
-    /\bIF\s+(?:\(\s*)?(not\s*\(\s*(?:true|false)\s*\)|false|true|not\s+true|not\s+false)(?:\s*\))?\s+THEN\b/i.exec(
-      code,
-    );
-  const whileMatch =
-    /\bWHILE\s+(?:\(\s*)?(?:false|not\s+true|not\s*\(\s*true\s*\))(?:\s*\))?\s+LOOP\b/i.exec(
-      code,
-    );
-  if (whileMatch && (!ifMatch || whileMatch.index < ifMatch.index)) {
-    const end = matchEndLoop(code, whileMatch.index + whileMatch[0].length);
-    return end === -1
-      ? code
-      : code.slice(0, whileMatch.index) + ' ' + code.slice(end);
-  }
-  if (!ifMatch) return code;
-  const cond = ifMatch[1]
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .replace(/\(\s*/g, '( ')
-    .replace(/\s*\)/g, ' )');
-  const condTrue =
-    cond === 'true' || cond === 'not false' || cond === 'not ( false )';
-  const thenEnd = ifMatch.index + ifMatch[0].length;
-  // Scan for top-level ELSIF / ELSE / END IF.
-  const tokenRe =
-    /\bEND\s+IF\b|\bELSIF\b[^;]*?\bTHEN\b|\bELSE\b|\bIF\b[^;]*?\bTHEN\b/gi;
-  tokenRe.lastIndex = thenEnd;
-  let depth = 1;
-  let branchStart = -1; // start of first top-level ELSIF/ELSE token
-  let branchKeywordEnd = -1;
-  let isElsif = false;
-  let endIfStart = -1;
-  let endIfEnd = -1;
-  let tok: RegExpExecArray | null;
-  while ((tok = tokenRe.exec(code)) !== null) {
-    const text = tok[0].toUpperCase();
-    if (text.startsWith('END')) {
-      depth -= 1;
-      if (depth === 0) {
-        endIfStart = tok.index;
-        endIfEnd = tok.index + tok[0].length;
-        break;
-      }
-    } else if (text.startsWith('ELSIF') || text === 'ELSE') {
-      if (depth === 1 && branchStart === -1) {
-        branchStart = tok.index;
-        isElsif = text.startsWith('ELSIF');
-        branchKeywordEnd = tok.index + (isElsif ? 5 : 4);
-      }
-    } else {
-      depth += 1; // nested IF ... THEN
-    }
-  }
-  if (endIfStart === -1) return code; // unbalanced: leave for other checks
-  const before = code.slice(0, ifMatch.index);
-  const after = code.slice(endIfEnd);
-  if (condTrue) {
-    const keepUntil = branchStart === -1 ? endIfStart : branchStart;
-    return before + ' ' + code.slice(thenEnd, keepUntil) + ' ' + after;
-  }
-  if (branchStart === -1) return before + ' ' + after;
-  if (isElsif) {
-    // IF false THEN dead ELSIF cond THEN live ... -> IF cond THEN live ...
-    return before + 'IF' + code.slice(branchKeywordEnd);
-  }
-  return before + ' ' + code.slice(branchKeywordEnd, endIfStart) + ' ' + after;
-}
-
-// Position just past the END LOOP matching a LOOP whose body starts at
-// `from`, or -1 if unbalanced.
-function matchEndLoop(code: string, from: number): number {
-  const tokenRe = /\bEND\s+LOOP\b|\bLOOP\b/gi;
-  tokenRe.lastIndex = from;
-  let depth = 1;
-  let tok: RegExpExecArray | null;
-  while ((tok = tokenRe.exec(code)) !== null) {
-    if (/^END/i.test(tok[0])) {
-      depth -= 1;
-      if (depth === 0) return tok.index + tok[0].length;
-    } else depth += 1;
-  }
-  return -1;
-}
-
-// ---------------------------------------------------------------------------
-// Identifier handling: quoted identifiers keep case and may contain '-';
-// unquoted fold to lower case. Unqualified names default to public, so
-// CREATE TABLE private.foo is NOT covered by ALTER TABLE public.foo.
-const IDENT = String.raw`"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*`;
-const QUALIFIED = String.raw`(${IDENT})(?:\s*\.\s*(${IDENT}))?`;
-
-function normIdent(raw: string): string {
-  return raw.startsWith('"')
-    ? raw.slice(1, -1).replace(/""/g, '"')
-    : raw.toLowerCase();
-}
-
-// A name arriving as a string literal under %I / in an ARRAY is ONE
-// identifier: 'public.foo' becomes public."public.foo", never
-// public.foo. Splitting it was a false-PASS (probe N20-N22/N62).
-function literalKey(value: string, schema: string): string {
-  return `${schema}.${value}`;
-}
-
-export interface AuditedCreate {
-  key: string; // schema.table
-  label: string; // bare table for public (legacy allowlist format)
-  coverage: 'explicit' | 'foreach' | null;
-}
-
-export interface MigrationAudit {
-  creates: AuditedCreate[];
-  tempSkipped: number;
-}
-
-interface DynamicEnable {
-  varName: string;
-  schema: string; // literal schema prefix, or 'public' when unqualified
-  pos: number;
-  quoted: boolean; // %I/quote_ident; %s/raw concat only covers plain names
-}
-
-interface EnableEvent {
-  key: string;
-  pos: number;
-  kind: 'explicit' | 'foreach';
-  qualified: boolean;
-}
-
-// Split a parenthesised argument list starting at the '(' index.
-function splitArgs(code: string, openIdx: number): string[] {
-  const args: string[] = [];
-  let depth = 0;
-  let start = openIdx + 1;
-  let inQuote = false;
-  for (let i = openIdx; i < code.length; i += 1) {
-    const c = code[i];
-    if (inQuote) {
-      if (c === '"') inQuote = false;
-      continue;
-    }
-    if (c === '"') inQuote = true;
-    else if (c === '(' || c === '[') depth += 1;
-    else if (c === ')' || c === ']') {
-      depth -= 1;
-      if (depth === 0) {
-        args.push(code.slice(start, i));
-        return args;
-      }
-    } else if (c === ',' && depth === 1) {
-      args.push(code.slice(start, i));
-      start = i + 1;
-    }
-  }
-  return args;
-}
-
-export function auditMigrationSql(rawSql: string): MigrationAudit {
-  const lexed = lexSql(rawSql);
-  const code = stripDeadBranches(lexed.code);
-  const strings = lexed.strings;
-  const placeholderValue = (arg: string): string | null => {
-    const m = /^\s*'\uE000(\d+)\uE001'\s*$/.exec(arg);
-    return m ? strings[Number(m[1])] : null;
-  };
-
-  // search_path: unqualified names resolve to its first schema.
-  // Fail closed: a non-public first entry re-homes every unqualified
-  // create/enable in the file (probe N17/N18); qualified names are
-  // unaffected. No chain file sets search_path today.
-  let defaultSchema = 'public';
-  const spMatch =
-    /\bSET\s+(?:LOCAL\s+|SESSION\s+)?search_path\s*(?:TO|=)\s*([^;]+)/i.exec(
-      code,
-    );
-  if (spMatch) {
-    const first = spMatch[1]
-      .split(',')[0]
-      .trim()
-      .replace(/^"|"$/g, '')
-      .toLowerCase();
-    if (first && first !== 'public' && first !== '$user') {
-      defaultSchema = first;
-    }
-  }
-  const resolveKey = (first: string, second?: string): string =>
-    second
-      ? `${normIdent(first)}.${normIdent(second)}`
-      : `${defaultSchema}.${normIdent(first)}`;
-
-  const enableEvents: EnableEvent[] = [];
-  const alterRe = new RegExp(
-    String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${QUALIFIED}\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b`,
-    'giu',
-  );
-  for (const m of code.matchAll(alterRe)) {
-    enableEvents.push({
-      key: resolveKey(m[1], m[2]),
-      pos: m.index,
-      kind: 'explicit',
-      qualified: !!m[2],
-    });
-  }
-  // Final-state killers: DISABLE after ENABLE, DROP before recreate,
-  // and ROLLBACK discarding everything since BEGIN (probe N14/N15/N29).
-  const disableEvents: Array<{ key: string; pos: number }> = [];
-  const disableRe = new RegExp(
-    String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?${QUALIFIED}\s+DISABLE\s+ROW\s+LEVEL\s+SECURITY\b`,
-    'giu',
-  );
-  for (const m of code.matchAll(disableRe)) {
-    disableEvents.push({ key: resolveKey(m[1], m[2]), pos: m.index });
-  }
-  const dropEvents: Array<{ key: string; pos: number }> = [];
-  const dropRe = new RegExp(
-    String.raw`\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?${QUALIFIED}`,
-    'giu',
-  );
-  for (const m of code.matchAll(dropRe)) {
-    dropEvents.push({ key: resolveKey(m[1], m[2]), pos: m.index });
-  }
-  const rollbackPos = [...code.matchAll(/\bROLLBACK\b/gi)].map((m) => m.index);
-
-  // EXECUTE '<literal ALTER ...>' and EXECUTE format('<template>', args):
-  // the executed string must be the first argument; a template naming a
-  // literal table is explicit coverage, a %I/%s table slot fed by a bare
-  // variable is a dynamic enable bound to that variable, and a %I slot fed
-  // by a string literal names that table explicitly.
-  const dynamic: DynamicEnable[] = [];
-  const hiddenCreates: Array<{ key: string; pos: number }> = [];
-  const execRe = /\bEXECUTE\b/gi;
-  let execMatch: RegExpExecArray | null;
-  while ((execMatch = execRe.exec(code)) !== null) {
-    const stmtStart = execMatch.index + execMatch[0].length;
-    let depth = 0;
-    let stmtEnd = code.length;
-    for (let i = stmtStart; i < code.length; i += 1) {
-      if (code[i] === '(') depth += 1;
-      else if (code[i] === ')') depth -= 1;
-      else if (code[i] === ';' && depth <= 0) {
-        stmtEnd = i;
-        break;
-      }
-    }
-    const stmt = code.slice(stmtStart, stmtEnd);
-    const head = /^\s*(format\s*\()?\s*'\uE000(\d+)\uE001'/i.exec(stmt);
-    if (!head) continue;
-    const template = strings[Number(head[2])];
-    // EXECUTE 'CREATE TABLE foo ...' is a real create (probe N09):
-    // record it at this position; it still needs a later ENABLE.
-    const execCreate = new RegExp(
-      String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMPORARY\s+|TEMP\s+)?(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${QUALIFIED}`,
-      'iu',
-    ).exec(template);
-    if (execCreate && !/\bTEMP(?:ORARY)?\b/i.test(template)) {
-      hiddenCreates.push({
-        key: resolveKey(execCreate[1], execCreate[2]),
-        pos: execMatch.index,
-      });
-    }
-    const args = head[1]
-      ? splitArgs(code, stmtStart + stmt.indexOf('('))
-      : [head[0]];
-    const tmpl = new RegExp(
-      String.raw`^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(.+?)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b`,
-      'i',
-    ).exec(template);
-    if (tmpl) {
-      const target = tmpl[1].trim();
-      const literal = new RegExp(`^${QUALIFIED}$`, 'iu').exec(target);
-      const slot = new RegExp(
-        String.raw`^(?:(${IDENT})\s*\.\s*)?%([Is])$`,
-        'iu',
-      ).exec(target);
-      const schemaSlot = /^%([Is])\s*\.\s*%([Is])$/i.exec(target);
-      if (literal) {
-        enableEvents.push({
-          key: resolveKey(literal[1], literal[2]),
-          pos: execMatch.index,
-          kind: 'explicit',
-          qualified: !!literal[2],
-        });
-      } else if (slot || schemaSlot) {
-        // %I.%I: schema slot must be fed a string literal naming the
-        // schema exactly; a variable schema is unknown -> no coverage
-        // (probe N19: assuming public was a false-PASS).
-        let schema: string | null = slot
-          ? slot[1]
-            ? normIdent(slot[1])
-            : defaultSchema
-          : null;
-        if (schemaSlot) {
-          const schemaLit = placeholderValue(args[1] ?? '');
-          schema = schemaLit !== null ? schemaLit : null;
-        }
-        const quoted = slot
-          ? slot[2] === 'I'
-          : !!schemaSlot && schemaSlot[2] === 'I';
-        const arg = (schemaSlot ? args[2] : args[1]) ?? '';
-        const lit = placeholderValue(arg);
-        if (schema !== null && lit !== null) {
-          // %s with a non-plain name is a runtime syntax error, not
-          // coverage (probe N32); %I dotted literal stays one ident.
-          if (quoted || /^[a-z_][a-z0-9_$]*$/.test(lit)) {
-            enableEvents.push({
-              key: literalKey(lit, schema),
-              pos: execMatch.index,
-              kind: 'explicit',
-              qualified: true,
-            });
-          }
-        } else if (
-          schema !== null &&
-          /^\s*[A-Za-z_][A-Za-z0-9_$]*\s*$/.test(arg)
-        ) {
-          dynamic.push({
-            varName: arg.trim().toLowerCase(),
-            schema,
-            pos: execMatch.index,
-            quoted,
-          });
-        }
-      }
-      continue;
-    }
-    // Concatenation form: EXECUTE 'ALTER TABLE public.' ||
-    // quote_ident(t) || ' ENABLE ROW LEVEL SECURITY'.
-    const joined = [...stmt.matchAll(/'\uE000(\d+)\uE001'/g)]
-      .map((m) => strings[Number(m[1])])
-      .join('\uE002');
-    const concat = new RegExp(
-      String.raw`ALTER\s+TABLE\s+(?:(${IDENT})\s*\.\s*)?\uE002`,
-      'iu',
-    ).exec(joined);
-    if (concat && /ENABLE\s+ROW\s+LEVEL\s+SECURITY/i.test(joined)) {
-      const varMatch =
-        /\bquote_ident\s*\(\s*([A-Za-z_][A-Za-z0-9_$]*)\s*\)/i.exec(stmt) ??
-        /\|\|\s*([A-Za-z_][A-Za-z0-9_$]*)\s*\|\|/.exec(stmt);
-      if (varMatch) {
-        dynamic.push({
-          varName: varMatch[1].toLowerCase(),
-          schema: concat[1] ? normIdent(concat[1]) : defaultSchema,
-          pos: execMatch.index,
-          quoted: /quote_ident/i.test(stmt),
-        });
-      }
-    }
-  }
-
-  // FOREACH var IN ARRAY ARRAY['a', ...] LOOP ... END LOOP, plus the
-  // DECLARE arr text[] := ARRAY[...] / FOREACH var IN ARRAY arr form.
-  // A table is foreach-covered only when its name is an element of that
-  // loop's array AND the loop body dynamically enables RLS through the
-  // same variable. A literal elsewhere in the file counts for nothing.
-  const arrayVars = new Map<string, Array<{ pos: number; names: string[] }>>();
-  const arrayLiteralValues = (inner: string): string[] =>
-    [...inner.matchAll(/'\uE000(\d+)\uE001'/g)].map(
-      (m) => strings[Number(m[1])],
-    );
-  const bracketInner = (openIdx: number): { inner: string; end: number } => {
-    let depth = 0;
-    for (let i = openIdx; i < code.length; i += 1) {
-      if (code[i] === '[') depth += 1;
-      else if (code[i] === ']') {
-        depth -= 1;
-        if (depth === 0) return { inner: code.slice(openIdx + 1, i), end: i };
-      }
-    }
-    return { inner: '', end: code.length };
-  };
-  const assignRe =
-    /\b(?!(?:BEGIN|DECLARE|THEN|LOOP|ELSE|END)\b)([A-Za-z_][A-Za-z0-9_$]*)\s*(?:[A-Za-z_][A-Za-z0-9_$]*(?:\s*\[\s*\])?\s*)?:=\s*ARRAY\s*\[/gi;
-  let assignMatch: RegExpExecArray | null;
-  while ((assignMatch = assignRe.exec(code)) !== null) {
-    const { inner } = bracketInner(
-      assignMatch.index + assignMatch[0].length - 1,
-    );
-    const varKey = assignMatch[1].toLowerCase();
-    if (varKey === 'declare' || varKey === 'begin') continue;
-    const list = arrayVars.get(varKey) ?? [];
-    list.push({
-      pos: assignMatch.index,
-      names: arrayLiteralValues(inner),
-    });
-    arrayVars.set(varKey, list);
-  }
-
-  const foreachRe =
-    /\bFOREACH\s+([A-Za-z_][A-Za-z0-9_$]*)\s+(?:SLICE\s+\d+\s+)?IN\s+ARRAY\s+(ARRAY\s*\[|([A-Za-z_][A-Za-z0-9_$]*))/gi;
-  let foreachMatch: RegExpExecArray | null;
-  while ((foreachMatch = foreachRe.exec(code)) !== null) {
-    const varName = foreachMatch[1].toLowerCase();
-    let names: string[];
-    let afterArray: number;
-    // FOREACH ... SLICE n feeds arrays, not names (probe N63).
-    const sliced = /\bSLICE\b/i.test(foreachMatch[0]);
-    if (foreachMatch[3]) {
-      // Only assignments BEFORE the loop count (probe N30); latest wins.
-      const prior = (arrayVars.get(foreachMatch[3].toLowerCase()) ?? [])
-        .filter((a) => a.pos < foreachMatch.index)
-        .sort((a, b) => b.pos - a.pos)[0];
-      names = prior ? prior.names : [];
-      afterArray = foreachMatch.index + foreachMatch[0].length;
-    } else {
-      const openIdx = foreachMatch.index + foreachMatch[0].length - 1;
-      const { inner, end } = bracketInner(openIdx);
-      names = arrayLiteralValues(inner);
-      afterArray = end + 1;
-    }
-    const loopMatch = /^\s*(?:::[\w[\]]+\s*)?LOOP\b/i.exec(
-      code.slice(afterArray),
-    );
-    if (!loopMatch) continue;
-    const bodyStart = afterArray + loopMatch[0].length;
-    const bodyEnd = matchEndLoop(code, bodyStart);
-    if (bodyEnd === -1) continue;
-    if (sliced) continue;
-    for (const enable of dynamic) {
-      if (
-        enable.varName === varName &&
-        enable.pos >= bodyStart &&
-        enable.pos < bodyEnd
-      ) {
-        for (const name of names) {
-          if (!enable.quoted && !/^[a-z_][a-z0-9_$]*$/.test(name)) continue;
-          enableEvents.push({
-            key: literalKey(name, enable.schema),
-            pos: enable.pos,
-            kind: 'foreach',
-            qualified: true,
-          });
-        }
-      }
-    }
-  }
-
-  // Function bodies are strings to the lexer; a CREATE TABLE inside
-  // one is a real (deferred) create the guard must not miss (N33).
-  // Only CREATE FUNCTION/PROCEDURE bodies count -- a plain string
-  // literal mentioning CREATE TABLE stays inert (V13).
-  for (const m of code.matchAll(
-    /\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b[^;]*?'\uE000(\d+)\uE001'/gi,
-  )) {
-    const body = strings[Number(m[1])];
-    const inner = new RegExp(
-      String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMPORARY\s+|TEMP\s+)?(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${QUALIFIED}`,
-      'iu',
-    ).exec(body);
-    if (inner && !/\bTEMP(?:ORARY)?\b/i.test(body)) {
-      hiddenCreates.push({
-        key: resolveKey(inner[1], inner[2]),
-        pos: m.index,
-      });
-    }
-  }
-
-  const rawCreates: Array<{ key: string; pos: number }> = [...hiddenCreates];
-  const tempNames = new Set<string>();
-  let tempSkipped = 0;
-  const createRe = new RegExp(
-    String.raw`\bCREATE\s+(?:(?:GLOBAL|LOCAL)\s+)?(?:(TEMPORARY|TEMP)\s+)?(?:(UNLOGGED)\s+)?(?:(TEMPORARY|TEMP)\s+)?(FOREIGN\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?${QUALIFIED}`,
-    'giu',
-  );
-  for (const m of code.matchAll(createRe)) {
-    if (m[1] || m[3]) {
-      tempSkipped += 1; // TEMP tables are session-local, exempt
-      tempNames.add(normIdent(m[6] ?? m[5]));
-      continue;
-    }
-    // FOREIGN TABLE (m[4]) included: RLS cannot be enabled on it, so
-    // it fails closed and needs an explicit allowlist decision (N12).
-    rawCreates.push({ key: resolveKey(m[5], m[6]), pos: m.index });
-  }
-
-  // Positional final-state coverage: an ENABLE counts only after the
-  // CREATE (N13), with no later DISABLE (N14), DROP (N15) or ROLLBACK
-  // (N29) undoing it, and an unqualified ENABLE shadowed by a TEMP
-  // table of the same name does not cover the real table (N16).
-  const creates: AuditedCreate[] = rawCreates
-    .sort((a, b) => a.pos - b.pos)
-    .map(({ key, pos }) => {
-      const bare = key.slice(key.indexOf('.') + 1);
-      // A create later dropped in the same file leaves no table
-      // behind; only a recreate after the drop needs its own ENABLE.
-      if (dropEvents.some((d) => d.key === key && d.pos > pos)) {
-        const label = key.startsWith('public.')
-          ? key.slice('public.'.length)
-          : key;
-        return { key, label, coverage: 'explicit' as const };
-      }
-      const covering = enableEvents
-        .filter(
-          (e) =>
-            e.key === key &&
-            e.pos > pos &&
-            (e.qualified || !tempNames.has(bare)) &&
-            !disableEvents.some((d) => d.key === key && d.pos > e.pos) &&
-            !dropEvents.some((d) => d.key === key && d.pos > e.pos) &&
-            !rollbackPos.some((r) => r > e.pos),
-        )
-        .sort((a, b) => a.pos - b.pos)[0];
-      const label = key.startsWith('public.')
-        ? key.slice('public.'.length)
-        : key;
-      return { key, label, coverage: covering ? covering.kind : null };
-    });
-  return { creates, tempSkipped };
-}
 
 function chainFiles(): string[] {
   // Adv5-backup P2-2: strip comment lines FIRST. The old regex
@@ -1221,6 +520,201 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
       'W6 qualified enable despite temp',
       `CREATE TEMP TABLE foo (id int); CREATE TABLE public.foo (id int); ALTER TABLE public.foo ENABLE ROW LEVEL SECURITY;`,
       0,
+      1,
+    ],
+    // Rebuild 2026-12-23: later shapes that broke the old guard.
+    [
+      'R1 permissive policy to anon after enable',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON foo FOR ALL TO anon USING (true) WITH CHECK (true);`,
+      1,
+      1,
+    ],
+    [
+      'R2 policy without TO means PUBLIC',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON foo USING (true);`,
+      1,
+      1,
+    ],
+    [
+      'R3 deny policy explicit passes',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; CREATE POLICY deny_anon_authenticated ON foo FOR ALL TO anon, authenticated USING (false) WITH CHECK (false);`,
+      0,
+      1,
+    ],
+    [
+      'R4 grant to anon after enable',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT ALL ON foo TO anon;`,
+      1,
+      1,
+    ],
+    [
+      'R5 grant to anon then revoke passes',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT ALL ON foo TO anon, authenticated; REVOKE ALL ON foo FROM anon; REVOKE ALL ON foo FROM authenticated;`,
+      0,
+      1,
+    ],
+    [
+      'R6 grant to service_role passes',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT ALL ON foo TO service_role;`,
+      0,
+      1,
+    ],
+    [
+      'R7 execute format create literal arg uncovered',
+      `DO $$ BEGIN EXECUTE format('CREATE TABLE %I (id int)', 'foo'); END $$;`,
+      1,
+      1,
+    ],
+    [
+      'R8 execute format create literal arg then enable',
+      `DO $$ BEGIN EXECUTE format('CREATE TABLE public.%I (id int)', 'foo'); END $$; ALTER TABLE public.foo ENABLE ROW LEVEL SECURITY;`,
+      0,
+      1,
+    ],
+    [
+      'R9 execute format create variable fails closed',
+      `DO $$ DECLARE t text := 'foo'; BEGIN EXECUTE format('CREATE TABLE public.%I (id int)', t); END $$;`,
+      1,
+      1,
+    ],
+    [
+      'R10 execute concat create literal uncovered',
+      `DO $$ BEGIN EXECUTE 'CREATE TABLE ' || 'foo' || ' (id int)'; END $$;`,
+      1,
+      1,
+    ],
+    [
+      'R11 materialized view fails closed',
+      `CREATE MATERIALIZED VIEW foo AS SELECT * FROM users;`,
+      1,
+      1,
+    ],
+    [
+      'R12 temp view exempt',
+      `CREATE TEMP VIEW foo AS SELECT 1;`,
+      0,
+      0,
+    ],
+    [
+      'R13 owner to anon after enable',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; ALTER TABLE foo OWNER TO anon;`,
+      1,
+      1,
+    ],
+    [
+      'R14 multi-action enable then disable',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY, DISABLE ROW LEVEL SECURITY;`,
+      1,
+      1,
+    ],
+    [
+      'R15 multi-action disable then enable',
+      `CREATE TABLE foo (id int); ALTER TABLE foo DISABLE ROW LEVEL SECURITY, ENABLE ROW LEVEL SECURITY;`,
+      0,
+      1,
+    ],
+    [
+      'R16 default privileges grant to anon',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon;`,
+      1,
+      1,
+    ],
+    [
+      'R17 dynamic disable after enable',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; DO $$ BEGIN EXECUTE 'ALTER TABLE foo DISABLE ROW LEVEL SECURITY'; END $$;`,
+      1,
+      1,
+    ],
+    [
+      'R18 permissive policy then drop policy passes',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON foo FOR ALL TO anon USING (true); DROP POLICY p ON foo;`,
+      0,
+      1,
+    ],
+    [
+      'R19 grant on all tables to authenticated',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated;`,
+      1,
+      1,
+    ],
+    [
+      'R20 comment create-table prose invents no table',
+      `-- CREATE TABLE IF NOT EXISTS is then a no-op\nCREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY;`,
+      0,
+      1,
+    ],
+    // Lost-delta re-apply: default privileges BEFORE create count,
+    // partial REVOKE is not a full cure, GROUP roles are not dropped.
+    [
+      'R21 default privileges grant BEFORE create is inherited',
+      `ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon; CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY;`,
+      1,
+      1,
+    ],
+    [
+      'R22 default grant before create, default revoke before create passes',
+      `ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon; ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM anon; CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY;`,
+      0,
+      1,
+    ],
+    [
+      'R23 default grant before create, default revoke AFTER create does not cure inheritance',
+      `ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon; CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM anon;`,
+      1,
+      1,
+    ],
+    [
+      'R24 default grant before create, table revoke after create cures',
+      `ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO anon; CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; REVOKE ALL ON foo FROM anon;`,
+      0,
+      1,
+    ],
+    [
+      'R25 partial revoke after grant all is not a cure',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT ALL ON foo TO anon; REVOKE SELECT ON foo FROM anon;`,
+      1,
+      1,
+    ],
+    [
+      'R26 revoke list covering grant list cures (union across statements)',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT SELECT, INSERT ON foo TO anon; REVOKE SELECT ON foo FROM anon; REVOKE INSERT ON foo FROM anon;`,
+      0,
+      1,
+    ],
+    [
+      'R27 partial revoke of grant list is not a cure',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT SELECT, INSERT ON foo TO anon; REVOKE SELECT ON foo FROM anon;`,
+      1,
+      1,
+    ],
+    [
+      'R28 revoke grant option only is not a cure',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT SELECT ON foo TO anon; REVOKE GRANT OPTION FOR SELECT ON foo FROM anon;`,
+      1,
+      1,
+    ],
+    [
+      'R29 grant to GROUP anon counts',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT ALL ON foo TO GROUP anon;`,
+      1,
+      1,
+    ],
+    [
+      'R30 policy to GROUP anon counts',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON foo FOR ALL TO GROUP anon USING (true) WITH CHECK (true);`,
+      1,
+      1,
+    ],
+    [
+      'R31 grant to GROUP anon then revoke from GROUP anon passes',
+      `CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY; GRANT ALL ON foo TO GROUP anon; REVOKE ALL ON foo FROM GROUP anon;`,
+      0,
+      1,
+    ],
+    [
+      'R32 default privileges grant to GROUP anon before create counts',
+      `ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO GROUP anon; CREATE TABLE foo (id int); ALTER TABLE foo ENABLE ROW LEVEL SECURITY;`,
+      1,
       1,
     ],
   ];
