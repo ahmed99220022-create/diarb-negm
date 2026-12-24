@@ -159,6 +159,6 @@ describe('db constraints coverage', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
     expect(fkRows.length).toBe(35); // 36 class-B minus platform_backup_chunks (FK_platform_backup_chunks_backup-owned, coverage P2-9)
-    expect(ckRows.length).toBe(150); // +4 semantic2 stage3 numeric CHECKs (couponMinSubtotal, addresses lat/lng, fencing token)
+    expect(ckRows.length).toBe(156); // 150 pre-Adv6 + 5 new Adv6 names + 1 booking_waitlist.guests (164 - 9 duplicate-name Adv6 rows + 1)
   });
 });
