@@ -955,11 +955,17 @@ export class AuthService {
           select: {
             id: true,
             vendorId: true,
+            // effectiveTeamPermissionsWithToggles keys employee/user
+            // toggle scopes by userId — without it the toggle read
+            // throws and fail-closed returns [] for every member.
+            userId: true,
             role: true,
             permissions: true,
             status: true,
             permissionWindows: true,
             expiresAt: true,
+            emergencyDelegation: true,
+            resourceScopes: true,
           },
         })
         .then((rows) => rows.filter((r) => teamMembershipActive(r))) ??
