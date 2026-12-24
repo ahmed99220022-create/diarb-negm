@@ -61,8 +61,16 @@ interface Route {
 // uploads photo delete/sweep + classifieds edit (all guarded).
 // Stage2 merge (2026-12-21): 577 -> 580 news-events-extra, +2
 // services-extra quote withdraw/edit = 582, +3 beauty waitlist = 585.
+// Cycle4 review (2026-12-24): 585 -> 592. Diff vs be1aa4d3 inventory
+// reviewed route-by-route: +7 net guarded routes (vendors import/
+// latest, translation-status, translation edit/retry, ai-image
+// cancel, POST team/delivery-company search with GET kept as
+// searchLegacyGet), body DTO types added across write routes,
+// PATCH recurring cancel gained PermissionsGuard(orders.create),
+// PATCH/DELETE ads moved to Jwt + service-layer self/ads.manage
+// gate (adv5 P2-2). No duplicates, no new public route.
 const SURFACE_SHA256 =
-  'faaf58ef27a1cbb6288e53eb03aacb11534ab0e0640001c1eb4d518bea2c6494';
+  '9bdd682f781c6af179a09396ccf29c13eeb447845543643bbbd50fd9393ce8bf';
 
 function surfaceHash(routes: Route[]): string {
   const sig = routes

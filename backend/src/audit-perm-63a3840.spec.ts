@@ -298,7 +298,12 @@ describe('audit-perm — reports/finance/company isolation wiring', () => {
     expect(s).toContain('scopedReportOpts');
     expect(s).toContain('headlineVendorId: opts.__scopeVendorId ?? null');
     expect(s).toContain('vis.users && !scope');
-    expect(s).toContain('duesSummary(eff.scopeVendorId ?? null)');
+    // duesSummaryViaPeople: scoped caller -> his vendor only;
+    // team-confined non-admin -> his activities; unknown caller
+    // throws instead of falling through to platform-wide dues.
+    expect(s).toContain('duesSummary(eff.scopeVendorId)');
+    expect(s).toContain('duesSummary(active)');
+    expect(s).toContain('المستخدم غير معروف');
     // Phase8-A: CSV "today" window keeps the caller's report filters
     // (vendor/activity/customer/courier/company/time) AND still forces
     // the scoped caller — scope isolation must not regress to unfiltered.

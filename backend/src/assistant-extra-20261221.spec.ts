@@ -61,7 +61,8 @@ describe('assistant extra 2026-12-21', () => {
     ).toBeNull();
     expect(aiPromptBlocked('logo please')).toBe(true);
     expect(buildAiImagePrompt({ nameAr: 'عطر مسك' })).toContain('No people');
-    expect(catalog).toContain('p.imageAiGenerated = true');
+    // Notify7 P2-6: partial UPDATE, not save(p) whole-entity rewrite
+    expect(catalog).toContain('{ imageUrl: up.url, imageAiGenerated: true }');
     expect(html).toContain('صورة مولّدة بالذكاء الاصطناعي</span>');
   });
 
@@ -176,7 +177,14 @@ describe('assistant extra 2026-12-21', () => {
     const sql = readFileSync(join(mig, 'assistant-extra-20261221.sql'), 'utf8');
     expect(sql).toContain('"imageAiGenerated"');
     expect(sql).toContain('"courierAssignedAt"');
-    expect(sql).toContain("'generating'");
+    // adv8: state CHECK owned by catalog-extra (earlier in chain);
+    // this file only warns when it is missing.
+    expect(sql).toContain('CHK_ai_image_variant_state');
+    const chk = readFileSync(
+      join(mig, 'catalog-extra-ai-image-states.sql'),
+      'utf8',
+    );
+    expect(chk).toContain("'generating'");
     for (const f of ['run-all.sh', 'verify-chain.sh']) {
       const chain = readFileSync(join(mig, f), 'utf8');
       expect(chain.indexOf('assistant-extra-20261221.sql')).toBeLessThan(

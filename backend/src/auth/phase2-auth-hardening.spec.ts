@@ -260,7 +260,7 @@ describe('B1 mobile header / refresh channel binding', () => {
     };
     const out = await ctrl.refresh({}, req, res);
     expect(out.refreshToken).toBeUndefined();
-    expect(headers['Set-Cookie']).toContain('dn_refresh=');
+    expect([headers['Set-Cookie']].flat().join(';')).toContain('dn_refresh=');
   });
 
   it('channel mismatch rejected: body token for web session, cookie token for mobile session', async () => {
@@ -315,7 +315,7 @@ describe('B1 mobile header / refresh channel binding', () => {
       res,
     );
     expect(out1.refreshToken).toBeUndefined();
-    expect(headers['Set-Cookie']).toContain('dn_refresh=');
+    expect([headers['Set-Cookie']].flat().join(';')).toContain('dn_refresh=');
     const mobPayload = await w.login(w.mobile);
     const out2 = ctrl.deliver(
       { ...mobPayload },

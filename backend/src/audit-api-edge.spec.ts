@@ -852,13 +852,15 @@ describe('LOW WhatsApp webhook signature', () => {
     ).resolves.toBe(false);
   });
 
-  it('enabled without secret fails closed; disabled no-op still passes', async () => {
+  it('without secret fails closed always (enabled or disabled, P2-12)', async () => {
     delete process.env.WHATSAPP_APP_SECRET;
     await expect(
       svc(true).verifyWebhookSignature(Buffer.from('{}'), undefined),
     ).resolves.toBe(false);
+    // Coverage-mail P2-12: disabled+unconfigured no longer 200s —
+    // it hid misconfiguration; Meta setup uses the GET challenge.
     await expect(
       svc(false).verifyWebhookSignature(Buffer.from('{}'), undefined),
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
   });
 });
