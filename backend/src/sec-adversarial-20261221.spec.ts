@@ -499,16 +499,23 @@ describe('HTTP negatives: admin/actions execute + permissions-import', () => {
       },
     });
 
-    // Real OpsService methods; only the vendor lookup is stubbed
-    // (vendor A belongs to someone else), so the activity-owner
-    // assertion inside apply/preview is the real one.
+    // Real OpsService methods; only the vendor repository is stubbed,
+    // matching the real DI (@InjectRepository(Vendor) vendors) that
+    // vendorGrantOwnerOnly reads since 767ba09a moved the grant/import
+    // paths off vendorOrAdmin. Vendor A belongs to someone else, so
+    // the activity-owner assertion inside apply/preview is the real
+    // one and must answer 403 (not a 500 from a missing repository).
     const ops = Object.assign(Object.create(OpsService.prototype), {
-      vendorOrAdmin: (vendorId: string) =>
-        Promise.resolve({
-          id: vendorId,
-          ownerId: 'merchant-a',
-          nameAr: 'نشاط',
-        }),
+      vendors: {
+        findOne: (q?: { where?: { id?: string } }) =>
+          Promise.resolve(
+            q?.where?.id === VENDOR_A
+              ? { id: VENDOR_A, ownerId: 'merchant-a', nameAr: 'نشاط' }
+              : q?.where?.id === VENDOR_B
+                ? { id: VENDOR_B, ownerId: 'merchant-b', nameAr: 'نشاط' }
+                : null,
+          ),
+      },
       ds: {
         transaction: () => {
           importCalls.push('transaction');
