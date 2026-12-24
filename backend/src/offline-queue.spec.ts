@@ -858,7 +858,12 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
     const storage = makeStorage();
     const a = boot(storage, { token: jwt({ sub: 'u1' }) });
     await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-old' });
-    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!);
+    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!) as Array<{
+      id: string;
+      createdAt: number;
+      nextRetryAt?: number;
+      attempts?: number;
+    }>;
     raw[0].createdAt = Date.now() - 25 * 3600 * 1000;
     storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
     const b = boot(storage, { token: jwt({ sub: 'u1' }) });
@@ -874,7 +879,12 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
     const storage = makeStorage();
     const a = boot(storage, { token: jwt({ sub: 'u1' }) });
     await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-retry' });
-    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!);
+    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!) as Array<{
+      id: string;
+      createdAt: number;
+      nextRetryAt?: number;
+      attempts?: number;
+    }>;
     raw[0].nextRetryAt = Date.now() + 60;
     raw[0].attempts = 1;
     storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
@@ -888,12 +898,19 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
     const storage = makeStorage();
     const a = boot(storage, { token: jwt({ sub: 'u1' }) });
     await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-exp' });
-    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!);
+    const raw = JSON.parse(storage.map.get('dn-offline-queue-v1')!) as Array<{
+      id: string;
+      createdAt: number;
+      nextRetryAt?: number;
+      attempts?: number;
+    }>;
     raw[0].createdAt = Date.now() - 8 * 24 * 3600 * 1000;
     storage.map.set('dn-offline-queue-v1', JSON.stringify(raw));
     const b = boot(storage, { token: jwt({ sub: 'u1' }) });
     b.dnOfflineQueuePending();
-    const msgs = (b.toast).mock.calls.map((c) => String(c[0]));
+    const msgs = b.toast.mock.calls.map((c: unknown[]) =>
+      typeof c[0] === 'string' ? c[0] : '',
+    );
     expect(msgs.some((m) => m.includes('انتهت مهلتها'))).toBe(true);
   });
 });

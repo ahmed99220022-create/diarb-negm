@@ -79,10 +79,11 @@ describe('F-06 absent money is unavailable, never a fake zero', () => {
     expect(m).not.toBeNull();
     const dnLang = () => 'ar';
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    const egp = new Function(
+    const egpFactory = new Function(
       'dnLang',
       `${m![0].replace(/ \/\* F-06$/, '')}; return egp;`,
-    )(dnLang);
+    ) as (dnLang: () => string) => (n: unknown) => string;
+    const egp = egpFactory(dnLang);
     expect(egp(null)).toBe('غير متاح');
     expect(egp(undefined)).toBe('غير متاح');
     expect(egp('')).toBe('غير متاح');
@@ -151,7 +152,15 @@ describe('F-03/F-04 registry + i18n + harness CI wiring', () => {
   it('official registry exists with the audited counts', () => {
     const reg = JSON.parse(
       fs.readFileSync(path.join(root, 'docs', 'screen-registry.json'), 'utf-8'),
-    );
+    ) as {
+      counts: {
+        coreSurfaces: number;
+        sections: number;
+        adminTabs: number;
+        harnesses: number;
+      };
+      uncoveredByHarnessMention: unknown;
+    };
     expect(reg.counts.coreSurfaces).toBe(125);
     expect(reg.counts.sections).toBe(19);
     expect(reg.counts.adminTabs).toBe(49);
