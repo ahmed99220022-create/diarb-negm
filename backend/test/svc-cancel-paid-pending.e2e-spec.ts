@@ -157,10 +157,22 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    product = (prods.body as unknown as ApiRow[]).find((p) =>
+    const chicken = (prods.body as unknown as ApiRow[]).find((p) =>
       p.nameAr.includes('فراخ'),
     ) as ApiRow;
-    expect(product).toBeTruthy();
+    expect(chicken).toBeTruthy();
+    // Service bookings book kind='service' products only (a physical
+    // product 400s) — create the bookable service under the vendor.
+    const svc = await req('POST', `/vendors/${vendor.id}/products`, vTok, {
+      description: 'خدمة حجز اختبار إلغاء',
+      nameAr: `خدمة اختبار إلغاء ${Date.now()}`,
+      categoryId: chicken.categoryId,
+      price: 120,
+      stock: 99,
+      kind: 'service',
+    });
+    expect([200, 201]).toContain(svc.status);
+    product = svc.body;
   }, 120000);
 
   test('receipt pending (unconfirmed): vendor cancel executes, refund 0, no wallet money', async () => {

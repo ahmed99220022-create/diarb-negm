@@ -287,14 +287,28 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect([200, 201]).toContain(bconf.status);
 
     // --- Service booking (resourceId NULL) under the restaurant
-    // vendor — its product is booked as a service.
+    // vendor — a kind='service' product (physical products 400).
+    const svcProd = await req(
+      'POST',
+      `/vendors/${restaurant.vendor.id}/products`,
+      vTok,
+      {
+        description: 'خدمة حجز اختبار مالية',
+        nameAr: `خدمة اختبار مالية ${Date.now()}`,
+        categoryId: restaurant.product.categoryId,
+        price: 120,
+        stock: 99,
+        kind: 'service',
+      },
+    );
+    expect([200, 201]).toContain(svcProd.status);
     const { status: svcStatus, body: svcBooking } = await req(
       'POST',
       '/bookings/service',
       customer.token,
       {
         vendorId: restaurant.vendor.id,
-        productId: restaurant.product.id,
+        productId: svcProd.body.id,
         date: '2027-01-16',
         timeSlot: 'morning',
         paymentMethod: 'vodafone_cash',
