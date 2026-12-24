@@ -110,7 +110,10 @@ async function ensurePrivateBucket() {
       failures.push(path);
       continue;
     }
-    const srcHash = nodeCrypto.createHash('sha256').update(src.body).digest('hex');
+    const srcHash = nodeCrypto
+      .createHash('sha256')
+      .update(src.body)
+      .digest('hex');
     // Never silently overwrite an existing private object: if one is
     // already there it must be byte-identical, else stop on this
     // path and report (a different private copy may be the real one).

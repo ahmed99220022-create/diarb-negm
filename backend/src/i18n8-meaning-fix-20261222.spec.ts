@@ -5,6 +5,7 @@
 // terminology/label/messageEn/quality-gate items are pinned.
 import * as fs from 'fs';
 import * as path from 'path';
+import { runInNewContext } from 'vm';
 import {
   assessTranslationQuality,
   bilingualPair,
@@ -233,12 +234,10 @@ describe('i18n8 P2-1/P2-5 frontend label once, swap keeps label', () => {
         .replace(/</g, '&lt;')
         .replace(/"/g, '&quot;');
     const dnLang = () => lang;
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    return new Function(
-      'esc',
-      'dnLang',
-      `${code}; return { dnPickContent, dnAltAttrs, dnContentSpan };`,
-    )(esc, dnLang) as {
+    return runInNewContext(
+      `${code}; ({ dnPickContent, dnAltAttrs, dnContentSpan });`,
+      { esc, dnLang },
+    ) as {
       dnPickContent: (a: string, e: string, s?: boolean) => string;
       dnAltAttrs: (a: string, e: string, s?: boolean) => string;
       dnContentSpan: (a: string, e: string, s?: boolean) => string;
