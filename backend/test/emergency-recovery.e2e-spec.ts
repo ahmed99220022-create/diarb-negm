@@ -101,7 +101,7 @@ describe('emergency recovery customer consent (Ahmed 2026-12-16)', () => {
     const resources = await req('GET', '/resources?type=doctor', customer);
     docA =
       (resources.body as unknown as ApiRow[]).find(
-        (r) => r.nameAr === 'عيادة د. أحمد — أطفال',
+        (r) => r.nameAr === 'د. أحمد — أطفال',
       ) ?? (resources.body as unknown as ApiRow[])[0];
     clinicId = docA.vendorId;
     const vendors = await req('GET', '/vendors', customer);

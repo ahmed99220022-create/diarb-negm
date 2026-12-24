@@ -201,7 +201,7 @@ describe('emergency delegation (R6)', () => {
     const resources = await req('GET', '/resources?type=doctor', customer);
     docA =
       (resources.body as unknown as ApiBody[]).find(
-        (r) => r.nameAr === 'عيادة د. أحمد — أطفال',
+        (r) => r.nameAr === 'د. أحمد — أطفال',
       ) ?? (resources.body as unknown as ApiBody[])[0];
     clinicId = docA.vendorId;
     const vendors = await req('GET', '/vendors', customer);

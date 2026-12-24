@@ -106,7 +106,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     expect(resources.status).toBe(200);
     docA =
       (resources.body as unknown as ApiRow[]).find(
-        (r) => r.nameAr === 'عيادة د. أحمد — أطفال',
+        (r) => r.nameAr === 'د. أحمد — أطفال',
       ) ?? (resources.body as unknown as ApiRow[])[0];
     clinicId = docA.vendorId;
     const vendors = await req('GET', '/vendors', customer);
