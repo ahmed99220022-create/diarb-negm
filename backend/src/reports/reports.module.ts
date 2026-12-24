@@ -57,11 +57,7 @@ import {
   applyAdReviewInTx,
   isMergedAdsVendor,
 } from '../ad-review-tx';
-import type {
-  EntityManager,
-  EntityTarget,
-  ObjectLiteral,
-} from 'typeorm';
+import type { EntityManager, EntityTarget, ObjectLiteral } from 'typeorm';
 import { PushModule, PushService } from '../push/push.module';
 import {
   dispatchWorkMirror,

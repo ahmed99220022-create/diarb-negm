@@ -279,10 +279,7 @@ export function reportExportRows(
   if ((t.holdUnknownMethod ?? 0) > 0)
     rows.push(['معلَّق غير معروف الطريقة', fmtMoney(t.holdUnknownMethod)]);
   if ((t.depositSurplusLiability ?? 0) > 0)
-    rows.push([
-      'فائض عربون مستحق للعميل',
-      fmtMoney(t.depositSurplusLiability),
-    ]);
+    rows.push(['فائض عربون مستحق للعميل', fmtMoney(t.depositSurplusLiability)]);
   if ((t.unbucketedBalance ?? 0) > 0)
     rows.push(['رصيد غير مصنّف', fmtMoney(t.unbucketedBalance)]);
   if ((t.excessRefund ?? 0) > 0)

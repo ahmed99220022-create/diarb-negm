@@ -890,9 +890,7 @@ export function restoreToleratedColumns(
 const scalarString = (v: unknown): string =>
   typeof v === 'string'
     ? v
-    : typeof v === 'number' ||
-        typeof v === 'boolean' ||
-        typeof v === 'bigint'
+    : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
       ? String(v)
       : v instanceof Date
         ? v.toISOString()
@@ -928,7 +926,9 @@ export function restoreTypeChangeSafe(
     // value check.
     return values.every(
       (v) =>
-        v === null || v === undefined || scalarString(v).length <= (cLen as number),
+        v === null ||
+        v === undefined ||
+        scalarString(v).length <= (cLen as number),
     );
   }
   if (b === 'text' && cLen !== undefined) {
@@ -939,7 +939,8 @@ export function restoreTypeChangeSafe(
   }
   if ((bLen !== undefined || b === 'text') && c === 'uuid') {
     return values.every(
-      (v) => v === null || v === undefined || UUID_VALUE_RE.test(scalarString(v)),
+      (v) =>
+        v === null || v === undefined || UUID_VALUE_RE.test(scalarString(v)),
     );
   }
   if (b === 'uuid' && (cLen !== undefined || c === 'text')) return true;

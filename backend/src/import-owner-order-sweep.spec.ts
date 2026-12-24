@@ -126,9 +126,7 @@ describe('catalog products/import owner-before-fingerprint', () => {
   it('non-owner: no fingerprint 403, malformed fingerprint 403, preview malformed mapping 403', async () => {
     const { ctrl } = makeCatalog();
     await expect(
-      status(() =>
-        ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {}),
-      ),
+      status(() => ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {})),
     ).resolves.toBe(403);
     await expect(
       status(() =>
@@ -148,9 +146,7 @@ describe('catalog products/import owner-before-fingerprint', () => {
   it('owner: no fingerprint 400, malformed 400, correct preview fingerprint succeeds', async () => {
     const { ctrl } = makeCatalog();
     await expect(
-      status(() =>
-        ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {}),
-      ),
+      status(() => ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {})),
     ).resolves.toBe(400);
     await expect(
       status(() =>

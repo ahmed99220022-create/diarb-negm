@@ -51,10 +51,12 @@ describe('team-candidate search POST transport (synthetic)', () => {
       VendorTeamInvitationsController,
       VendorDeliveryCompanyController,
     ]) {
-      expect(Reflect.getMetadata('path', handlerOf(Ctl.prototype, 'search'))).toBe('search');
-      expect(Reflect.getMetadata('method', handlerOf(Ctl.prototype, 'search'))).toBe(
-        RequestMethod.POST,
-      );
+      expect(
+        Reflect.getMetadata('path', handlerOf(Ctl.prototype, 'search')),
+      ).toBe('search');
+      expect(
+        Reflect.getMetadata('method', handlerOf(Ctl.prototype, 'search')),
+      ).toBe(RequestMethod.POST);
       const svc = fakeSvc();
       const ctl = new Ctl(svc as never);
       const dto = Object.assign(new TeamCandidateSearchDto(), {
@@ -74,9 +76,12 @@ describe('team-candidate search POST transport (synthetic)', () => {
       VendorTeamInvitationsController,
       VendorDeliveryCompanyController,
     ]) {
-      expect(Reflect.getMetadata('method', handlerOf(Ctl.prototype, 'searchLegacyGet'))).toBe(
-        RequestMethod.GET,
-      );
+      expect(
+        Reflect.getMetadata(
+          'method',
+          handlerOf(Ctl.prototype, 'searchLegacyGet'),
+        ),
+      ).toBe(RequestMethod.GET);
       const svc = fakeSvc();
       const ctl = new Ctl(svc as never);
       let thrown: unknown;
