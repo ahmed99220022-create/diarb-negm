@@ -142,14 +142,56 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
       { days: 365 },
     );
     expect([200, 201]).toContain(allow.status);
-    const otherVendor = (vendors as unknown as ApiBody[]).find((v) =>
-      v.nameAr.includes('النور'),
-    )!;
-    expect(otherVendor).toBeTruthy();
-    const { body: otherProds } = await get(
-      `/vendors/${otherVendor.id}/products`,
+    // Other-vendor product: the seed «النور» vendor exposes no public
+    // products anymore, so build a dedicated approved other vendor
+    // with its own product (same subject: editing in another
+    // vendor's item must 404).
+    const otherOwner = await freshCustomer();
+    const join = await req('POST', '/vendors', otherOwner.token, {
+      nameAr: `نشاط آخر اختبار تعديل ${Date.now()}`,
+      categoryId,
+      phone: '01044444444',
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
+      paymentDetails: {
+        wallets: { vodafone: '01044444444' },
+        walletNames: { vodafone: 'نشاط آخر اختبار تعديل' },
+        instapay: 'editorder@instapay',
+        instapayName: 'نشاط آخر اختبار تعديل',
+      },
+    });
+    expect([200, 201]).toContain(join.status);
+    const ap = await req(
+      'POST',
+      `/vendors/${join.body.id}/approve`,
+      adminToken,
+      { categoryId, revenueModel: 'subscription', amountMonthly: 0, commissionPercent: 0 },
     );
-    otherVendorProd = (otherProds as unknown as ApiBody[])[0];
+    expect([200, 201]).toContain(ap.status);
+    const trial = await req(
+      'POST',
+      `/subscriptions/vendor/${join.body.id}/grant-trial`,
+      adminToken,
+      { days: 365 },
+    );
+    expect([200, 201]).toContain(trial.status);
+    const op = await req(
+      'POST',
+      `/vendors/${join.body.id}/products`,
+      otherOwner.token,
+      {
+        description: 'وصف منتج تاجر آخر',
+        nameAr: `صنف تاجر آخر ${Date.now()}`,
+        categoryId,
+        price: 70,
+        stock: 100,
+        unit: 'piece',
+      },
+    );
+    expect([200, 201]).toContain(op.status);
+    otherVendorProd = op.body;
     expect(otherVendorProd).toBeTruthy();
 
     // منتجا اختبار بمخزون ضخم وأسماء فريدة لكل تشغيل.
@@ -199,7 +241,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     expect(status).toBe(200);
     const p = (prods as unknown as ApiBody[]).find((x) => x.id === productId)!;
     expect(p).toBeTruthy();
-    return Number(p.stock);
+    return Number(p.stockAvailable ?? p.stock);
   }
 
   test('إنشاء طلب COD للاختبار — canEdit true', async () => {
