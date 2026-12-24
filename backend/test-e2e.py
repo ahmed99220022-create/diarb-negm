@@ -3741,8 +3741,8 @@ if s == 200 and isinstance(_r10bv, list) and len(_r10bv) == 2:
     check("R10 batch row matches the single-vendor view", _r10sv.get("status") == _r10brow.get("status") and _r10sv.get("subscriptionStatus") == _r10brow.get("subscriptionStatus") and float(_r10sv.get("owedAmount") or 0) == float(_r10brow.get("owedAmount") or 0), (_r10sv.get("status"), _r10brow.get("status")))
 
 # P17-2/P17-3: pharmacy order goes through POST /orders (server number, not RX-NaN)
-s, _r10phprods = call("GET", f"/vendors/{pharm['id']}/products")
-_r10drug = next((p for p in _r10phprods if p.get("stock", 0) > 0), None) if isinstance(_r10phprods, list) else None
+s, _r10phprods = call("GET", f"/vendors/{pharm['id']}/products", admin)
+_r10drug = next((p for p in _r10phprods if float(p.get("stock") or 0) > 0), None) if isinstance(_r10phprods, list) else None
 if _r10drug:
     s, _r10ord = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash"})
     check("R10 pharmacy order via POST /orders -> 201 with server number", s in (200, 201) and str(_r10ord.get("orderNumber", "")).startswith("DN-") and _r10ord.get("vendorPaymentDetail", {}).get("method") == "vodafone_cash", _r10ord)
@@ -3757,8 +3757,11 @@ if s in (200, 201) and _rx.get("id"):
     s, _rxdel = call("DELETE", f"/orders/{_rx['id']}", admin)
     check("R10f Rx test order deleted (baseline kept)", s == 200 and _rxdel.get("deleted") is True, _rxdel)
 # ...but a NORMAL order (items present) without paymentMethod is still a 400.
-s, _nopay = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup"})
-check("R10f order with items but no paymentMethod -> 400", s == 400, _nopay)
+if _r10drug:
+    s, _nopay = call("POST", "/orders", customer, {"vendorId": pharm["id"], "items": [{"productId": _r10drug["id"], "quantity": 1}], "deliveryType": "pickup"})
+    check("R10f order with items but no paymentMethod -> 400", s == 400, _nopay)
+else:
+    check("R10f order with items but no paymentMethod -> 400", False, "no in-stock pharmacy product")
 
 # R10 follow-up 2: product kind flag — the 4 seeded car-maintenance
 # services are kind='service', the battery from the same vendor stays 'product'.
@@ -3792,8 +3795,8 @@ if s == 200 and isinstance(_allprods, list):
           len(_hsvprods) == 9 and len(_hsv2prods) == 12
           and all(p.get("kind") == "service" for p in _hsvprods + _hsv2prods),
           f"hsv1={len(_hsvprods)} hsv2={len(_hsv2prods)}")
-    check("R12 total service-kind products is 36 (21 home + 4 car maintenance + 3 transport R35 D-22 + 3 events photography + 5 mobile repair R35 D-27)",
-          len(_svc_total) == 36, len(_svc_total))  # R36 DECISION 4: seed baseline is 36 rows; the extra row is «صيانة موبايلات — فحص وإصلاح»
+    check("R12 total service-kind products is 46 (36 baseline + 6 course services + 4 field/outings hour services)",
+          len(_svc_total) == 46, len(_svc_total))
 else:
     check("R12 محمود السباك is kind='service'", False, f"status={s}")
 

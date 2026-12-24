@@ -290,15 +290,15 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     return line;
   }
 
-  it('O1 — category outings exists as the 19th section', async () => {
+  it('O1 — category outings exists as the 19th section (18 visible; news hidden)', async () => {
     const r = await req('GET', '/categories', customer);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    expect(asArray(r.body).length).toBe(19);
+    expect(asArray(r.body).length).toBe(18);
     const out = asArray(r.body).find((c) => c.slug === 'outings')!;
     expect(out).toBeTruthy();
     expect(out.nameAr).toBe('الخروجات والألعاب');
-    expect(asArray(r.body)[18].slug).toBe('outings');
+    expect(asArray(r.body)[17].slug).toBe('outings');
   });
 
   it('O2 — seeded outings resources carry type + subtype + day/night prices + hours', async () => {

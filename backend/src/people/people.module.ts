@@ -13533,7 +13533,15 @@ export class PeopleService {
   ): Promise<boolean> {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || !v.activityFrozen) return false;
-    if ((await this.openCommissionRemaining(vendorId)) > 0.009) return false;
+    const remaining = await this.openCommissionRemaining(vendorId);
+    if (remaining > 0.009) {
+      console.error(
+        '[commission-unfreeze] frozen vendor still has open commission remaining',
+        vendorId,
+        remaining,
+      );
+      return false;
+    }
     const r = await this.applyActivityFrozen(v, false, null, null);
     if (!r.changed) {
       // Claim lost / state already flipped under us: re-read once —
