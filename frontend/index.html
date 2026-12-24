@@ -24738,7 +24738,7 @@ if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
 var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !asstBizPublic(b) || !asstProdPublic(p)) return false; if(p.qtyOut || p.stock===0) return false; return isFinite(Number(p.price)) && Number(p.price)>0; }).slice().sort(function(a,b2){ return a.price-b2.price; });
 if(!phones.length) return asstNoResult();
 var best = phones[0]; var bb = bizOf(best.biz);
-return 'أقل سعر ظاهر حاليًا في قسم الموبايلات (من بين '+phones.length+' منتج معروض، حسب آخر تحديث ومن غير توصيل، والسعر النهائي عند الطلب): <b>'+escU(best.name)+'</b> بسعر <b>'+esc(egp(best.price))+'</b> في محل «'+escU(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+escJs(best.id)+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
+return 'أقل سعر ظاهر دلوقتي في قسم الموبايلات (من بين '+phones.length+' منتج معروض، حسب آخر تحديث ومن غير توصيل، والسعر النهائي عند الطلب): <b>'+escU(best.name)+'</b> بسعر <b>'+esc(egp(best.price))+'</b> في محل «'+escU(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+escJs(best.id)+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
  }
 /* Home service provider */
 var svcHit = null;
@@ -58508,7 +58508,7 @@ proper name) — see i18n-coverage-gaps spec. */
 'انت بتشوف الأقسام اللي صلاحياتك بتغطيها بس. تفعيل أو تجميد الخدمات لمالك المنصة لوحده، وأي حاجة بره صلاحياتك اطلبها منه.':'You only see the sections your permissions cover. Enabling or freezing services is for the platform owner alone; ask him for anything outside your permissions.',
 'بيجاوب من آخر بيانات وصلت للتطبيق وبقواعد ثابتة — التوفر والأسعار تتأكد عند الحجز أو الطلب.':'It answers from the latest data that reached the app using fixed rules — availability and prices are confirmed at booking or ordering.',
 'التخصص اللي طلبته مش ظاهر في دليل الأطباء عندي — مش هعرض لك كل الأطباء على إنهم النتيجة. جرّب تخصص تاني أو تصفح الدليل.':'The specialty you asked for is not shown in my doctors directory — I will not show you all doctors as if they were the result. Try another specialty or browse the directory.',
-'أقل سعر ظاهر حاليًا في قسم الموبايلات (من بين':'The lowest price currently shown in the mobiles section (among',
+'أقل سعر ظاهر دلوقتي في قسم الموبايلات (من بين':'The lowest price currently shown in the mobiles section (among',
 'احجز العربية باليوم — متابعة لخطة الدفع':'Book the car by the day — continue to the payment plan',
 'بيع السيارات والصيانة تواصل مباشر بلا دفع جوه التطبيق — أظهر الرقم واتفق على المعاينة والسعر النهائي على طول مع النشاط.':'Car sales and maintenance are direct contact with no payment inside the app — show the number and agree on inspection and the final price directly with the business.',
 'التسجيل مدفوع مقدّم كاملًا أونلاين لصاحب النشاط (محفظة، إنستا باي، حساب بنكي) — ويتأكد الحجز عند تأكيد استلام الدفع.':'Registration is paid in full in advance online to the business owner (wallet, InstaPay, bank account) — and the booking is confirmed when receipt of payment is confirmed.',
@@ -70026,7 +70026,7 @@ if(!DICT[k]) continue;
 if(!(DICT[k] in rev) || revScore(k) < revScore(rev[DICT[k]])) rev[DICT[k]] = k;
  }
 for(var pref in REV_PREFERRED){
-if(DICT[REV_PREFERRED[pref]] === pref) rev[pref] = REV_PREFERRED[pref];
+if(REV_PREFERRED[pref] in DICT) rev[pref] = REV_PREFERRED[pref];
  }
 var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
 for(var rk in reg){ if(!(reg[rk] in rev)) rev[reg[rk]] = rk; }

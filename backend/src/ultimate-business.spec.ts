@@ -114,6 +114,7 @@ describe('ads: free listing cannot invent paid revenue', () => {
       receiptNumber: 'FAKE1',
       paymentMethod: 'instapay',
       kind: 'listing',
+      itemPrice: 500000,
       adType: 'شقة للبيع',
     });
     expect(saved?.paidAmount).toBeNull();
