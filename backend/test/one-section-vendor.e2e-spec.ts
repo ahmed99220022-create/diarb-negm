@@ -25,6 +25,7 @@ interface ApiRow {
     string | number | boolean | null | ApiRow | ApiRow[] | string[];
   body: string;
   categoryIds: string[];
+  code: string;
   commissionPercent: string;
   e2e: string;
   id: string;
@@ -309,12 +310,30 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
   });
 
   it('T9 — grant sell in 2 sections -> 400; 1 section -> 200', async () => {
-    const two = await req('POST', `/admin/users/${customerId}/grant`, owner, {
+    // Fresh user with NO existing activity: the seed customer already
+    // owns vendors in other sections, so a fashion grant to him is
+    // itself a second section and rightly refused.
+    const phone = `010${String(Date.now()).slice(-8)}`;
+    const reg = await req('POST', '/auth/register', undefined, {
+      phone,
+      password: seedPassword(),
+      fullName: 'بائع قسم واحد اختبار عام',
+    });
+    expect(reg.status).toBe(201);
+    const ver = await req('POST', '/auth/verify-phone', undefined, {
+      phone,
+      code: reg.body.code,
+    });
+    expect([200, 201]).toContain(ver.status);
+    const me = await req('GET', '/auth/me', ver.body.token);
+    const freshId = me.body.id;
+    expect(freshId).toBeTruthy();
+    const two = await req('POST', `/admin/users/${freshId}/grant`, owner, {
       kind: 'sell',
       categoryIds: [cats['fashion'], cats['sports']],
     });
     expect(two.status).toBe(400);
-    const one = await req('POST', `/admin/users/${customerId}/grant`, owner, {
+    const one = await req('POST', `/admin/users/${freshId}/grant`, owner, {
       kind: 'sell',
       categoryId: cats['fashion'],
     });
