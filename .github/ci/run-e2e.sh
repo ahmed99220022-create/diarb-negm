@@ -235,7 +235,10 @@ provision_translation_db() {
   psql -h "$TRANSLATION_DB_HOST" -p "$TRANSLATION_DB_PORT" \
     -U "$TRANSLATION_DB_USER" -v ON_ERROR_STOP=1 -d postgres -q \
     -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" \
-    -c "CREATE DATABASE \"$db\""
+    -c "CREATE DATABASE \"$db\"" || return 1
+  psql -h "$TRANSLATION_DB_HOST" -p "$TRANSLATION_DB_PORT" \
+    -U "$TRANSLATION_DB_USER" -v ON_ERROR_STOP=1 -d "$db" -q \
+    -c "CREATE OR REPLACE FUNCTION uuid_generate_v4() RETURNS uuid AS \$\$ SELECT gen_random_uuid() \$\$ LANGUAGE sql;"
 }
 
 "$SCRIPT_DIR/stack.sh" start-storage
@@ -305,6 +308,28 @@ for s in $SUITES; do
     fi
     echo "$s: dedicated translation DB $trans_db fresh on $TRANSLATION_DB_HOST:$TRANSLATION_DB_PORT — suite executes, not skips"
   fi
+  # notify8-proof: dedicated fresh DB (name must contain
+  # notify8proof; the spec dropSchema-syncs it) on the main ephemeral
+  # Postgres, URL only on this suite's jest process. Without this
+  # wiring the suite skipped all 7 tests and failed the shard.
+  notify8_url=""
+  if [ "$s" = "notify8-proof" ]; then
+    if ! { $PSQL -d postgres -q \
+        -c 'DROP DATABASE IF EXISTS "diarbnegm_ci_notify8proof" WITH (FORCE)' \
+        -c 'CREATE DATABASE "diarbnegm_ci_notify8proof"' \
+        && $PSQL -d diarbnegm_ci_notify8proof -q \
+        -c "CREATE OR REPLACE FUNCTION uuid_generate_v4() RETURNS uuid AS \$\$ SELECT gen_random_uuid() \$\$ LANGUAGE sql;"; } \
+        > "$LOG_DIR/$s.notify8-db.log" 2>&1; then
+      echo "$s NOTIFY8-DB-BOOT-FAIL — refusing to run notify8-proof into a skip" | tee -a "$SUMMARY"
+      printf '%s\t1\t0\t0\t0\t%s\n' "$s" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
+      tail -n 20 "$LOG_DIR/$s.notify8-db.log"
+      FAILED="$FAILED $s(notify8-db-boot)"
+      "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME" >/dev/null 2>&1 || true
+      continue
+    fi
+    notify8_url="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/diarbnegm_ci_notify8proof"
+    echo "$s: dedicated DB diarbnegm_ci_notify8proof fresh — suite executes, not skips"
+  fi
   # DATABASE_URL/E2E_DB_URL/A2_DB_URL only on this jest process (see
   # JEST_DB_URL above) — cross-process and a2 cases read them here;
   # backend never sees them. API_BASE_FAIL likewise: set only for
@@ -314,6 +339,7 @@ for s in $SUITES; do
   DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" A2_DB_URL="$JEST_DB_URL" \
   TRANSLATION_LIFECYCLE_TEST_DB_URL="$trans_lifecycle_url" \
   TRANSLATION_R2_TEST_DB_URL="$trans_r2_url" \
+  NOTIFY8_PROOF_DB_URL="$notify8_url" \
   NODE_OPTIONS='--max-old-space-size=2048' \
     ./node_modules/.bin/jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1
