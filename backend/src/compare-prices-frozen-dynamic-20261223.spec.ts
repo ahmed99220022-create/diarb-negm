@@ -17,19 +17,82 @@ function makeService() {
   const today = new Date().toISOString().slice(0, 10);
   const vendors: Row[] = [
     // 1: live (active, not frozen) — must appear
-    { id: vid(1), nameAr: 'شغال', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: false, activationState: 'active', trialEndsAt: null },
+    {
+      id: vid(1),
+      nameAr: 'شغال',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: false,
+      activationState: 'active',
+      trialEndsAt: null,
+    },
     // 2: frozen — must NOT appear (cheapest, would headline)
-    { id: vid(2), nameAr: 'مجمد', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: true, activationState: 'active', trialEndsAt: null },
+    {
+      id: vid(2),
+      nameAr: 'مجمد',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: true,
+      activationState: 'active',
+      trialEndsAt: null,
+    },
     // 3: activation paused (non-active, non-trial) — must NOT appear
-    { id: vid(3), nameAr: 'موقوف التفعيل', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: false, activationState: 'paused_terms', trialEndsAt: null },
+    {
+      id: vid(3),
+      nameAr: 'موقوف التفعيل',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: false,
+      activationState: 'paused_terms',
+      trialEndsAt: null,
+    },
     // 4: trial expired yesterday — must NOT appear
-    { id: vid(4), nameAr: 'تجريبي منتهي', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: false, activationState: 'trial', trialEndsAt: '2000-01-01' },
+    {
+      id: vid(4),
+      nameAr: 'تجريبي منتهي',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: false,
+      activationState: 'trial',
+      trialEndsAt: '2000-01-01',
+    },
     // 5: trial still running — must appear
-    { id: vid(5), nameAr: 'تجريبي شغال', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: false, activationState: 'trial', trialEndsAt: '2999-01-01' },
+    {
+      id: vid(5),
+      nameAr: 'تجريبي شغال',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: false,
+      activationState: 'trial',
+      trialEndsAt: '2999-01-01',
+    },
     // 6: legacy NULL activationState, not frozen — must appear
-    { id: vid(6), nameAr: 'قديم', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: null, activationState: null, trialEndsAt: null },
+    {
+      id: vid(6),
+      nameAr: 'قديم',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: null,
+      activationState: null,
+      trialEndsAt: null,
+    },
     // 7: frozen AND trial-running — frozen wins, must NOT appear
-    { id: vid(7), nameAr: 'مجمد تجريبي', nameEn: null, status: 'approved', categoryId: 'cat-1', activityFrozen: true, activationState: 'trial', trialEndsAt: '2999-01-01' },
+    {
+      id: vid(7),
+      nameAr: 'مجمد تجريبي',
+      nameEn: null,
+      status: 'approved',
+      categoryId: 'cat-1',
+      activityFrozen: true,
+      activationState: 'trial',
+      trialEndsAt: '2999-01-01',
+    },
   ];
   void today;
   const products: Row[] = vendors.map((v, i) => ({
@@ -116,8 +179,8 @@ describe('comparePrices frozen/non-activated vendor guard (dynamic)', () => {
     const all = clauses.join('\n');
     expect(all).toContain('COALESCE(v."activityFrozen", false) = false');
     expect(all).toContain('v."activationState" IS NULL');
-    expect(all).toContain("v.\"activationState\" = 'active'");
-    expect(all).toContain("v.\"activationState\" = 'trial'");
+    expect(all).toContain('v."activationState" = \'active\'');
+    expect(all).toContain('v."activationState" = \'trial\'');
     expect(all).toContain('v."trialEndsAt" >= CURRENT_DATE');
   });
 });

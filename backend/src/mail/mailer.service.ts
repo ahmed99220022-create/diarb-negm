@@ -875,9 +875,7 @@ export class MailerService {
         [addrKey],
       )) as unknown[];
       addrClaimed = true;
-      claimedRef = Number(
-        returningRows<{ n?: number }>(claimed)[0]?.n ?? 1,
-      );
+      claimedRef = Number(returningRows<{ n?: number }>(claimed)[0]?.n ?? 1);
       if (claimedRef === 1) {
         const distinctN = await bump(distinctKey);
         distinctTaken = true;

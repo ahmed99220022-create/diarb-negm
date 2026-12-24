@@ -254,7 +254,9 @@ describe('adv7 P2-3 safe type widening + entity convergence', () => {
     expect(
       restoreTypeChangeSafe('integer', 'numeric(12,3)', [1000000000]),
     ).toBe(false);
-    expect(restoreTypeChangeSafe('bigint', 'numeric(12,3)', [1000000000])).toBe(false);
+    expect(restoreTypeChangeSafe('bigint', 'numeric(12,3)', [1000000000])).toBe(
+      false,
+    );
     expect(
       restoreTypeChangeSafe('character varying(255)', 'uuid', [
         '550e8400-e29b-41d4-a716-446655440000',

@@ -444,7 +444,8 @@ export class ReportsService {
         r.kind === 'ad'
           ? await this.ads.findOne({ where: { id: r.targetId } })
           : null;
-      if (targetAd) await assertNotSelfDealing(this.ds, user, targetAd.createdById);
+      if (targetAd)
+        await assertNotSelfDealing(this.ds, user, targetAd.createdById);
       const targetVendorId =
         r.kind === 'content' ? r.targetId : targetAd?.vendorId;
       const targetVendor = targetVendorId
@@ -504,8 +505,7 @@ export class ReportsService {
           actionNote: note ?? null,
         },
       );
-      if (!claim.affected)
-        throw new ConflictException('البلاغ ده اتحسم أصلًا');
+      if (!claim.affected) throw new ConflictException('البلاغ ده اتحسم أصلًا');
       if (dto.action === 'dismiss') {
         r.status = 'dismissed';
         r.actionTaken = 'dismiss';

@@ -56,9 +56,7 @@ function adminSvc(
   svc.ds = {
     getRepository: () => repo,
     query: (sql: string) =>
-      Promise.resolve(
-        sql.includes('audit_log') ? [{ h: '0', d: '0' }] : [],
-      ),
+      Promise.resolve(sql.includes('audit_log') ? [{ h: '0', d: '0' }] : []),
   };
   svc.audit = {
     create: (x: Row) => x,

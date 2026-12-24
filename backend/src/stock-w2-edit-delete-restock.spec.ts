@@ -187,9 +187,13 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
     const watcher = makeWatcher(null);
     const sent: Row[] = [];
     const svc = makeCommerce(product, 3, sent, watcher);
-    await svc.editOrder(ORDER_ID, { id: CUSTOMER } as never, {
-      items: [{ productId: PRODUCT_ID, quantity: 1 }],
-    } as never);
+    await svc.editOrder(
+      ORDER_ID,
+      { id: CUSTOMER } as never,
+      {
+        items: [{ productId: PRODUCT_ID, quantity: 1 }],
+      } as never,
+    );
     expect(product.stock).toBe(2);
     expect(sent).toHaveLength(1);
     expect(sent[0].userId).toBe(WATCHER_USER);
@@ -202,9 +206,13 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
     const watcher = makeWatcher(T0);
     const sent: Row[] = [];
     const svc = makeCommerce(product, 1, sent, watcher);
-    await svc.editOrder(ORDER_ID, { id: CUSTOMER } as never, {
-      items: [{ productId: PRODUCT_ID, quantity: 3 }],
-    } as never);
+    await svc.editOrder(
+      ORDER_ID,
+      { id: CUSTOMER } as never,
+      {
+        items: [{ productId: PRODUCT_ID, quantity: 3 }],
+      } as never,
+    );
     expect(product.stock).toBe(0);
     const stamped = new Date(product.lastStockoutAt as Date).getTime();
     expect(stamped).toBeGreaterThan(T0.getTime());
@@ -222,9 +230,13 @@ describe('W2 — editOrder stock transitions notify/stamp watchers', () => {
     const watcher = makeWatcher(null);
     const sent: Row[] = [];
     const svc = makeCommerce(product, 3, sent, watcher);
-    await svc.editOrder(ORDER_ID, { id: CUSTOMER } as never, {
-      items: [{ productId: PRODUCT_ID, quantity: 2 }],
-    } as never);
+    await svc.editOrder(
+      ORDER_ID,
+      { id: CUSTOMER } as never,
+      {
+        items: [{ productId: PRODUCT_ID, quantity: 2 }],
+      } as never,
+    );
     expect(product.stock).toBe(6);
     expect(sent).toHaveLength(0);
     expect(new Date(product.lastStockoutAt as Date).getTime()).toBe(

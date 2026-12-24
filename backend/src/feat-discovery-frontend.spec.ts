@@ -44,8 +44,12 @@ describe('F32 discovery — frontend pins', () => {
   });
 
   it('favorites: star buttons on the vendor card, the product card and the vendor page', () => {
-    expect(HTML).toContain("onclick=\"toggleFavVendor(\\''+escJs(b.id)+'\\')\"");
-    expect(HTML).toContain("onclick=\"toggleFavProduct(\\''+escJs(p.id)+'\\')\"");
+    expect(HTML).toContain(
+      "onclick=\"toggleFavVendor(\\''+escJs(b.id)+'\\')\"",
+    );
+    expect(HTML).toContain(
+      "onclick=\"toggleFavProduct(\\''+escJs(p.id)+'\\')\"",
+    );
     expect(HTML).toContain('ثبّت النشاط في مفضلتي');
   });
 

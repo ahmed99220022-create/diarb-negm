@@ -196,10 +196,7 @@ function makeWorld() {
         // Faithful enough: remember how many rows THIS tx had
         // inserted; rollback removes only those (never a winner
         // committed by another tx after the savepoint).
-        tx?.savepoints.set(
-          sql.trim().split(/\s+/).pop()!,
-          tx.inserted.length,
-        );
+        tx?.savepoints.set(sql.trim().split(/\s+/).pop()!, tx.inserted.length);
         return [];
       }
       if (/ROLLBACK TO SAVEPOINT/.test(sql)) {
@@ -453,7 +450,6 @@ describe('classifieds dynamic synthetic', () => {
     expect(statusOf(err2)).toBe(403);
   });
 
-
   const seedAd = (w: ReturnType<typeof makeWorld>, over: Row = {}): Row => {
     const row: Row = {
       id: uuid(),
@@ -594,11 +590,7 @@ describe('classifieds dynamic synthetic', () => {
   it('replay ownership has no admin exception', async () => {
     const w = makeWorld();
     const s = w.svc() as Row & {
-      assertAdReplay: (
-        prior: Row,
-        user: AuthedUser,
-        dto: Row,
-      ) => Promise<void>;
+      assertAdReplay: (prior: Row, user: AuthedUser, dto: Row) => Promise<void>;
     };
     const prior = seedAd(w, { kind: 'listing', idempotencyKey: 'k-admin' });
     const admin = { id: 'owner-1', role: 'admin' } as unknown as AuthedUser;
@@ -615,7 +607,6 @@ describe('classifieds dynamic synthetic', () => {
       kind: 'listing',
     });
   });
-
 
   it('vendor cascade delete writes tombstones: kind=null witnesses keep blocking', async () => {
     const w = makeWorld();
@@ -766,7 +757,9 @@ describe('classifieds dynamic synthetic', () => {
 
   it('paid path: concurrent duplicate key+receipt replays once, no orphan claim', async () => {
     const base = makeWorld();
-    await base.svc().createAd(U('user-a'), paidDto({ idempotencyKey: 'paid-0' }));
+    await base
+      .svc()
+      .createAd(U('user-a'), paidDto({ idempotencyKey: 'paid-0' }));
     const singleClaims = base.claims.length;
     expect(singleClaims).toBeGreaterThan(0);
 

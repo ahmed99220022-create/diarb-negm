@@ -4421,7 +4421,10 @@ export class CommerceService {
                 }
               } catch (e) {
                 /* الإشعار جهد إضافي — الانضمام نفسه تم، بس الفشل يتلوّج */
-                console.error('[group-join-notify] failed', redactLogString(e instanceof Error ? e.message : String(e)));
+                console.error(
+                  '[group-join-notify] failed',
+                  redactLogString(e instanceof Error ? e.message : String(e)),
+                );
               }
             }
             return d;
@@ -6082,7 +6085,9 @@ export class CommerceService {
       const wantExtras = [...new Set(dto.productIds ?? [])]
         .filter((x) => x !== productId)
         .sort();
-      const haveExtras = b.extraProductIds ? [...b.extraProductIds].sort() : null;
+      const haveExtras = b.extraProductIds
+        ? [...b.extraProductIds].sort()
+        : null;
       if (haveExtras === null) {
         if (wantExtras.length) return false;
       } else if (JSON.stringify(haveExtras) !== JSON.stringify(wantExtras)) {
@@ -8987,7 +8992,10 @@ export class CommerceService {
     // rejects) or waits and then sees a cancelled/completed job.
     const patchRefundBox: { current: RefundRequest | null; created: boolean } =
       { current: null, created: false };
-    const patchDetached: Array<{ courierId: string | null; deliveryId: string }> = [];
+    const patchDetached: Array<{
+      courierId: string | null;
+      deliveryId: string;
+    }> = [];
     const atomicJobBox: { current: Delivery | null } = { current: null };
     let atomicDeliveredIds: string[] = [o.id];
     if (status === 'cancelled' || status === 'delivered') {
@@ -8999,7 +9007,10 @@ export class CommerceService {
         : [o.id];
       await this.ds.transaction(async (tx) => {
         if (patchCancel) await lockRefundParent(tx, 'order', o.id);
-        const locked = await this.lockOrdersSortedTx(tx, [...hintMembers, o.id]);
+        const locked = await this.lockOrdersSortedTx(tx, [
+          ...hintMembers,
+          o.id,
+        ]);
         const fresh = locked.get(o.id);
         if (!fresh || fresh.status !== statusBefore)
           throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
@@ -9045,9 +9056,17 @@ export class CommerceService {
         if (status === 'cancelled' && statusBefore !== 'cancelled') {
           for (const j of jobs) {
             if (['pending', 'accepted'].includes(j.status)) {
-              const det = await this.detachFromGroupDeliveryTx(tx, j, o.id, locked);
+              const det = await this.detachFromGroupDeliveryTx(
+                tx,
+                j,
+                o.id,
+                locked,
+              );
               if (det.jobCancelled)
-                patchDetached.push({ courierId: det.courierId, deliveryId: j.id });
+                patchDetached.push({
+                  courierId: det.courierId,
+                  deliveryId: j.id,
+                });
             }
           }
           if (patchCancel && patchCancelComp && !o.isOpenRequest) {
@@ -9058,7 +9077,9 @@ export class CommerceService {
               orderId: o.id,
               comp: patchCancelComp,
               actorId: user.id,
-              autoApprove: !(statusActorKind === 'team' && o.userId === user.id),
+              autoApprove: !(
+                statusActorKind === 'team' && o.userId === user.id
+              ),
               reason: opts.reason,
             });
             patchRefundBox.current = res.request;
@@ -9968,7 +9989,12 @@ export class CommerceService {
         if (!p || net === 0) continue;
         const oldStock = Number(p.stock);
         p.stock = Math.round((oldStock - net) * 1000) / 1000;
-        if (!isOpenQuantity(p) && p.isAvailable && oldStock > 0 && p.stock === 0)
+        if (
+          !isOpenQuantity(p) &&
+          p.isAvailable &&
+          oldStock > 0 &&
+          p.stock === 0
+        )
           p.lastStockoutAt = new Date();
         stockChanges.push({
           id: pid,
@@ -10456,7 +10482,10 @@ export class CommerceService {
     // cancelled with no refund and no retry path.
     let refundRequest = null as RefundRequest | null;
     let refundCreated = false;
-    const cancelDetached: Array<{ courierId: string | null; deliveryId: string }> = [];
+    const cancelDetached: Array<{
+      courierId: string | null;
+      deliveryId: string;
+    }> = [];
     await this.ds.transaction(async (tx) => {
       // Adv4 P2-1: global lock order is refund-parent advisory
       // BEFORE the parent row lock (approve/direct/card take it
@@ -10507,7 +10536,12 @@ export class CommerceService {
         throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       for (const j of lockedJobs) {
         if (['pending', 'accepted'].includes(j.status)) {
-          const det = await this.detachFromGroupDeliveryTx(tx, j, o.id, lockedOrders);
+          const det = await this.detachFromGroupDeliveryTx(
+            tx,
+            j,
+            o.id,
+            lockedOrders,
+          );
           if (det.jobCancelled)
             cancelDetached.push({ courierId: det.courierId, deliveryId: j.id });
         }
@@ -10767,7 +10801,9 @@ export class CommerceService {
     const hintJob = await this.findDeliveryForOrder(o);
     const deleteHintIds = new Set<string>([o.id]);
     if (hintJob)
-      for (const m of hintJob.groupOrderIds?.length ? hintJob.groupOrderIds : [hintJob.orderId])
+      for (const m of hintJob.groupOrderIds?.length
+        ? hintJob.groupOrderIds
+        : [hintJob.orderId])
         deleteHintIds.add(m);
     if (o.deliveryGroupId) {
       const sibs = await this.orders.find({
@@ -10794,22 +10830,55 @@ export class CommerceService {
       // pre-tx read `o` goes stale if a cancel restores concurrently
       // — that race double-restocked), aggregate per product, and
       // restock with atomic increments in global productId order.
-      const lockedOrders = await this.lockOrdersSortedTx(tx, [...deleteHintIds]);
+      const lockedOrders = await this.lockOrdersSortedTx(tx, [
+        ...deleteHintIds,
+      ]);
       const lockedOrder = lockedOrders.get(orderId);
       if (!lockedOrder) throw new NotFoundException('الطلب غير موجود');
       const lockedJobs = await this.lockDeliveriesForOrderTx(tx, orderId);
       this.assertDeliveryMembershipLocked(lockedJobs, lockedOrders);
       // ADV7 P1-1 (Ahmed's rule): courier received goods => no delete.
-      if (lockedJobs.some((j) => ['picked_up', 'on_way'].includes(j.status) || (j.status === 'delivered' && lockedOrder.status !== 'delivered')))
-        throw new ConflictException('المندوب استلم الطلب خلاص — ماينفعش يتمسح وهو معاه، كمّل التسليم أو سوِّي الحالة الأول');
+      if (
+        lockedJobs.some(
+          (j) =>
+            ['picked_up', 'on_way'].includes(j.status) ||
+            (j.status === 'delivered' && lockedOrder.status !== 'delivered'),
+        )
+      )
+        throw new ConflictException(
+          'المندوب استلم الطلب خلاص — ماينفعش يتمسح وهو معاه، كمّل التسليم أو سوِّي الحالة الأول',
+        );
       {
-        const collected = orderMoneyCollected(lockedOrder) ? orderCollectedAmount(lockedOrder) : 0;
+        const collected = orderMoneyCollected(lockedOrder)
+          ? orderCollectedAmount(lockedOrder)
+          : 0;
         if (collected > 0) {
-          const refundRows = await tx.find(RefundRequest, { where: { orderId } });
-          if (refundCapRemaining(collected, refundRows, orderCollectedBasisIsHistorical(lockedOrder)) > 0.005)
-            throw new ConflictException('ماينفعش تمسح الطلب ده: فيه مبلغ محصّل لسه ما اتستردش للعميل — اعمل الاسترداد أو سوِّيه الأول وبعدين امسح');
-        } else if (Number(lockedOrder.walletCreditApplied ?? 0) > 0 && !['paid', 'partially_paid', 'refunded'].includes(lockedOrder.paymentStatus) && lockedOrder.vendorId) {
-          await this.reverseWalletSpendTx(tx, { userId: lockedOrder.userId, vendorId: lockedOrder.vendorId, orderId, note: 'حذف طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه' });
+          const refundRows = await tx.find(RefundRequest, {
+            where: { orderId },
+          });
+          if (
+            refundCapRemaining(
+              collected,
+              refundRows,
+              orderCollectedBasisIsHistorical(lockedOrder),
+            ) > 0.005
+          )
+            throw new ConflictException(
+              'ماينفعش تمسح الطلب ده: فيه مبلغ محصّل لسه ما اتستردش للعميل — اعمل الاسترداد أو سوِّيه الأول وبعدين امسح',
+            );
+        } else if (
+          Number(lockedOrder.walletCreditApplied ?? 0) > 0 &&
+          !['paid', 'partially_paid', 'refunded'].includes(
+            lockedOrder.paymentStatus,
+          ) &&
+          lockedOrder.vendorId
+        ) {
+          await this.reverseWalletSpendTx(tx, {
+            userId: lockedOrder.userId,
+            vendorId: lockedOrder.vendorId,
+            orderId,
+            note: 'حذف طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
+          });
         }
       }
       // Orders-extra P2-9: a delivered order's goods are with the
@@ -10849,7 +10918,9 @@ export class CommerceService {
         }
       }
       for (const d of lockedJobs) {
-        const members = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]).filter((id) => id !== orderId);
+        const members = (
+          d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]
+        ).filter((id) => id !== orderId);
         if (members.length) {
           await this.detachFromGroupDeliveryTx(tx, d, orderId, lockedOrders);
         } else {
@@ -11025,7 +11096,11 @@ export class CommerceService {
     const refundHintMembers: string[] = preOrder
       ? await this.findDeliveryForOrder(preOrder)
           .then((dj) =>
-            dj ? (dj.groupOrderIds?.length ? dj.groupOrderIds : [dj.orderId]) : [orderId],
+            dj
+              ? dj.groupOrderIds?.length
+                ? dj.groupOrderIds
+                : [dj.orderId]
+              : [orderId],
           )
           .catch(() => [orderId])
       : [orderId];
@@ -13756,7 +13831,9 @@ export class CommerceService {
             // ADV8 P2-1: plain-service capacity is product-scoped.
             .filter(
               (x) =>
-                !!lessonRes || salonRes.length > 0 || x.productId === b.productId,
+                !!lessonRes ||
+                salonRes.length > 0 ||
+                x.productId === b.productId,
             )
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
@@ -14952,7 +15029,11 @@ export class CommerceService {
    *  نطاق — نفس قاعدة unscopedStaffMayReadAll)؛ صاحب النشاط يرى
    *  نشاطه بس. العميل العادي (بلا نطاق ولا صلاحية) 403 — طلباته
    *  المتأخرة يراها في «طلباتي» أصلًا. */
-  async listStaleOrders(user: AuthedUser, now: Date = new Date(), page?: { limit?: unknown; offset?: unknown }) {
+  async listStaleOrders(
+    user: AuthedUser,
+    now: Date = new Date(),
+    page?: { limit?: unknown; offset?: unknown },
+  ) {
     const cutoff = new Date(now.getTime() - STALE_ORDER_HOURS * 3600 * 1000);
     let vendorIds: string[] | null = null;
     if (user.role !== 'admin') {
@@ -14981,7 +15062,9 @@ export class CommerceService {
         .createQueryBuilder('o')
         .where(`o.status = 'awaiting_payment_confirmation'`)
         .andWhere(`o."paymentStatus" = 'awaiting_payment_confirmation'`)
-        .andWhere(`(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`)
+        .andWhere(
+          `(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`,
+        )
         .andWhere(`o.total > 0`)
         .andWhere(`o."createdAt" < :cutoff`, { cutoff });
       if (vendorIds)
@@ -15004,8 +15087,14 @@ export class CommerceService {
     const customers = customerIds.length
       ? await this.users.find({ where: customerIds.map((id) => ({ id })) })
       : [];
-    const customerById = new Map(customers.map((u) => [u.id, u.fullName ?? null]));
-    const pageVendorIds = [...new Set(pageRows.map((o) => o.vendorId).filter((x): x is string => !!x))];
+    const customerById = new Map(
+      customers.map((u) => [u.id, u.fullName ?? null]),
+    );
+    const pageVendorIds = [
+      ...new Set(
+        pageRows.map((o) => o.vendorId).filter((x): x is string => !!x),
+      ),
+    ];
     const vendorRows = pageVendorIds.length
       ? await this.vendors.find({ where: pageVendorIds.map((id) => ({ id })) })
       : [];
@@ -15021,7 +15110,9 @@ export class CommerceService {
       createdAt: o.createdAt,
       staleRemindedAt: o.staleRemindedAt ?? null,
       staleReminderCount: Number(o.staleReminderCount ?? 0),
-      hoursOverdue: Math.floor((now.getTime() - new Date(o.createdAt).getTime()) / 3600000),
+      hoursOverdue: Math.floor(
+        (now.getTime() - new Date(o.createdAt).getTime()) / 3600000,
+      ),
     }));
   }
 
@@ -16274,10 +16365,7 @@ export class CommerceService {
    *  stays uncapped; a real amount caps every debit sized from
    *  remaining. Excess above amount stays held in the ledger for
    *  owner/Hassan accounting review — never paid out here. */
-  private cappedRemaining(
-    r: { amount?: unknown },
-    remaining: number,
-  ): number {
+  private cappedRemaining(r: { amount?: unknown }, remaining: number): number {
     const amt = Number(r.amount);
     const cap =
       r.amount != null && Number.isFinite(amt) && amt >= 0
@@ -18674,8 +18762,7 @@ export class CommerceService {
         return true;
       },
       async (tx) => {
-        zeroSettled =
-          (await this.remainingForRequest(r.id, tx)) <= 0;
+        zeroSettled = (await this.remainingForRequest(r.id, tx)) <= 0;
         if (zeroSettled || !photoSha) return;
         await tx.query(
           'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
@@ -18968,7 +19055,9 @@ export class CommerceService {
             kind: 'cash_payout',
             amount: -remaining,
             // D-3: RAW sum minus payout, clamped only for the CHECK.
-            balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
+            balanceAfter: this.balanceAfterOf(
+              rawBalance - toPiasters(remaining),
+            ),
             note: `استرداد نقدي ${r.requestNumber} — بإثبات صورة مرفقة`,
           }),
         );
@@ -19483,7 +19572,9 @@ export class CommerceService {
             kind: 'vendor_payout',
             amount: -remaining,
             // D-3: RAW sum minus payout, clamped only for the CHECK.
-            balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
+            balanceAfter: this.balanceAfterOf(
+              rawBalance - toPiasters(remaining),
+            ),
             note: `استرداد مدفوع من النشاط ${r.requestNumber} — أكّد العميل الاستلام`,
           }),
         );
@@ -19887,7 +19978,9 @@ export class CommerceService {
             kind: 'vendor_payout',
             amount: -remaining,
             // D-3: RAW sum minus payout, clamped only for the CHECK.
-            balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
+            balanceAfter: this.balanceAfterOf(
+              rawBalance - toPiasters(remaining),
+            ),
             note: `استرداد مدفوع من النشاط ${r.requestNumber} — حسم المالك النزاع لصالح التاجر`,
           }),
         );
@@ -21454,10 +21547,7 @@ export class CommerceService {
       // the bookings, not the chair). Refuse like deleteResource
       // does — cancel/move the bookings first — and clean the
       // waitlist rows that can never be offered on it.
-      if (
-        dto.isActive === false &&
-        locked.isActive !== false
-      ) {
+      if (dto.isActive === false && locked.isActive !== false) {
         const rows = await tx.find(Booking, {
           where: { resourceId: locked.id },
         });
@@ -24749,10 +24839,7 @@ export class CommerceService {
     }
     const startMin = minutesOf(startTime);
     const endMin = startMin + durationMins;
-    const all = [
-      ...this.withWaitlistHolds(intervals, holds),
-      ...generalHolds,
-    ];
+    const all = [...this.withWaitlistHolds(intervals, holds), ...generalHolds];
     if (r.type === 'field') {
       return !all.some(
         (ex) =>
@@ -25115,7 +25202,13 @@ export class CommerceService {
     // could previously move patients years ahead.
     const horizonErr = bookingHorizonError(targetDate, cairoTodayStr());
     if (horizonErr) throw new BadRequestException(horizonErr);
-    if (bookingBeyondHorizon(targetDate, cairoTodayStr(), RESOURCE_BOOKING_HORIZON_DAYS))
+    if (
+      bookingBeyondHorizon(
+        targetDate,
+        cairoTodayStr(),
+        RESOURCE_BOOKING_HORIZON_DAYS,
+      )
+    )
       throw new BadRequestException(
         `التجميع متاح لحد ${RESOURCE_BOOKING_HORIZON_DAYS} يوم قدام بس — اختر تاريخًا أقرب`,
       );
@@ -25241,7 +25334,9 @@ export class CommerceService {
       // ADV7 P2-2: booking rows (sorted) before advisory keys
       // (source+target dates, sorted) — same order as reschedule.
       const lockedPatients = new Map<string, Booking>();
-      for (const pid of [...new Set(plan.assignments.map((a) => a.bookingId))].sort()) {
+      for (const pid of [
+        ...new Set(plan.assignments.map((a) => a.bookingId)),
+      ].sort()) {
         const row = await tx.findOne(Booking, {
           where: { id: pid },
           lock: { mode: 'pessimistic_write' },
@@ -25359,7 +25454,9 @@ export class CommerceService {
       const freedSlots = [
         ...new Set(
           plan.assignments
-            .filter((a) => !occupiedAfter.has(`${a.fromDate} ${a.fromStartTime}`))
+            .filter(
+              (a) => !occupiedAfter.has(`${a.fromDate} ${a.fromStartTime}`),
+            )
             .map((a) => `${a.fromDate} ${a.fromStartTime}`),
         ),
       ];
@@ -25948,9 +26045,7 @@ export class CommerceService {
    *  (cancel/delete/expiry/reschedule/regroup/refund/hold-release)
    *  instead of firing both offers unconditionally. */
   private async offerFreedBookingCoordinated(b: Booking): Promise<boolean> {
-    const emergency = await this.offerFreedSlotToWaitlist(b).catch(
-      () => null,
-    );
+    const emergency = await this.offerFreedSlotToWaitlist(b).catch(() => null);
     if (emergency) return true;
     return this.offerFreedSlotToGeneralWaitlist(b).catch(() => false);
   }
@@ -26207,7 +26302,8 @@ export class CommerceService {
           else {
             // ADV8 P1-2: no emergency waiter left — the seat goes
             // to the general waitlist, not silently back to public.
-            const st = row.emergencyRecovery as unknown as EmergencyRecoveryState;
+            const st =
+              row.emergencyRecovery as unknown as EmergencyRecoveryState;
             await this.offerFreedSlotToGeneralWaitlist({
               vendorId: st.vendorId,
               userId: row.userId,
@@ -28427,10 +28523,7 @@ export class CommerceService {
           // failing (e.g. sections7 cancelled-original 409) used to
           // roll back — cancel — those replayed sessions. Only
           // sessions created by THIS request roll back.
-          if (
-            typeof one.id === 'string' &&
-            one.idempotentReplay !== true
-          ) {
+          if (typeof one.id === 'string' && one.idempotentReplay !== true) {
             await this.rollbackPackageSession(one.id, user).catch(
               () => undefined,
             );
@@ -28474,9 +28567,7 @@ export class CommerceService {
           quoteId: dto.quoteId ?? null,
           // Stage5 audit: package rollback must never cancel a
           // replayed (pre-existing) session.
-          ...(internal?.packageSessions
-            ? { idempotentReplay: true }
-            : {}),
+          ...(internal?.packageSessions ? { idempotentReplay: true } : {}),
         };
       }
     }
@@ -29489,9 +29580,7 @@ export class CommerceService {
             ...(await this.presentPriorBooking(winner)),
             timeSlot: dto.timeSlot,
             quoteId: dto.quoteId ?? null,
-            ...(internal?.packageSessions
-              ? { idempotentReplay: true }
-              : {}),
+            ...(internal?.packageSessions ? { idempotentReplay: true } : {}),
           };
         }
       }
@@ -30111,7 +30200,9 @@ export class CommerceService {
     });
     const scoped = [
       ...live.filter((b) => !w.productId || b.productId === w.productId),
-      ...holds.filter((h) => !w.productId || !h.productId || h.productId === w.productId),
+      ...holds.filter(
+        (h) => !w.productId || !h.productId || h.productId === w.productId,
+      ),
     ];
     return capacityAllows(scoped, startMin, endMin, cap.half, cap.hour);
   }
@@ -30272,26 +30363,44 @@ export class CommerceService {
           if (deadline === null) continue;
           const remaining = deadline - now.getTime();
           if (remaining <= 0) continue;
-          const createdMs = b.createdAt ? new Date(b.createdAt).getTime() : now.getTime();
+          const createdMs = b.createdAt
+            ? new Date(b.createdAt).getTime()
+            : now.getTime();
           const holdMs = Math.max(1, deadline - createdMs);
-          const windowMs = Math.min(2 * 3600000, Math.max(15 * 60000, holdMs / 2));
+          const windowMs = Math.min(
+            2 * 3600000,
+            Math.max(15 * 60000, holdMs / 2),
+          );
           if (remaining > windowMs) continue;
           const claim = await this.bookings.update(
-            { id: b.id, status: 'awaiting_payment_confirmation', paymentReminderSentAt: IsNull() },
+            {
+              id: b.id,
+              status: 'awaiting_payment_confirmation',
+              paymentReminderSentAt: IsNull(),
+            },
             { paymentReminderSentAt: now },
           );
           if (!claim.affected) continue;
           paymentReminded++;
           const vendorId = await this.vendorIdForBooking(b);
-          const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
+          const v = vendorId
+            ? await this.vendors.findOne({ where: { id: vendorId } })
+            : null;
           const minsLeft = Math.max(1, Math.round(remaining / 60000));
-          const leftAr = minsLeft >= 60 ? `حوالي ${Math.round(minsLeft / 60)} ساعة` : `حوالي ${minsLeft} دقيقة`;
+          const leftAr =
+            minsLeft >= 60
+              ? `حوالي ${Math.round(minsLeft / 60)} ساعة`
+              : `حوالي ${minsLeft} دقيقة`;
           await this.notify(
             b.userId,
             'booking',
             'حجزك مستني الدفع — المهلة قربت تخلص',
             `حجزك ${b.bookingNumber} عند «${v?.nameAr ?? 'النشاط'}» يوم ${String(b.date).slice(0, 10)} الساعة ${b.startTime} لسه مستني الدفع بقيمة ${Number(b.totalPrice)} جنيه — فاضل ${leftAr} على انتهاء مهلة الحجز، وبعدها الموعد هيتلغي ويتحرر. ادفع وارفع الإيصال من حجوزاتك قبل المهلة.`,
-            { bookingId: b.id, vendorId, actionKind: 'booking_payment_reminder' },
+            {
+              bookingId: b.id,
+              vendorId,
+              actionKind: 'booking_payment_reminder',
+            },
           ).catch(() => undefined);
         }
         if (rows.length < BATCH) break;
@@ -30565,7 +30674,11 @@ export class CommerceService {
    *  400 vendorId missing · 404 unknown vendor · 403 not your vendor
    *  (a caller who owns no vendor at all is 403 too). The owner reads
    *  any vendor. A vendor with no paid rows gets [] (not 404). */
-  async listVendorPayments(user: AuthedUser, vendorId?: string, page?: { limit?: unknown; offset?: unknown }) {
+  async listVendorPayments(
+    user: AuthedUser,
+    vendorId?: string,
+    page?: { limit?: unknown; offset?: unknown },
+  ) {
     if (!vendorId || !vendorId.trim())
       throw new BadRequestException('حدّد النشاط الأول');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -32146,7 +32259,9 @@ export class CommerceService {
       // capacity entirely and lesson bookings ignored the holds.
       await this.lockAdvisoryKeys(
         tx,
-        [-1, 0, 1].map((off) => `lesson:${vendor.id}:${shiftDateStr(newDate, off)}`),
+        [-1, 0, 1].map(
+          (off) => `lesson:${vendor.id}:${shiftDateStr(newDate, off)}`,
+        ),
       );
       const lessonAll = await tx.find(BookableResource, {
         where: { vendorId: vendor.id, type: 'lesson' },
@@ -32163,13 +32278,38 @@ export class CommerceService {
       const isSalonPool = !_isLesson && salonActive.length > 0;
       if (_isLesson && lessonActive.length) {
         const anyOpen = lessonActive.some((lr) => {
-          if (absenceOverlapsBooking(lr.absenceWindows, newDate, newStart, durationMins)) return false;
+          if (
+            absenceOverlapsBooking(
+              lr.absenceWindows,
+              newDate,
+              newStart,
+              durationMins,
+            )
+          )
+            return false;
           if ((lr.daysOff ?? []).includes(newDate)) return false;
-          if (lr.workingDays != null && lr.workingDays.length && !lr.workingDays.includes(weekdayOf(newDate))) return false;
+          if (
+            lr.workingDays != null &&
+            lr.workingDays.length &&
+            !lr.workingDays.includes(weekdayOf(newDate))
+          )
+            return false;
           const wh = workingHoursWindow(lr);
           if (lr.workingHours && !wh) return false;
-          if (wh && (minutesOf(newStart) < minutesOf(wh.from) || minutesOf(newStart) + durationMins > minutesOf(wh.to))) return false;
-          if (disabledSlotOverlaps(lr.disabledSlots, minutesOf(newStart), minutesOf(newStart) + durationMins)) return false;
+          if (
+            wh &&
+            (minutesOf(newStart) < minutesOf(wh.from) ||
+              minutesOf(newStart) + durationMins > minutesOf(wh.to))
+          )
+            return false;
+          if (
+            disabledSlotOverlaps(
+              lr.disabledSlots,
+              minutesOf(newStart),
+              minutesOf(newStart) + durationMins,
+            )
+          )
+            return false;
           return true;
         });
         if (!anyOpen) {
@@ -32191,7 +32331,10 @@ export class CommerceService {
         live.push(
           ...rows
             .filter((x) => x.id !== b.id && !excludeIds?.has(x.id))
-            .filter((x) => !isSalonPool || !x.resourceId || salonIds.has(x.resourceId))
+            .filter(
+              (x) =>
+                !isSalonPool || !x.resourceId || salonIds.has(x.resourceId),
+            )
             .map((x) => ({ ...x, ...bookingInterval(x, off) })),
         );
       }
@@ -32225,8 +32368,14 @@ export class CommerceService {
       if (_isLesson) {
         cap = lessonActive.length
           ? {
-              half: lessonActive.reduce((a, x) => a + resourceCapacity(x).half, 0),
-              hour: lessonActive.reduce((a, x) => a + resourceCapacity(x).hour, 0),
+              half: lessonActive.reduce(
+                (a, x) => a + resourceCapacity(x).half,
+                0,
+              ),
+              hour: lessonActive.reduce(
+                (a, x) => a + resourceCapacity(x).hour,
+                0,
+              ),
             }
           : { half: 1, hour: 1 };
       } else if (isSalonPool) {
@@ -32249,7 +32398,8 @@ export class CommerceService {
             ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
             : {
                 statusCode: 409,
-                message: 'الموعد ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+                message:
+                  'الموعد ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
                 error: 'Conflict',
                 reason: 'service_capacity_reached',
                 maxBookingsPerHalfHour: cap.half,
@@ -34782,16 +34932,18 @@ export class CommerceService {
           where: { id: anchor.id },
         });
         if (anchorNow && !['cancelled', 'delivered'].includes(anchorNow.status))
-        await this.notifyVendorTeamWithPerm(
-          vendor,
-          'deliveries.view',
-          'delivery',
-          recreatedDeliveryId ? 'أُعيد إنشاء مهمة توصيل طلبك' : 'اتحذفت مهمة توصيل طلبك',
-          recreatedDeliveryId
-            ? `حذفت الإدارة مهمة توصيل الطلب ${anchor.orderNumber} وأُعيد إنشاء مهمة جديدة فورًا — الطلب مش واقف`
-            : `حذفت الإدارة مهمة توصيل الطلب ${anchor.orderNumber} — حدّث حالة الطلب إلى «جاري التجهيز» لإعادة إنشاء مهمة توصيل`,
-          { orderId: anchor.id, actionKind: 'delivery_review' },
-        ).catch(() => undefined);
+          await this.notifyVendorTeamWithPerm(
+            vendor,
+            'deliveries.view',
+            'delivery',
+            recreatedDeliveryId
+              ? 'أُعيد إنشاء مهمة توصيل طلبك'
+              : 'اتحذفت مهمة توصيل طلبك',
+            recreatedDeliveryId
+              ? `حذفت الإدارة مهمة توصيل الطلب ${anchor.orderNumber} وأُعيد إنشاء مهمة جديدة فورًا — الطلب مش واقف`
+              : `حذفت الإدارة مهمة توصيل الطلب ${anchor.orderNumber} — حدّث حالة الطلب إلى «جاري التجهيز» لإعادة إنشاء مهمة توصيل`,
+            { orderId: anchor.id, actionKind: 'delivery_review' },
+          ).catch(() => undefined);
       }
     }
     const actor = await this.users.findOne({ where: { id: user.id } });
@@ -34806,7 +34958,12 @@ export class CommerceService {
         details: { orderId: d.orderId, status: d.status },
       }),
     );
-    return { deleted: true, deliveryId: id, orderId: d.orderId, recreatedDeliveryId };
+    return {
+      deleted: true,
+      deliveryId: id,
+      orderId: d.orderId,
+      recreatedDeliveryId,
+    };
   }
 
   /** R64 (D1-4) — حذف طلب استرداد واحد (مالك فقط، نمط F6). 409 ما دام
@@ -36154,10 +36311,17 @@ export class CommerceService {
 
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) throw new ForbiddenException('المندوب غير موجود');
-    const rejectHint = await this.deliveries.findOne({ where: { id: deliveryId } });
+    const rejectHint = await this.deliveries.findOne({
+      where: { id: deliveryId },
+    });
     if (!rejectHint) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d = await this.ds.transaction(async (tx) => {
-      const locked = await this.lockOrdersSortedTx(tx, rejectHint.groupOrderIds?.length ? rejectHint.groupOrderIds : [rejectHint.orderId]);
+      const locked = await this.lockOrdersSortedTx(
+        tx,
+        rejectHint.groupOrderIds?.length
+          ? rejectHint.groupOrderIds
+          : [rejectHint.orderId],
+      );
       const row = await tx.findOne(Delivery, {
         where: { id: deliveryId },
         lock: { mode: 'pessimistic_write' },
@@ -36289,12 +36453,19 @@ export class CommerceService {
       throw new NotFoundException('مهمة التوصيل غير موجودة');
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c) throw new ForbiddenException('المندوب غير موجود');
-    const apologizeHint = await this.deliveries.findOne({ where: { id: deliveryId } });
+    const apologizeHint = await this.deliveries.findOne({
+      where: { id: deliveryId },
+    });
     if (!apologizeHint) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d = await this.ds.transaction(async (tx) => {
       // ADV7 P1-1: orders (sorted) before delivery — revertOrders
       // below then re-locks rows this tx already holds.
-      const locked = await this.lockOrdersSortedTx(tx, apologizeHint.groupOrderIds?.length ? apologizeHint.groupOrderIds : [apologizeHint.orderId]);
+      const locked = await this.lockOrdersSortedTx(
+        tx,
+        apologizeHint.groupOrderIds?.length
+          ? apologizeHint.groupOrderIds
+          : [apologizeHint.orderId],
+      );
       const row = await tx.findOne(Delivery, {
         where: { id: deliveryId },
         lock: { mode: 'pessimistic_write' },
@@ -37068,18 +37239,38 @@ export class CommerceService {
       // ADV7 P1-1: orders (sorted) -> delivery lock, live-order
       // re-check inside, then the CAS claim in the same tx.
       const claim = await this.ds.transaction(async (tx) => {
-        const locked = await this.lockOrdersSortedTx(tx, d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]);
-        const row = await tx.findOne(Delivery, { where: { id: d.id }, lock: { mode: 'pessimistic_write' } });
+        const locked = await this.lockOrdersSortedTx(
+          tx,
+          d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId],
+        );
+        const row = await tx.findOne(Delivery, {
+          where: { id: d.id },
+          lock: { mode: 'pessimistic_write' },
+        });
         if (!row) return { affected: 0 };
         this.assertDeliveryMembershipLocked([row], locked);
         for (const mo of locked.values())
           if (['cancelled', 'delivered'].includes(mo.status))
-            throw new ConflictException('الطلب اتلغى أو اتسلّم — مهمة التوصيل دي ما عادتش صالحة');
+            throw new ConflictException(
+              'الطلب اتلغى أو اتسلّم — مهمة التوصيل دي ما عادتش صالحة',
+            );
         if (row.deliveryCodeLockedAt)
-          throw new ForbiddenException('كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة');
-        return tx.update(Delivery,
-          { id: d.id, courierId: c.id, status: 'on_way', handoverRequestedAt: IsNull() },
-          { handoverRequestedAt: handoverAt, ...(proofImageUrl ? { proofImageUrl } : {}) });
+          throw new ForbiddenException(
+            'كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة',
+          );
+        return tx.update(
+          Delivery,
+          {
+            id: d.id,
+            courierId: c.id,
+            status: 'on_way',
+            handoverRequestedAt: IsNull(),
+          },
+          {
+            handoverRequestedAt: handoverAt,
+            ...(proofImageUrl ? { proofImageUrl } : {}),
+          },
+        );
       });
       if (!claim.affected) {
         const fresh = await this.deliveries.findOne({ where: { id: d.id } });
@@ -37157,25 +37348,60 @@ export class CommerceService {
     // pickup that commits first makes the waiting cancel see
     // picked_up under its job lock and reject. No window remains.
     const stageClaim = await this.ds.transaction(async (tx) => {
-      const locked = await this.lockOrdersSortedTx(tx, d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]);
-      const row = await tx.findOne(Delivery, { where: { id: d.id }, lock: { mode: 'pessimistic_write' } });
+      const locked = await this.lockOrdersSortedTx(
+        tx,
+        d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId],
+      );
+      const row = await tx.findOne(Delivery, {
+        where: { id: d.id },
+        lock: { mode: 'pessimistic_write' },
+      });
       if (!row) return { affected: 0 };
       this.assertDeliveryMembershipLocked([row], locked);
       for (const mo of locked.values())
         if (['cancelled', 'delivered'].includes(mo.status))
-          throw new ConflictException('الطلب اتلغى أو اتسلّم — مهمة التوصيل دي ما عادتش صالحة');
+          throw new ConflictException(
+            'الطلب اتلغى أو اتسلّم — مهمة التوصيل دي ما عادتش صالحة',
+          );
       const anchorLocked = locked.get(row.orderId);
-      if (anchorLocked?.isOpenRequest && status === 'picked_up' && anchorLocked.purchaseAmount == null)
-        throw new BadRequestException('سجّل مبلغ الشراء أولًا — الاستلام يعني إنك اشتريت بالفعل');
-      if (status === 'picked_up' && row.readyAt && new Date() < new Date(row.readyAt))
-        throw new BadRequestException('الطلب ليس جاهزًا بعد — استنى وقت الجاهزية');
-      const claim = await tx.update(Delivery,
+      if (
+        anchorLocked?.isOpenRequest &&
+        status === 'picked_up' &&
+        anchorLocked.purchaseAmount == null
+      )
+        throw new BadRequestException(
+          'سجّل مبلغ الشراء أولًا — الاستلام يعني إنك اشتريت بالفعل',
+        );
+      if (
+        status === 'picked_up' &&
+        row.readyAt &&
+        new Date() < new Date(row.readyAt)
+      )
+        throw new BadRequestException(
+          'الطلب ليس جاهزًا بعد — استنى وقت الجاهزية',
+        );
+      const claim = await tx.update(
+        Delivery,
         { id: d.id, courierId: c.id, status: stageFrom[status] },
-        { status: status as Delivery['status'], ...(proofImageUrl ? { proofImageUrl } : {}) });
-      if (claim.affected && anchorLocked?.isOpenRequest && status === 'on_way') {
-        await tx.update(Order,
-          { id: anchorLocked.id, isOpenRequest: true, status: In(['new', 'with_courier']) },
-          { status: 'on_way' });
+        {
+          status: status as Delivery['status'],
+          ...(proofImageUrl ? { proofImageUrl } : {}),
+        },
+      );
+      if (
+        claim.affected &&
+        anchorLocked?.isOpenRequest &&
+        status === 'on_way'
+      ) {
+        await tx.update(
+          Order,
+          {
+            id: anchorLocked.id,
+            isOpenRequest: true,
+            status: In(['new', 'with_courier']),
+          },
+          { status: 'on_way' },
+        );
       }
       return claim;
     });

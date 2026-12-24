@@ -19,22 +19,32 @@ if (!m) {
 function parseDictLiteral(src) {
   const dict = {};
   let i = 0;
-  const fail = (msg) => { console.error(`DICT parse refused: ${msg}`); process.exit(2); };
+  const fail = (msg) => {
+    console.error(`DICT parse refused: ${msg}`);
+    process.exit(2);
+  };
   const skipWs = () => {
     for (;;) {
       while (i < src.length && /\s/.test(src[i])) i++;
-      if (src.startsWith('//', i)) { while (i < src.length && src[i] !== '\n') i++; continue; }
+      if (src.startsWith('//', i)) {
+        while (i < src.length && src[i] !== '\n') i++;
+        continue;
+      }
       if (src.startsWith('/*', i)) {
         const end = src.indexOf('*/', i + 2);
         if (end === -1) fail('unterminated comment');
-        i = end + 2; continue;
+        i = end + 2;
+        continue;
       }
       return;
     }
   };
   const parseString = () => {
     const q = src[i];
-    if (q !== '"' && q !== "'") fail(`expected string at offset ${i}, got ${JSON.stringify(src.slice(i, i + 20))}`);
+    if (q !== '"' && q !== "'")
+      fail(
+        `expected string at offset ${i}, got ${JSON.stringify(src.slice(i, i + 20))}`,
+      );
     let out = '';
     i++;
     while (i < src.length && src[i] !== q) {
@@ -44,13 +54,24 @@ function parseDictLiteral(src) {
         if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
           out += String.fromCharCode(parseInt(src.slice(i + 2, i + 6), 16));
           i += 6;
-        } else if (n === 'n') { out += '\n'; i += 2; }
-        else if (n === 't') { out += '\t'; i += 2; }
-        else if (n === 'r') { out += '\r'; i += 2; }
-        else if (n !== undefined) { out += n; i += 2; }
-        else fail('unterminated escape');
+        } else if (n === 'n') {
+          out += '\n';
+          i += 2;
+        } else if (n === 't') {
+          out += '\t';
+          i += 2;
+        } else if (n === 'r') {
+          out += '\r';
+          i += 2;
+        } else if (n !== undefined) {
+          out += n;
+          i += 2;
+        } else fail('unterminated escape');
       } else if (ch === '\n') fail('unterminated string');
-      else { out += ch; i++; }
+      else {
+        out += ch;
+        i++;
+      }
     }
     if (i >= src.length) fail('unterminated string');
     i++; // closing quote
@@ -61,7 +82,10 @@ function parseDictLiteral(src) {
   i++;
   for (;;) {
     skipWs();
-    if (src[i] === '}') { i++; break; }
+    if (src[i] === '}') {
+      i++;
+      break;
+    }
     const key = parseString();
     skipWs();
     if (src[i] !== ':') fail(`expected ':' after key at offset ${i}`);
@@ -70,8 +94,14 @@ function parseDictLiteral(src) {
     const val = parseString();
     dict[key] = val; // duplicate keys: last wins, reported below
     skipWs();
-    if (src[i] === ',') { i++; continue; }
-    if (src[i] === '}') { i++; break; }
+    if (src[i] === ',') {
+      i++;
+      continue;
+    }
+    if (src[i] === '}') {
+      i++;
+      break;
+    }
     fail(`expected ',' or '}' at offset ${i}`);
   }
   skipWs();
@@ -94,9 +124,7 @@ for (const km of m[1].matchAll(
 const duplicateKeys = [...keyOccurrences.entries()]
   .filter(([, v]) => v.length > 1)
   .map(([k, v]) => ({ key: k, count: v.length, values: [...new Set(v)] }));
-const conflictingDuplicates = duplicateKeys.filter(
-  (d) => d.values.length > 1,
-);
+const conflictingDuplicates = duplicateKeys.filter((d) => d.values.length > 1);
 const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Match frontend PHRASE_RES exactly: multiword / punctuated keys
@@ -132,7 +160,11 @@ const add = (t) => {
   // Code fragments caught between > and < (comments, JS spanning a
   // text-node match) are not UI strings — excluding them keeps the
   // gate about translatable text, not source comments (F-03).
-  if (/\/\*|\*\/|===|!==|function\s|\bvar\s|\breturn\b|';|\.replace\(|indexOf\(|^\s*' :|\[\\s|aria-label=|value=|^\s*=/.test(t))
+  if (
+    /\/\*|\*\/|===|!==|function\s|\bvar\s|\breturn\b|';|\.replace\(|indexOf\(|^\s*' :|\[\\s|aria-label=|value=|^\s*=/.test(
+      t,
+    )
+  )
     return;
   if (!/[\u0621-\u064A]/.test(t)) return; // Arabic digits/punctuation only
   if (t && AR.test(t) && !/[{}+]/.test(t))

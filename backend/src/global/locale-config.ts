@@ -244,8 +244,7 @@ export function toMinorUnits(
   const text = amountMajor.toFixed(Math.min(exp + 4, 10));
   const [whole, fracRaw = ''] = text.split('.');
   const frac = (fracRaw + '0'.repeat(exp + 1)).slice(0, exp + 1);
-  let minor =
-    Number(whole) * 10 ** exp + Number(frac.slice(0, exp) || '0');
+  let minor = Number(whole) * 10 ** exp + Number(frac.slice(0, exp) || '0');
   if (Number(frac[exp] ?? '0') >= 5) minor += 1;
   return Number.isSafeInteger(minor) ? minor : null;
 }
@@ -315,8 +314,7 @@ export function toE164(
   // the national number are not in the supported table; stripping
   // all zeros corrupted numbers).
   const national = raw.startsWith('0') ? raw.slice(1) : raw;
-  if (!national || !nationalLengthOk(country.dialCode, national))
-    return null;
+  if (!national || !nationalLengthOk(country.dialCode, national)) return null;
   const candidate = `+${country.dialCode}${national}`;
   return isValidE164(candidate) ? candidate : null;
 }

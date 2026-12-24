@@ -102,9 +102,7 @@ function svcReqSvc(): SvcReqMock {
           status: 'open',
           requestNumber: 'SR-1',
           vendorId: null,
-          date: new Date(Date.now() + 2 * 86400000)
-            .toISOString()
-            .slice(0, 10),
+          date: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
           timeHour: 10,
         }),
       update: jest.fn(() => Promise.resolve({ affected: 1 })),
@@ -306,7 +304,9 @@ describe('workflows rerun — viewing transition claim', () => {
             userId: CUST,
             vendorId: VID,
             status: 'pending',
-            date: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+            date: new Date(Date.now() + 2 * 86400000)
+              .toISOString()
+              .slice(0, 10),
             startTime: '10:00',
           })
           .mockResolvedValue({
@@ -314,7 +314,9 @@ describe('workflows rerun — viewing transition claim', () => {
             userId: CUST,
             vendorId: VID,
             status: 'cancelled',
-            date: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+            date: new Date(Date.now() + 2 * 86400000)
+              .toISOString()
+              .slice(0, 10),
             startTime: '10:00',
           }),
         update: jest.fn(() => Promise.resolve({ affected: 0 })),

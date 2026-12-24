@@ -4654,10 +4654,7 @@ export class PeopleService {
             'المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل رفض حسابه، أو أوقفه مؤقتًا',
           );
         }
-        if (
-          (status === 'rejected' || status === 'suspended') &&
-          !liveJob
-        ) {
+        if ((status === 'rejected' || status === 'suspended') && !liveJob) {
           locked.lat = null;
           locked.lng = null;
           locked.lastLocationAt = null;
@@ -13531,12 +13528,7 @@ export class PeopleService {
       if (fresh?.activityFrozen) {
         if ((await this.openCommissionRemaining(vendorId)) > 0.009)
           return false;
-        const retry = await this.applyActivityFrozen(
-          fresh,
-          false,
-          null,
-          null,
-        );
+        const retry = await this.applyActivityFrozen(fresh, false, null, null);
         return retry.changed;
       }
     }

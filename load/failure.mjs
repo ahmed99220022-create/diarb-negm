@@ -53,7 +53,11 @@ try {
   console.error('BASE_URL required/invalid');
   process.exit(2);
 }
-if (!['127.0.0.1', 'localhost', '::1'].includes(u.hostname) || u.username || u.password) {
+if (
+  !['127.0.0.1', 'localhost', '::1'].includes(u.hostname) ||
+  u.username ||
+  u.password
+) {
   console.error(
     `REFUSING failure injection against non-loopback host ${u.hostname}`,
   );
@@ -63,13 +67,18 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(u.hostname) || u.username || u.p
 // before any kill/stop/restart — a polluted environment must not
 // turn this harness into an arbitrary-process killer or shell.
 {
-  const bad = (msg) => { console.error(`REFUSING: ${msg}`); process.exit(2); };
+  const bad = (msg) => {
+    console.error(`REFUSING: ${msg}`);
+    process.exit(2);
+  };
   const absPath = (name, v, underTmp) => {
     if (!v) return; // phases that need it fail loudly later
     if (!/^\/[A-Za-z0-9_./-]+$/.test(v) || v.includes('..'))
       bad(`${name} must be a plain absolute path, got ${v}`);
     if (underTmp && !/^\/(var\/)?tmp\//.test(v))
-      bad(`${name} must live under /tmp or /var/tmp (throwaway only), got ${v}`);
+      bad(
+        `${name} must live under /tmp or /var/tmp (throwaway only), got ${v}`,
+      );
   };
   absPath('PGDATA', process.env.PGDATA, true);
   absPath('PGSOCKET_DIR', process.env.PGSOCKET_DIR, true);
@@ -79,14 +88,21 @@ if (!['127.0.0.1', 'localhost', '::1'].includes(u.hostname) || u.username || u.p
   absPath('PG_DUMP', process.env.PG_DUMP, false);
   absPath('PG_RESTORE', process.env.PG_RESTORE, false);
   absPath('PG_LIB', process.env.PG_LIB, false);
-  if (process.env.PGPORT && !/^\d+$/.test(process.env.PGPORT)) bad('PGPORT must be numeric');
-  if (process.env.PGDATABASE && !/^[A-Za-z0-9_]+$/.test(process.env.PGDATABASE)) bad('PGDATABASE must be a plain identifier');
-  if (process.env.PGUSER && !/^[A-Za-z0-9_-]+$/.test(process.env.PGUSER)) bad('PGUSER must be a plain identifier');
+  if (process.env.PGPORT && !/^\d+$/.test(process.env.PGPORT))
+    bad('PGPORT must be numeric');
+  if (process.env.PGDATABASE && !/^[A-Za-z0-9_]+$/.test(process.env.PGDATABASE))
+    bad('PGDATABASE must be a plain identifier');
+  if (process.env.PGUSER && !/^[A-Za-z0-9_-]+$/.test(process.env.PGUSER))
+    bad('PGUSER must be a plain identifier');
   if (
     process.env.API_START_CMD &&
-    !/^bash \/(var\/)?tmp\/[A-Za-z0-9_./-]+\.sh$/.test(process.env.API_START_CMD)
+    !/^bash \/(var\/)?tmp\/[A-Za-z0-9_./-]+\.sh$/.test(
+      process.env.API_START_CMD,
+    )
   )
-    bad("API_START_CMD must be exactly 'bash /tmp/.../start.sh' or 'bash /var/tmp/.../start.sh'");
+    bad(
+      "API_START_CMD must be exactly 'bash /tmp/.../start.sh' or 'bash /var/tmp/.../start.sh'",
+    );
 }
 const GATES = {
   baselineP95Ms: Number(process.env.GATE_BASELINE_P95_MS || 2000),
@@ -131,10 +147,15 @@ function apiPid() {
     // Verify the pid really is our API (node dist/main) before any
     // phase kills it — a stale/polluted pidfile must not kill an
     // unrelated process. API_EXPECT_CMD overrides the marker.
-    const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
+    const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(
+      /\0/g,
+      ' ',
+    );
     const marker = process.env.API_EXPECT_CMD || 'dist/main';
     if (!cmd.includes('node') || !cmd.includes(marker)) {
-      console.error(`REFUSING pid ${pid}: cmdline does not look like the API (${marker})`);
+      console.error(
+        `REFUSING pid ${pid}: cmdline does not look like the API (${marker})`,
+      );
       return null;
     }
     return pid;
@@ -674,7 +695,10 @@ check(
     token: tokens[0],
   });
   await sleep(400);
-  if (!pid) throw new Error('worker-crash: no verified API pid (see apiPid guard) — refusing to kill');
+  if (!pid)
+    throw new Error(
+      'worker-crash: no verified API pid (see apiPid guard) — refusing to kill',
+    );
   process.kill(pid, 'SIGKILL');
   const crashed = await inflight;
   const t0 = Date.now();

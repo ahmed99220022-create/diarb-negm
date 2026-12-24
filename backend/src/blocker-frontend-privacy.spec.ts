@@ -205,7 +205,7 @@ describe('blocker-privacy — SRI + headers', () => {
       "var W3_TESS_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';",
     );
     expect(HTML).toContain('s.integrity = W3_TESS_SRI;');
-    expect(HTML).toContain("vendor/tesseract-5.1.1/");
+    expect(HTML).toContain('vendor/tesseract-5.1.1/');
     expect(HTML).toContain("workerPath: w3TessBase() + 'worker.min.js'");
     expect(HTML).toContain('workerBlobURL: false');
     expect(HTML).not.toContain('cdn.jsdelivr.net');

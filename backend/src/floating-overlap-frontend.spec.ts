@@ -44,8 +44,12 @@ describe('floating search/assistant overlap', () => {
     expect(html).toMatch(/\.toast-zone\{position:fixed;z-index:420;/);
     // modal-context lift raises it further (sheet page-open /
     // dnAsk dn-ask-open, A11Y2-1) above overlay 500
-    expect(html).toContain('body.page-open .toast-zone{position:fixed;z-index:520;');
-    expect(html).toContain('body.dn-ask-open .toast-zone{position:fixed;z-index:520;');
+    expect(html).toContain(
+      'body.page-open .toast-zone{position:fixed;z-index:520;',
+    );
+    expect(html).toContain(
+      'body.dn-ask-open .toast-zone{position:fixed;z-index:520;',
+    );
     expect(html).toContain('.toast-zone:empty{display:none}');
     // stale/offline/queue/api banners also inline, appended to the banner zone
     expect(html).not.toContain('position:fixed;bottom:var(--dn-fab-clearance)');

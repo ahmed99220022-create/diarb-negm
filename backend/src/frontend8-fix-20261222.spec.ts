@@ -36,7 +36,10 @@ describe('P1-1 stage4 candidate carries both sibling fixes', () => {
 
 describe('P2-1 zero-permission employee sees no admin skeleton/search', () => {
   function visible(perms: string[], s: object, actingAs: unknown) {
-    const domains = seg('var ADMIN_TAB_DOMAINS =', 'function w18HasReportsPerm');
+    const domains = seg(
+      'var ADMIN_TAB_DOMAINS =',
+      'function w18HasReportsPerm',
+    );
     const fn = seg('function adminTabVisible(tab){', 'function vendorVis');
     const ctx: Record<string, unknown> = {
       S: s,
@@ -44,8 +47,7 @@ describe('P2-1 zero-permission employee sees no admin skeleton/search', () => {
       EMP_SESSION: false,
       dnCatchLog: () => undefined,
       canNow: () => false,
-      hasCode: (c: string) =>
-        perms.includes('*') || perms.includes(c),
+      hasCode: (c: string) => perms.includes('*') || perms.includes(c),
       hasAnyCode: (codes: string[]) =>
         codes.some((c) => perms.includes('*') || perms.includes(c)),
       wHostCanView: () => false,

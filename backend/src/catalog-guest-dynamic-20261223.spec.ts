@@ -28,62 +28,128 @@ function makeService() {
   ];
   const vendors: Row[] = [
     {
-      id: FROZEN_V, ownerId: 'owner-frozen', categoryId: 'cat-1',
-      status: 'approved', activityFrozen: true, activationState: 'active',
-      trialEndsAt: null, pendingTerms: null, nameAr: 'مجمد',
+      id: FROZEN_V,
+      ownerId: 'owner-frozen',
+      categoryId: 'cat-1',
+      status: 'approved',
+      activityFrozen: true,
+      activationState: 'active',
+      trialEndsAt: null,
+      pendingTerms: null,
+      nameAr: 'مجمد',
     },
     {
-      id: NORMAL_V, ownerId: 'owner-normal', categoryId: 'cat-1',
-      status: 'approved', activityFrozen: false, activationState: 'active',
-      trialEndsAt: null, pendingTerms: null, nameAr: 'شغال',
+      id: NORMAL_V,
+      ownerId: 'owner-normal',
+      categoryId: 'cat-1',
+      status: 'approved',
+      activityFrozen: false,
+      activationState: 'active',
+      trialEndsAt: null,
+      pendingTerms: null,
+      nameAr: 'شغال',
     },
     {
-      id: PAUSED_V, ownerId: 'owner-paused', categoryId: 'cat-1',
-      status: 'approved', activityFrozen: false,
-      activationState: 'paused_terms', trialEndsAt: null,
-      pendingTerms: null, nameAr: 'موقوف التفعيل',
+      id: PAUSED_V,
+      ownerId: 'owner-paused',
+      categoryId: 'cat-1',
+      status: 'approved',
+      activityFrozen: false,
+      activationState: 'paused_terms',
+      trialEndsAt: null,
+      pendingTerms: null,
+      nameAr: 'موقوف التفعيل',
     },
     {
-      id: PHARM_FROZEN_V, ownerId: 'owner-pharm', categoryId: 'cat-pharm',
-      status: 'approved', activityFrozen: true, activationState: 'active',
-      trialEndsAt: null, pendingTerms: null, nameAr: 'صيدلية مجمدة',
+      id: PHARM_FROZEN_V,
+      ownerId: 'owner-pharm',
+      categoryId: 'cat-pharm',
+      status: 'approved',
+      activityFrozen: true,
+      activationState: 'active',
+      trialEndsAt: null,
+      pendingTerms: null,
+      nameAr: 'صيدلية مجمدة',
     },
     {
-      id: PHARM_PAUSED_V, ownerId: 'owner-pharm-paused', categoryId: 'cat-pharm',
-      status: 'approved', activityFrozen: false,
-      activationState: 'paused_terms', trialEndsAt: null,
-      pendingTerms: null, nameAr: 'صيدلية موقوفة التفعيل',
+      id: PHARM_PAUSED_V,
+      ownerId: 'owner-pharm-paused',
+      categoryId: 'cat-pharm',
+      status: 'approved',
+      activityFrozen: false,
+      activationState: 'paused_terms',
+      trialEndsAt: null,
+      pendingTerms: null,
+      nameAr: 'صيدلية موقوفة التفعيل',
     },
     {
-      id: PHARM_EXPIRED_V, ownerId: 'owner-pharm-expired', categoryId: 'cat-pharm',
-      status: 'approved', activityFrozen: false, activationState: 'trial',
-      trialEndsAt: '2000-01-01', pendingTerms: null,
+      id: PHARM_EXPIRED_V,
+      ownerId: 'owner-pharm-expired',
+      categoryId: 'cat-pharm',
+      status: 'approved',
+      activityFrozen: false,
+      activationState: 'trial',
+      trialEndsAt: '2000-01-01',
+      pendingTerms: null,
       nameAr: 'صيدلية تجريبية منتهية',
     },
     {
-      id: EXPIRED_V, ownerId: 'owner-expired', categoryId: 'cat-1',
-      status: 'approved', activityFrozen: false, activationState: 'trial',
-      trialEndsAt: '2000-01-01', pendingTerms: null, nameAr: 'تجريبي منتهي',
+      id: EXPIRED_V,
+      ownerId: 'owner-expired',
+      categoryId: 'cat-1',
+      status: 'approved',
+      activityFrozen: false,
+      activationState: 'trial',
+      trialEndsAt: '2000-01-01',
+      pendingTerms: null,
+      nameAr: 'تجريبي منتهي',
     },
     {
-      id: PHARM_NORMAL_V, ownerId: 'owner-pharm-normal', categoryId: 'cat-pharm',
-      status: 'approved', activityFrozen: false, activationState: 'active',
-      trialEndsAt: null, pendingTerms: null, nameAr: 'صيدلية شغالة',
+      id: PHARM_NORMAL_V,
+      ownerId: 'owner-pharm-normal',
+      categoryId: 'cat-pharm',
+      status: 'approved',
+      activityFrozen: false,
+      activationState: 'active',
+      trialEndsAt: null,
+      pendingTerms: null,
+      nameAr: 'صيدلية شغالة',
     },
   ];
   const mkProduct = (n: number, vendorId: string, categoryId: string): Row => ({
-    id: pid(n), vendorId, categoryId, nameAr: 'منتج تجريبي مشترك',
-    nameEn: null, description: 'وصف', descriptionEn: null,
-    descriptionAr: null, price: 50, oldPrice: null,
-    imageUrl: 'https://example.com/p.jpg', imageAiGenerated: false,
-    unit: 'piece', menuSection: null, menuSectionEn: null,
-    sizePrices: null, extras: null, quantityType: 'limited',
-    isAvailable: true, sizes: null, sizesEn: null, kind: 'product',
-    serviceDurationMinutes: null, depositAmount: null,
-    createdAt: new Date(), updatedAt: new Date(),
+    id: pid(n),
+    vendorId,
+    categoryId,
+    nameAr: 'منتج تجريبي مشترك',
+    nameEn: null,
+    description: 'وصف',
+    descriptionEn: null,
+    descriptionAr: null,
+    price: 50,
+    oldPrice: null,
+    imageUrl: 'https://example.com/p.jpg',
+    imageAiGenerated: false,
+    unit: 'piece',
+    menuSection: null,
+    menuSectionEn: null,
+    sizePrices: null,
+    extras: null,
+    quantityType: 'limited',
+    isAvailable: true,
+    sizes: null,
+    sizesEn: null,
+    kind: 'product',
+    serviceDurationMinutes: null,
+    depositAmount: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
     // internal fields that must never reach a guest row:
-    stock: 5000, batchCode: 'SECRET-BATCH', expiryDate: '2030-01-01',
-    sortOrder: 7, lastStockoutAt: new Date(), isDemo: true,
+    stock: 5000,
+    batchCode: 'SECRET-BATCH',
+    expiryDate: '2030-01-01',
+    sortOrder: 7,
+    lastStockoutAt: new Date(),
+    isDemo: true,
     costPrice: 11,
   });
   const products: Row[] = [
@@ -108,38 +174,62 @@ function makeService() {
     let skipN = 0;
     const self: Row = {};
     const chain = () => self;
-    self.leftJoin = chain; self.leftJoinAndSelect = chain;
-    self.orderBy = chain; self.addOrderBy = chain;
+    self.leftJoin = chain;
+    self.leftJoinAndSelect = chain;
+    self.orderBy = chain;
+    self.addOrderBy = chain;
     self.where = (c: string, p?: Row) => {
-      clauses.push(c); Object.assign(params, p ?? {}); return self;
+      clauses.push(c);
+      Object.assign(params, p ?? {});
+      return self;
     };
     self.andWhere = self.where;
-    self.setParameter = (k: string, v: unknown) => { params[k] = v; return self; };
-    self.limit = (n: number) => { takeN = n; return self; };
+    self.setParameter = (k: string, v: unknown) => {
+      params[k] = v;
+      return self;
+    };
+    self.limit = (n: number) => {
+      takeN = n;
+      return self;
+    };
     self.take = self.limit;
-    self.offset = (n: number) => { skipN = n; return self; };
+    self.offset = (n: number) => {
+      skipN = n;
+      return self;
+    };
     self.skip = self.offset;
     self.getMany = () => {
       const all = clauses.join('\n');
       let rows = products.map((p) => ({
-        ...p, vendor: vendors.find((v) => v.id === p.vendorId),
+        ...p,
+        vendor: vendors.find((v) => v.id === p.vendorId),
       }));
-      if (all.includes('v.status')) rows = rows.filter((r) => r.vendor.status === 'approved');
-      if (all.includes('activityFrozen')) rows = rows.filter((r) => !r.vendor.activityFrozen);
+      if (all.includes('v.status'))
+        rows = rows.filter((r) => r.vendor.status === 'approved');
+      if (all.includes('activityFrozen'))
+        rows = rows.filter((r) => !r.vendor.activityFrozen);
       if (all.includes('activationState')) {
         rows = rows.filter((r) => {
           const s = r.vendor.activationState;
           if (s == null || s === 'active') return true;
           if (s === 'trial')
-            return !!r.vendor.trialEndsAt &&
-              String(r.vendor.trialEndsAt) >= new Date().toISOString().slice(0, 10);
+            return (
+              !!r.vendor.trialEndsAt &&
+              String(r.vendor.trialEndsAt) >=
+                new Date().toISOString().slice(0, 10)
+            );
           return false;
         });
       }
-      if (params.vendorId) rows = rows.filter((r) => r.vendorId === params.vendorId);
-      if (params.pharmCat) rows = rows.filter((r) => r.vendor.categoryId === params.pharmCat);
-      if (all.includes('p.isAvailable')) rows = rows.filter((r) => r.isAvailable);
-      return Promise.resolve(rows.slice(skipN, takeN == null ? undefined : skipN + takeN));
+      if (params.vendorId)
+        rows = rows.filter((r) => r.vendorId === params.vendorId);
+      if (params.pharmCat)
+        rows = rows.filter((r) => r.vendor.categoryId === params.pharmCat);
+      if (all.includes('p.isAvailable'))
+        rows = rows.filter((r) => r.isAvailable);
+      return Promise.resolve(
+        rows.slice(skipN, takeN == null ? undefined : skipN + takeN),
+      );
     };
     return self;
   };
@@ -162,7 +252,13 @@ function makeService() {
       findOne: (o: Row) =>
         Promise.resolve(
           o?.where?.id === 'cust-1'
-            ? { id: 'cust-1', role: 'customer', status: 'active', customRoleId: null, scopeVendorId: null }
+            ? {
+                id: 'cust-1',
+                role: 'customer',
+                status: 'active',
+                customRoleId: null,
+                scopeVendorId: null,
+              }
             : null,
         ),
     }),
@@ -219,7 +315,15 @@ function makeService() {
 
 const GUEST = undefined;
 const CUSTOMER = { id: 'cust-1', role: 'customer' } as never;
-const INTERNAL = ['batchCode', 'stock', 'expiryDate', 'sortOrder', 'lastStockoutAt', 'isDemo', 'costPrice'];
+const INTERNAL = [
+  'batchCode',
+  'stock',
+  'expiryDate',
+  'sortOrder',
+  'lastStockoutAt',
+  'isDemo',
+  'costPrice',
+];
 
 describe('catalog guest dynamic synthetic', () => {
   it('frozen vendor products hidden from guest+customer on listVendorProducts; owner still sees', async () => {
@@ -227,7 +331,8 @@ describe('catalog guest dynamic synthetic', () => {
     expect(await svc.listVendorProducts(FROZEN_V, GUEST)).toEqual([]);
     expect(await svc.listVendorProducts(FROZEN_V, CUSTOMER)).toEqual([]);
     const own = await svc.listVendorProducts(FROZEN_V, {
-      id: 'owner-frozen', role: 'vendor',
+      id: 'owner-frozen',
+      role: 'vendor',
     } as never);
     expect(own).toHaveLength(1);
   });
@@ -281,7 +386,10 @@ describe('catalog guest dynamic synthetic', () => {
     for (const price of [0, -1, -0.5, 0.001, NaN]) {
       await expect(
         svc.createProduct(NORMAL_V, 'owner-normal', {
-          nameAr: 'منتج', categoryId: 'cat-1', price, stock: 1,
+          nameAr: 'منتج',
+          categoryId: 'cat-1',
+          price,
+          stock: 1,
         } as never),
       ).rejects.toThrow(/أكبر من صفر/);
     }
@@ -291,11 +399,17 @@ describe('catalog guest dynamic synthetic', () => {
   it('missing image auto-assigned default on create; owner https kept', async () => {
     const { svc } = makeService();
     const a = (await svc.createProduct(NORMAL_V, 'owner-normal', {
-      nameAr: 'منتج بلا صورة', categoryId: 'cat-1', price: 10, stock: 1,
+      nameAr: 'منتج بلا صورة',
+      categoryId: 'cat-1',
+      price: 10,
+      stock: 1,
     } as never)) as Row;
     expect(String(a.imageUrl)).toContain('data:image/svg+xml');
     const b = (await svc.createProduct(NORMAL_V, 'owner-normal', {
-      nameAr: 'منتج بصورة', categoryId: 'cat-1', price: 10, stock: 1,
+      nameAr: 'منتج بصورة',
+      categoryId: 'cat-1',
+      price: 10,
+      stock: 1,
       imageUrl: 'https://example.com/own.jpg',
     } as never)) as Row;
     expect(b.imageUrl).toBe('https://example.com/own.jpg');
@@ -313,9 +427,19 @@ describe('catalog guest dynamic synthetic', () => {
 
   it('invalid pagination rejected consistently on every public catalog read', async () => {
     const { svc } = makeService();
-    for (const bad of [{ limit: '0' }, { limit: '-1' }, { limit: 'abc' }, { offset: '-5' }, { page: '0' }]) {
-      await expect(svc.listProducts(undefined, GUEST, bad)).rejects.toThrow(/الترقيم/);
-      await expect(svc.listVendorProducts(NORMAL_V, GUEST, bad)).rejects.toThrow(/الترقيم/);
+    for (const bad of [
+      { limit: '0' },
+      { limit: '-1' },
+      { limit: 'abc' },
+      { offset: '-5' },
+      { page: '0' },
+    ]) {
+      await expect(svc.listProducts(undefined, GUEST, bad)).rejects.toThrow(
+        /الترقيم/,
+      );
+      await expect(
+        svc.listVendorProducts(NORMAL_V, GUEST, bad),
+      ).rejects.toThrow(/الترقيم/);
       await expect(svc.comparePrices('منتج', bad)).rejects.toThrow(/الترقيم/);
       await expect(svc.searchDrugs('منتج', bad)).rejects.toThrow(/الترقيم/);
     }

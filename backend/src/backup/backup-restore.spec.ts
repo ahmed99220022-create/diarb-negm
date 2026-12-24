@@ -369,9 +369,7 @@ describe('owner restore pure guards', () => {
       byBucket: { photos: 2, 'photos-private': 1 },
     });
     expect(pv.externalMediaRefs).toBe(3);
-    expect((pv.warningsAr as string[]).join(' ')).toContain(
-      'مش مطابق لصفوفها',
-    );
+    expect((pv.warningsAr as string[]).join(' ')).toContain('مش مطابق لصفوفها');
     expect((pv.warningsEn as string[]).join(' ')).toContain(
       'does not match the backup rows',
     );

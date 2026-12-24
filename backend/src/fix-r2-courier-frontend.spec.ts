@@ -21,9 +21,7 @@ describe('Fix round 2 — frontend pins (D3/D4/D10)', () => {
   });
 
   it('D3: the W3 courier-panel override honours courier-setup', () => {
-    const w3 = HTML.indexOf(
-      'renderCourier = function(){\n/* Fix round 2 (D3)',
-    );
+    const w3 = HTML.indexOf('renderCourier = function(){\n/* Fix round 2 (D3)');
     expect(w3).toBeGreaterThan(-1);
     expect(HTML.slice(w3, w3 + 600)).toContain("view.page==='courier-setup'");
   });

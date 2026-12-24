@@ -38,10 +38,10 @@ describe('OPEN16 a11y-live — toast above dnAsk, Tab reaches toast, inert+Esc s
     // stage7 union: a11y2 selector form (overlay sets data-dn-ask=1)
     expect(src).toContain("document.querySelector('[data-dn-ask]')");
     const calls: boolean[] = [];
-    const run = vm.compileFunction(
-      `${src}; return dnRefreshBackgroundInert;`,
-      ['document', 'dnSetBackgroundInert'],
-    ) as unknown as (
+    const run = vm.compileFunction(`${src}; return dnRefreshBackgroundInert;`, [
+      'document',
+      'dnSetBackgroundInert',
+    ]) as unknown as (
       doc: unknown,
       setInert: (on: boolean) => number,
     ) => () => void;
@@ -66,6 +66,8 @@ describe('OPEN16 a11y-live — toast above dnAsk, Tab reaches toast, inert+Esc s
     );
     // stage7 union: overlay keydown is Enter-only; Esc/Tab stay
     // on the document capture handler above.
-    expect(html).toContain("ev.key === 'Enter' && ev.target && ev.target.id === 'dn-ask-input'");
+    expect(html).toContain(
+      "ev.key === 'Enter' && ev.target && ev.target.id === 'dn-ask-input'",
+    );
   });
 });

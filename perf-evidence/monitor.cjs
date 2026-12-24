@@ -36,8 +36,11 @@ if (out) {
       // Rotation (coverage-infra P2-10): cap the log at ~10MB,
       // keeping one previous generation.
       try {
-        if (fs.statSync(out).size > 10 * 1024 * 1024) fs.renameSync(out, out + '.1');
-      } catch { /* first write */ }
+        if (fs.statSync(out).size > 10 * 1024 * 1024)
+          fs.renameSync(out, out + '.1');
+      } catch {
+        /* first write */
+      }
       fs.appendFileSync(out, JSON.stringify(rec) + '\n');
     } catch {
       /* ignore */

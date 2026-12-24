@@ -48,9 +48,20 @@ if (!/^\d+$/.test(CDP) || +CDP < 1024 || +CDP > 65535) {
 }
 {
   let fu;
-  try { fu = new URL(FRONTEND); } catch { console.error(`FRONTEND_URL invalid: ${FRONTEND}`); process.exit(2); }
-  if (!['127.0.0.1', 'localhost', '::1'].includes(fu.hostname) || fu.username || fu.password) {
-    console.error(`FRONTEND_URL must be loopback without credentials, got host ${fu.hostname}`);
+  try {
+    fu = new URL(FRONTEND);
+  } catch {
+    console.error(`FRONTEND_URL invalid: ${FRONTEND}`);
+    process.exit(2);
+  }
+  if (
+    !['127.0.0.1', 'localhost', '::1'].includes(fu.hostname) ||
+    fu.username ||
+    fu.password
+  ) {
+    console.error(
+      `FRONTEND_URL must be loopback without credentials, got host ${fu.hostname}`,
+    );
     process.exit(2);
   }
 }
@@ -78,12 +89,32 @@ const chrome = spawn(
 fs.writeFileSync('/tmp/chromium-ux-chrome-' + CDP + '.pid', String(chrome.pid));
 // Always reap OUR Chrome (specific pid only) — an exception must
 // not leave a CDP port open with seed credentials in the profile.
-const killChrome = () => { try { chrome.kill('SIGTERM'); } catch { /* already gone */ } };
+const killChrome = () => {
+  try {
+    chrome.kill('SIGTERM');
+  } catch {
+    /* already gone */
+  }
+};
 process.on('exit', killChrome);
-process.on('SIGINT', () => { killChrome(); process.exit(130); });
-process.on('SIGTERM', () => { killChrome(); process.exit(143); });
-process.on('uncaughtException', (e) => { console.error(e); killChrome(); process.exit(1); });
-process.on('unhandledRejection', (e) => { console.error(e); killChrome(); process.exit(1); });
+process.on('SIGINT', () => {
+  killChrome();
+  process.exit(130);
+});
+process.on('SIGTERM', () => {
+  killChrome();
+  process.exit(143);
+});
+process.on('uncaughtException', (e) => {
+  console.error(e);
+  killChrome();
+  process.exit(1);
+});
+process.on('unhandledRejection', (e) => {
+  console.error(e);
+  killChrome();
+  process.exit(1);
+});
 let chromeLog = '';
 chrome.stderr.on('data', (d) => (chromeLog += d));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -160,8 +191,11 @@ ws.onmessage = (e) => {
         local =
           (ru.protocol === 'http:' || ru.protocol === 'https:') &&
           ['127.0.0.1', 'localhost', '::1'].includes(ru.hostname) &&
-          !ru.username && !ru.password;
-      } catch { local = false; }
+          !ru.username &&
+          !ru.password;
+      } catch {
+        local = false;
+      }
     }
     if (!local) {
       blocked.push(url.slice(0, 200));

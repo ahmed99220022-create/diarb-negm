@@ -9,7 +9,8 @@ import { PushService, type PushSenderFn } from './push.module';
 import { InProcessQueue } from '../scale/queue';
 
 const KEYS = {
-  p256dh: 'BLEp3ieXZ5UxMqCdWTrG2956cSmy5tWUbHoCLPpk0stBy2jl09Z7U_qHMyueGF1Z_z875mRgC-pE82gNZ0Bx5Y0',
+  p256dh:
+    'BLEp3ieXZ5UxMqCdWTrG2956cSmy5tWUbHoCLPpk0stBy2jl09Z7U_qHMyueGF1Z_z875mRgC-pE82gNZ0Bx5Y0',
   auth: 'tBHItJI5svbpez7KI4CCXg',
 };
 

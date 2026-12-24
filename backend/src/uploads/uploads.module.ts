@@ -30,9 +30,7 @@
 // the bytes to Supabase Storage REST → return the public URL, which
 // the caller stores in the entity's imageUrl column exactly like the
 // base64 data URL it replaces.
-import {
-  UploadDeleteBodyDto,
-} from '../body-dtos';
+import { UploadDeleteBodyDto } from '../body-dtos';
 import {
   Module,
   Injectable,

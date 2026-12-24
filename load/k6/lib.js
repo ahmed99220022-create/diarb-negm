@@ -15,10 +15,17 @@ const PROD_HOSTS = [
   'diarb-negm.pages.dev',
   'diarb-negm.onrender.com',
 ];
-const PROD_SUFFIXES = ['.up.railway.app', '.pages.dev', '.onrender.com', '.hf.space'];
+const PROD_SUFFIXES = [
+  '.up.railway.app',
+  '.pages.dev',
+  '.onrender.com',
+  '.hf.space',
+];
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
 function isProdHost(host) {
-  return PROD_HOSTS.includes(host) || PROD_SUFFIXES.some((s) => host.endsWith(s));
+  return (
+    PROD_HOSTS.includes(host) || PROD_SUFFIXES.some((s) => host.endsWith(s))
+  );
 }
 
 export function guardBaseUrl() {

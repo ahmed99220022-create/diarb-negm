@@ -73,7 +73,10 @@ describe('WhatsApp toggle — frontend pins', () => {
     // The section was dead code after an early `return h;` while the
     // text pins above passed. Reachability, not presence.
     const start = HTML.indexOf('function adminSettings(){');
-    const seg = HTML.slice(start, HTML.indexOf('function ownerRestoreState', start));
+    const seg = HTML.slice(
+      start,
+      HTML.indexOf('function ownerRestoreState', start),
+    );
     expect(seg.indexOf('\nreturn h;')).toBeGreaterThan(
       seg.indexOf('id="wa-btn-enable"'),
     );

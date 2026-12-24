@@ -55,7 +55,9 @@ describe('A8-02 dnAsk naming + toast above the dialog', () => {
     expect(html).toContain(
       'body.page-open #dnInlineBannerZone{position:fixed;z-index:515;',
     );
-    expect(html).toContain('.dn-ask-overlay{position:fixed;inset:0;z-index:500;');
+    expect(html).toContain(
+      '.dn-ask-overlay{position:fixed;inset:0;z-index:500;',
+    );
   });
 });
 

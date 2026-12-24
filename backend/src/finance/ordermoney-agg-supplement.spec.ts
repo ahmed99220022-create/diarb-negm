@@ -70,7 +70,12 @@ function matchWhere(row: Row, where: any): boolean {
   return Object.entries(where).every(([k, v]) => {
     const op =
       v && typeof v === 'object'
-        ? (v as { type?: string; _type?: string; value?: unknown; _value?: unknown })
+        ? (v as {
+            type?: string;
+            _type?: string;
+            value?: unknown;
+            _value?: unknown;
+          })
         : null;
     const type = op?.type ?? op?._type;
     const val = op?.value ?? op?._value;
@@ -209,7 +214,12 @@ describe('finance/report aggregations carry the new fields', () => {
     expect(rep.totals.holdUnknownMethod).toBe(700);
     expect(rep.totals.depositSurplusLiability).toBe(50);
     expect(rep.totals.unbucketedBalance).toBe(700);
-    for (const rows of [rep.byVendor, rep.byCustomer, rep.bySection, rep.daily]) {
+    for (const rows of [
+      rep.byVendor,
+      rep.byCustomer,
+      rep.bySection,
+      rep.daily,
+    ]) {
       const sum = (k: string) =>
         rows.reduce((s: number, r: any) => s + Number(r[k] ?? 0), 0);
       expect(sum('hold')).toBe(
@@ -317,10 +327,21 @@ describe('export + frontend consumers do not hide the new money', () => {
       person: null,
       lines: [],
       totals: {
-        count: 1, soldCount: 1, pendingCount: 0, refundedCount: 0,
-        paid: 300, supplied: 1000, hold: 700, refunded: 0, gross: 1000,
-        commission: 30, subscription: 0, adRevenue: 0, costs: 0,
-        profit: 30, profitFormula: 'x',
+        count: 1,
+        soldCount: 1,
+        pendingCount: 0,
+        refundedCount: 0,
+        paid: 300,
+        supplied: 1000,
+        hold: 700,
+        refunded: 0,
+        gross: 1000,
+        commission: 30,
+        subscription: 0,
+        adRevenue: 0,
+        costs: 0,
+        profit: 30,
+        profitFormula: 'x',
         holdUnknownMethod: 700,
         depositSurplusLiability: 50,
         unbucketedBalance: 200,

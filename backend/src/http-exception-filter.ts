@@ -114,9 +114,9 @@ const ERROR_MESSAGE_EN: Record<string, string> = {
   // e2e-clusters C/D: grant refusals carry human messageEn
   // (was empty — English UI showed blank refusal reason).
   'منح أو تعديل أو سحب صلاحيات الموظفين لصاحب النشاط بس — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته':
-    'Granting, editing or revoking employee permissions is for the activity owner only — an employee cannot grant or edit anyone\'s permissions, whatever their own permissions are',
+    "Granting, editing or revoking employee permissions is for the activity owner only — an employee cannot grant or edit anyone's permissions, whatever their own permissions are",
   'منح أو تعديل أو سحب الصلاحيات لمالك المنصة بس — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته':
-    'Granting, editing or revoking permissions is for the platform owner only — an employee cannot grant or edit anyone\'s permissions, whatever their own permissions are',
+    "Granting, editing or revoking permissions is for the platform owner only — an employee cannot grant or edit anyone's permissions, whatever their own permissions are",
   'كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة':
     'The delivery code is locked after wrong attempts — contact platform administration',
   'الحجوزات دفع مقدّم بس — اختر طريقة دفع مباشرة':

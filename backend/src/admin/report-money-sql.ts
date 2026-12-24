@@ -144,15 +144,11 @@ export function collectedOrderTotalTs(o: CollectedOrderInput): number {
   // base; a refund returns the surplus first. C/G due=0 stays legacy.
   if (
     o.status !== 'delivered' &&
-    (o.paymentStatus === 'partially_paid' ||
-      o.paymentStatus === 'refunded') &&
+    (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded') &&
     num(o.amountDueNow) > 0
   ) {
     const due = num(o.amountDueNow);
-    const salesPaid = Math.min(
-      Math.min(o.refundOrig ?? o.total, due),
-      o.total,
-    );
+    const salesPaid = Math.min(Math.min(o.refundOrig ?? o.total, due), o.total);
     const surplus = Math.max(0, due - o.total);
     return Math.max(
       0,

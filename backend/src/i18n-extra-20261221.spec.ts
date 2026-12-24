@@ -226,9 +226,9 @@ describe('P2 backend', () => {
     expect(errorMessageEn('المسار المطلوب غير موجود')).toBe(
       'The requested route was not found',
     );
-    expect(
-      errorMessageEn('حدث خطأ داخلي في الخادم — حاول مرة أخرى'),
-    ).toBe('An internal server error occurred — please try again');
+    expect(errorMessageEn('حدث خطأ داخلي في الخادم — حاول مرة أخرى')).toBe(
+      'An internal server error occurred — please try again',
+    );
     expect(errorMessageEn('ماعندكش صلاحية تنفيذ هذا الإجراء')).toContain(
       'permission',
     );

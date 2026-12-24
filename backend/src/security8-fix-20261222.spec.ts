@@ -138,8 +138,14 @@ describe('security8 P2-2: public review presenter', () => {
 
 describe('security8 CSP: safe narrowing only, exception stays open', () => {
   const root = path.join(__dirname, '..', '..');
-  const html = fs.readFileSync(path.join(root, 'frontend', 'index.html'), 'utf8');
-  const headers = fs.readFileSync(path.join(root, 'frontend', '_headers'), 'utf8');
+  const html = fs.readFileSync(
+    path.join(root, 'frontend', 'index.html'),
+    'utf8',
+  );
+  const headers = fs.readFileSync(
+    path.join(root, 'frontend', '_headers'),
+    'utf8',
+  );
   const doc = fs.readFileSync(
     path.join(root, 'docs', 'security-csp-exception.md'),
     'utf8',
@@ -148,8 +154,9 @@ describe('security8 CSP: safe narrowing only, exception stays open', () => {
   it('mirror header upgrades insecure requests; source meta does not', () => {
     expect(headers).toContain('upgrade-insecure-requests');
     const meta =
-      html.match(/http-equiv="Content-Security-Policy" content="([^"]*)"/)?.[1] ??
-      '';
+      html.match(
+        /http-equiv="Content-Security-Policy" content="([^"]*)"/,
+      )?.[1] ?? '';
     expect(meta).not.toContain('upgrade-insecure-requests');
     expect(meta).toContain("object-src 'none'");
     expect(meta).toContain("frame-src 'none'");

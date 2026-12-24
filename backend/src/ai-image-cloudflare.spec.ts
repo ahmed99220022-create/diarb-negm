@@ -97,8 +97,4 @@ describe('cloudflare ai image adapter (OFF gate)', () => {
       limited.generate('p', new AbortController().signal),
     ).rejects.toThrow('quota');
   });
-
-
-
-
 });

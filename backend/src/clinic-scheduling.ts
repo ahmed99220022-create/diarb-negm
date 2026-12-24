@@ -294,8 +294,7 @@ export function proposeSequentialMoves(args: {
   // intersects is now consumed.
   const anchor = minutes(args.workingFrom);
   const consume = (date: string, startMin: number, dur: number) => {
-    const first =
-      anchor + Math.floor((startMin - anchor) / slot) * slot;
+    const first = anchor + Math.floor((startMin - anchor) / slot) * slot;
     for (let t = first; t < startMin + dur; t += slot) {
       occupied.set(key(date, t), (occupied.get(key(date, t)) ?? 0) + 1);
     }

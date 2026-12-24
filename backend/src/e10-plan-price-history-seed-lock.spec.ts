@@ -78,10 +78,7 @@ describe('E10 ensurePlanPriceHistory seed lock', () => {
       { id: PLAN_ID, priceMonthly: 500, createdAt: CREATED },
       fakeEm(svc, order),
     );
-    expect(order).toEqual([
-      `lock:plan-price-history-seed:${PLAN_ID}`,
-      'count',
-    ]);
+    expect(order).toEqual([`lock:plan-price-history-seed:${PLAN_ID}`, 'count']);
     expect(saved).toHaveLength(1);
   });
 

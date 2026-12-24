@@ -735,13 +735,7 @@ export class FinanceService {
       .getRepository(Subscription)
       .createQueryBuilder('s')
       .distinctOn(['s.vendorId'])
-      .select([
-        's.vendorId',
-        's.planId',
-        's.endsAt',
-        's.status',
-        's.createdAt',
-      ])
+      .select(['s.vendorId', 's.planId', 's.endsAt', 's.status', 's.createdAt'])
       .orderBy('s.vendorId', 'ASC')
       .addOrderBy('s.createdAt', 'DESC')
       .addOrderBy('s.id', 'DESC')
@@ -1254,8 +1248,7 @@ export class FinanceService {
       .where('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] });
     if (scope.vendorIds && scope.vendorIds.length)
       qb.andWhere('r."vendorId" IN (:...vids)', { vids: scope.vendorIds });
-    else if (scope.vendorIds && !scope.vendorIds.length)
-      qb.andWhere('1 = 0');
+    else if (scope.vendorIds && !scope.vendorIds.length) qb.andWhere('1 = 0');
     if (range.start)
       qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', {
         start: range.start,
@@ -1893,10 +1886,7 @@ export class FinanceService {
         .filter((c) => c.vendorId)
         .map((c) => [c.vendorId as string, c]),
     );
-    const accByVendor = new Map<
-      string,
-      { sales: number; returns: number }
-    >();
+    const accByVendor = new Map<string, { sales: number; returns: number }>();
     const acc = (vid: string) => {
       let a = accByVendor.get(vid);
       if (!a) {
@@ -1932,7 +1922,7 @@ export class FinanceService {
     }
     for (const b of bookingList) {
       const vid =
-        (b.vendorId ?? null) ?? resolvedVendorByBooking.get(b.id) ?? null;
+        b.vendorId ?? null ?? resolvedVendorByBooking.get(b.id) ?? null;
       if (!vid) continue;
       const m = bookingMoney({
         status: b.status,
@@ -3528,24 +3518,20 @@ export class FinanceService {
           unattributedCustomer.holdCash + (l.holdCash ?? 0),
         );
         unattributedCustomer.holdUnknownMethod = round2(
-          unattributedCustomer.holdUnknownMethod +
-            (l.holdUnknownMethod ?? 0),
+          unattributedCustomer.holdUnknownMethod + (l.holdUnknownMethod ?? 0),
         );
         unattributedCustomer.depositSurplusLiability = round2(
           unattributedCustomer.depositSurplusLiability +
             (l.depositSurplusLiability ?? 0),
         );
         unattributedCustomer.unbucketedBalance = round2(
-          unattributedCustomer.unbucketedBalance +
-            (l.unbucketedBalance ?? 0),
+          unattributedCustomer.unbucketedBalance + (l.unbucketedBalance ?? 0),
         );
         unattributedCustomer.excessRefund = round2(
           unattributedCustomer.excessRefund + (l.excessRefund ?? 0),
         );
-        if (l.paidKnown === false)
-          unattributedCustomer.paidUnknownCount += 1;
-        unattributedCustomer.moneyExceptionCount +=
-          l.exceptions?.length ?? 0;
+        if (l.paidKnown === false) unattributedCustomer.paidUnknownCount += 1;
+        unattributedCustomer.moneyExceptionCount += l.exceptions?.length ?? 0;
         unattributedCustomer.supplied = round2(
           unattributedCustomer.supplied + l.supplied,
         );
@@ -4201,7 +4187,7 @@ export class FinanceService {
     // are pushed into the paidAt/date sources below.
     const LEDGER_SCAN_CAP = 20000;
     let scanTruncated = false;
-    const cap = <T,>(list: T[]): T[] => {
+    const cap = <T>(list: T[]): T[] => {
       if (list.length > LEDGER_SCAN_CAP) {
         scanTruncated = true;
         return list.slice(0, LEDGER_SCAN_CAP);
@@ -4239,9 +4225,7 @@ export class FinanceService {
       if (!hasRange) return [base];
       return fields.map((f, i) => ({
         ...base,
-        ...Object.fromEntries(
-          fields.slice(0, i).map((g) => [g, IsNull()]),
-        ),
+        ...Object.fromEntries(fields.slice(0, i).map((g) => [g, IsNull()])),
         [f]: dateCond(),
       }));
     };
@@ -4271,9 +4255,7 @@ export class FinanceService {
           .getMany();
       } else {
         list = (await this.deliveries.find()).filter((d) =>
-          [d.orderId, ...(d.groupOrderIds ?? [])].some((x) =>
-            ids.includes(x),
-          ),
+          [d.orderId, ...(d.groupOrderIds ?? [])].some((x) => ids.includes(x)),
         );
       }
       deliveriesCache.set(key, list);
@@ -4456,8 +4438,7 @@ export class FinanceService {
         // campaign's leftover row or an orphan row (campaign gone,
         // no FK on adId) used to count as ledger/cashflow income
         // while the report excluded it: the two screens disagreed.
-        if (!camp || !['approved', 'stopped'].includes(camp.status))
-          continue;
+        if (!camp || !['approved', 'stopped'].includes(camp.status)) continue;
         push({
           id: ap.id,
           vendorId: ap.vendorId,
@@ -4679,10 +4660,11 @@ export class FinanceService {
       const bkList = cap(
         await this.bookings.find({
           where: bkWhere.flatMap((w) =>
-            coalesceDateWhere(
-              { ...w, paidCashAmount: MoreThan(0) },
-              ['balancePaidAt', 'paidAt', 'createdAt'],
-            ),
+            coalesceDateWhere({ ...w, paidCashAmount: MoreThan(0) }, [
+              'balancePaidAt',
+              'paidAt',
+              'createdAt',
+            ]),
           ) as never,
           order: { paidAt: 'DESC' },
           take: LEDGER_SCAN_CAP + 1,

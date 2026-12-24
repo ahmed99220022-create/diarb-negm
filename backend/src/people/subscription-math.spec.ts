@@ -671,7 +671,6 @@ describe('subscriptionMonthAccrues (cancelled subscription stops accruing)', () 
   });
 });
 
-
 describe('legacyPaidUntil (subs-wallet adv5 P1-6)', () => {
   it('caps coverage at the first day after the last paid month', () => {
     // endsAt rolled forward for free must not fabricate coverage.

@@ -53,9 +53,7 @@ describe('coverage-db convergent wiring (P1-4/P1-7/P1-8)', () => {
   });
 
   it('carries status CHECKs for the core status columns, NOT VALID', () => {
-    const names = [...convergent.matchAll(/'(CK_cov_\w+)'/g)].map(
-      (m) => m[1],
-    );
+    const names = [...convergent.matchAll(/'(CK_cov_\w+)'/g)].map((m) => m[1]);
     expect(names.length).toBe(46); // 40 status + 6 date-format
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);

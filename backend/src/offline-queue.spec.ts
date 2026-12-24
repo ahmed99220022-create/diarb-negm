@@ -847,7 +847,11 @@ describe('PWA extra queue fixes (2026-12-21)', () => {
     expect(ctx.dnOfflineQueuePending().length).toBe(2);
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.__calls.length).toBe(2);
-    expect(ctx.__calls.map((c: { body: { idempotencyKey: string } }) => c.body.idempotencyKey)).toEqual(['k1', 'k2']);
+    expect(
+      ctx.__calls.map(
+        (c: { body: { idempotencyKey: string } }) => c.body.idempotencyKey,
+      ),
+    ).toEqual(['k1', 'k2']);
   });
 
   it('P1-7 entry older than 24h is held until re-confirmed', async () => {

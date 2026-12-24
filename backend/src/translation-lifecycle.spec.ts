@@ -258,9 +258,7 @@ describe('translation-lifecycle — الحالات الأربع', () => {
     expect(enMissing).toContain('كفتة مشوية');
     expect(enMissing).toContain('(Original in Arabic)');
     expect(enMissing).toContain('data-dn-ar="كفتة مشوية"');
-    expect(enMissing).toContain(
-      'data-dn-en="كفتة مشوية (Original in Arabic)"',
-    );
+    expect(enMissing).toContain('data-dn-en="كفتة مشوية (Original in Arabic)"');
     // ترجمة غايبة ومشاهد عربي: الأصل الإنجليزي + لافتة عربية.
     const arMissing = run('ar')('', 'Grilled Chicken');
     expect(arMissing).toContain('Grilled Chicken');

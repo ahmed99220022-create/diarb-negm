@@ -434,7 +434,9 @@ if (isMain) {
     // Coverage-infra P2-15: --out confined to repo or /tmp, docs ext.
     const { resolve, sep } = await import('node:path').catch(() => ({}));
     const dest = resolve ? resolve(out) : out;
-    const repoRoot = resolve ? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..') : '';
+    const repoRoot = resolve
+      ? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+      : '';
     if (
       !/\.(md|json)$/.test(dest) ||
       !(dest.startsWith(repoRoot + sep) || dest.startsWith('/tmp/'))
@@ -443,6 +445,5 @@ if (isMain) {
       process.exit(2);
     }
     writeFileSync(dest, text + '\n');
-  }
-  else console.log(text);
+  } else console.log(text);
 }

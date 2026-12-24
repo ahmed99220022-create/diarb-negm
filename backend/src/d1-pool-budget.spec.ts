@@ -174,7 +174,9 @@ describe('D1 intIn: zero/invalid/clamp rewrites are loud, values unchanged', () 
     expect(pool.extra.statement_timeout).toBeUndefined();
     expect(pool.extra.idleTimeoutMillis).toBe(0);
     // Only the intentional replicas-assumed warning (P2-14).
-    expect(pool.warnings.join(' ')).toMatch(/pool budget assumes DB_REPLICAS=1/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /pool budget assumes DB_REPLICAS=1/,
+    );
     expect(pool.warnings).toHaveLength(1);
     expect(
       resolveScaleConfig({ SCALE_CDN_S_MAXAGE_SEC: '0' }).warnings,
@@ -219,7 +221,9 @@ describe('D1 intIn: zero/invalid/clamp rewrites are loud, values unchanged', () 
       idleTimeoutMillis: 30000,
       statement_timeout: 30000,
     });
-    expect(pool.warnings.join(' ')).toMatch(/pool budget assumes DB_REPLICAS=1/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /pool budget assumes DB_REPLICAS=1/,
+    );
     expect(pool.warnings).toHaveLength(1);
     expect(pool.budget).toMatchObject({
       replicas: 1,

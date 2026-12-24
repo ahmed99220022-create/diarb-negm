@@ -56,7 +56,10 @@ describe('R4-HEADERS card wizard heading (mobile)', () => {
     // return in adminSettings before the refund/WhatsApp/card
     // sections, and the wrapper must call the original.
     const start = HTML.indexOf('function adminSettings(){');
-    const seg = HTML.slice(start, HTML.indexOf('function ownerRestoreState', start));
+    const seg = HTML.slice(
+      start,
+      HTML.indexOf('function ownerRestoreState', start),
+    );
     const firstReturn = seg.indexOf('\nreturn h;');
     expect(firstReturn).toBeGreaterThan(seg.indexOf('savePolicies()'));
     expect(firstReturn).toBeGreaterThan(seg.indexOf('id="wa-btn-enable"'));

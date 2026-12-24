@@ -276,7 +276,9 @@ describe('7) ad impression/click cap + atomic increment', () => {
     Object.assign(svc, {
       categories: {
         find: jest.fn(() =>
-          Promise.resolve([{ id: 'cat-1', slug: 'classifieds', isActive: true }]),
+          Promise.resolve([
+            { id: 'cat-1', slug: 'classifieds', isActive: true },
+          ]),
         ),
       },
       vendors: { findOne: jest.fn(() => Promise.resolve(null)) },

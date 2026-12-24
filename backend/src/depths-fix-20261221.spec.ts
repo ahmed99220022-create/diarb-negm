@@ -52,7 +52,9 @@ describe('presenters allowlists (P1-1/P1-3/P2-3/P2-4)', () => {
     }
   });
   it('vendor sees own commission snapshot; owner sees cancelledBy', () => {
-    expect(pickFields(order, ORDER_FIELDS.vendor).commissionRateSnapshot).toBe(7);
+    expect(pickFields(order, ORDER_FIELDS.vendor).commissionRateSnapshot).toBe(
+      7,
+    );
     expect(pickFields(order, ORDER_FIELDS.vendor).cancelledBy).toBeUndefined();
     expect(pickFields(order, ORDER_FIELDS.owner).cancelledBy).toBe('user-x');
   });
@@ -71,7 +73,9 @@ describe('presenters allowlists (P1-1/P1-3/P2-3/P2-4)', () => {
     expect(cust.emergencyRecovery).toBeUndefined();
     expect(cust.commissionRateSnapshot).toBeUndefined();
     expect(pickFields(booking, BOOKING_FIELDS.courier)).toEqual({});
-    expect(pickFields(booking, BOOKING_FIELDS.vendor).emergencyRecovery).toEqual({ a: 1 });
+    expect(
+      pickFields(booking, BOOKING_FIELDS.vendor).emergencyRecovery,
+    ).toEqual({ a: 1 });
   });
   it('refund internals are owner-only', () => {
     const refund = {
@@ -151,7 +155,13 @@ describe('presenters allowlists (P1-1/P1-3/P2-3/P2-4)', () => {
     expect(out.nameAr).toBe('ملعب');
   });
   it('service-request pre-assign list has no userId/description/pickup/destination', () => {
-    for (const k of ['userId', 'description', 'pickup', 'destination', 'idempotencyKey']) {
+    for (const k of [
+      'userId',
+      'description',
+      'pickup',
+      'destination',
+      'idempotencyKey',
+    ]) {
       expect(SERVICE_REQUEST_PRE_ASSIGN_FIELDS).not.toContain(k);
     }
   });
@@ -177,13 +187,31 @@ describe('presenters P2-2/P2-4 slimming', () => {
 
 describe('people P1-2/P2-1 (commission debt + rounding)', () => {
   const svc = Object.create(PeopleService.prototype) as PeopleService & {
-    byModelBreakdown: (rows: unknown[]) => Record<string, Record<string, number>>;
+    byModelBreakdown: (
+      rows: unknown[],
+    ) => Record<string, Record<string, number>>;
     commissionDebtors: (all: unknown[], rows: unknown[]) => unknown[];
   };
   it('byModel commission bucket carries commission-only debt, rounded', () => {
     const rows = [
-      { revenueModel: 'subscription', amountMonthly: 0.1, totalPaidLifetime: 0.1, paidThisMonth: 0, owedAmount: 0.1, commissionOwed: 0, commissionPaid: 0 },
-      { revenueModel: 'commission', amountMonthly: 0, totalPaidLifetime: 0, paidThisMonth: 0, owedAmount: 0, commissionOwed: 0.2, commissionPaid: 0 },
+      {
+        revenueModel: 'subscription',
+        amountMonthly: 0.1,
+        totalPaidLifetime: 0.1,
+        paidThisMonth: 0,
+        owedAmount: 0.1,
+        commissionOwed: 0,
+        commissionPaid: 0,
+      },
+      {
+        revenueModel: 'commission',
+        amountMonthly: 0,
+        totalPaidLifetime: 0,
+        paidThisMonth: 0,
+        owedAmount: 0,
+        commissionOwed: 0.2,
+        commissionPaid: 0,
+      },
     ];
     const byModel = svc.byModelBreakdown(rows);
     expect(byModel.commission.totalCommissionOwed).toBe(0.2);
@@ -197,7 +225,9 @@ describe('people P1-2/P2-1 (commission debt + rounding)', () => {
       { vendorId: 'c', vendorStatus: 'pending', commissionOwed: 99 },
       { vendorId: 'd', vendorStatus: 'approved', commissionOwed: 10 },
     ];
-    const debtors = svc.commissionDebtors(all, [{ vendorId: 'd' }]) as Array<{ vendorId: string }>;
+    const debtors = svc.commissionDebtors(all, [{ vendorId: 'd' }]) as Array<{
+      vendorId: string;
+    }>;
     expect(debtors.map((r) => r.vendorId)).toEqual(['a']);
   });
 });
@@ -206,7 +236,9 @@ describe('realtime P1/P2', () => {
   it('initial ping arrives on subscribe', () => {
     const rt = new RealtimeService();
     const got: string[] = [];
-    const sub = rt.stream('u-ping').subscribe((m) => got.push(m.type as string));
+    const sub = rt
+      .stream('u-ping')
+      .subscribe((m) => got.push(m.type as string));
     expect(got).toContain('ping');
     sub.unsubscribe();
   });
@@ -215,11 +247,9 @@ describe('realtime P1/P2', () => {
     rt.emit('u1', { kind: 'notification', tag: 'a', at: 1 });
     rt.emit('u1', { kind: 'notification', tag: 'b', at: 2 });
     const seqs: string[] = [];
-    const sub = rt
-      .stream('u1', { lastEventId: 1 })
-      .subscribe((m) => {
-        if (m.type === 'dn') seqs.push(String((m as { id?: string }).id));
-      });
+    const sub = rt.stream('u1', { lastEventId: 1 }).subscribe((m) => {
+      if (m.type === 'dn') seqs.push(String((m as { id?: string }).id));
+    });
     rt.emit('u1', { kind: 'notification', tag: 'c', at: 3 });
     expect(seqs.length).toBeGreaterThanOrEqual(2);
     expect(seqs[seqs.length - 1]).not.toBe(seqs[0]);
@@ -230,19 +260,15 @@ describe('realtime P1/P2', () => {
     rt.emit('u2', { kind: 'notification', tag: 'a', at: 1 });
     rt.closeUser('u2');
     const got: unknown[] = [];
-    const sub = rt
-      .stream('u2', { lastEventId: 0 })
-      .subscribe((m) => {
-        if (m.type === 'dn') got.push(m.data);
-      });
+    const sub = rt.stream('u2', { lastEventId: 0 }).subscribe((m) => {
+      if (m.type === 'dn') got.push(m.data);
+    });
     // lastEventId 0 = no replay requested; ring cleared is proven
     // by a stale cursor getting resync, not the old signal.
     const got2: Array<Record<string, unknown>> = [];
-    const sub2 = rt
-      .stream('u2', { lastEventId: 999999999 })
-      .subscribe((m) => {
-        if (m.type === 'dn') got2.push(m.data as Record<string, unknown>);
-      });
+    const sub2 = rt.stream('u2', { lastEventId: 999999999 }).subscribe((m) => {
+      if (m.type === 'dn') got2.push(m.data as Record<string, unknown>);
+    });
     expect(got2.some((d) => d.kind === 'resync')).toBe(true);
     expect(got2.some((d) => d.tag === 'a')).toBe(false);
     sub.unsubscribe();
@@ -253,12 +279,10 @@ describe('realtime P1/P2', () => {
     const rt = new RealtimeService();
     rt.emit('u3', { kind: 'notification', tag: 'a', at: 1 });
     const kinds: string[] = [];
-    const sub = rt
-      .stream('u3', { lastEventId: 999999999 })
-      .subscribe((m) => {
-        if (m.type === 'dn')
-          kinds.push(String((m.data as Record<string, unknown>).kind));
-      });
+    const sub = rt.stream('u3', { lastEventId: 999999999 }).subscribe((m) => {
+      if (m.type === 'dn')
+        kinds.push(String((m.data as Record<string, unknown>).kind));
+    });
     expect(kinds).toContain('resync');
     sub.unsubscribe();
   });
@@ -269,8 +293,7 @@ describe('realtime P1/P2', () => {
     const sub = rt
       .stream('emp1', { lastEventId: 1, impBy: 'owner1' })
       .subscribe((m) => {
-        if (m.type === 'dn')
-          tags.push((m.data as Record<string, unknown>).tag);
+        if (m.type === 'dn') tags.push((m.data as Record<string, unknown>).tag);
       });
     expect(tags).not.toContain('secret');
     sub.unsubscribe();
@@ -301,14 +324,16 @@ describe('realtime P1/P2', () => {
       publish: async () => undefined,
       close: () => undefined,
     } as never);
-    handler!({ userId: 'u5', kind: 'notification', tag: 'bus', at: 1 } as never);
+    handler!({
+      userId: 'u5',
+      kind: 'notification',
+      tag: 'bus',
+      at: 1,
+    } as never);
     const tags: unknown[] = [];
-    const sub = rt
-      .stream('u5', { lastEventId: 1 })
-      .subscribe((m) => {
-        if (m.type === 'dn')
-          tags.push((m.data as Record<string, unknown>).tag);
-      });
+    const sub = rt.stream('u5', { lastEventId: 1 }).subscribe((m) => {
+      if (m.type === 'dn') tags.push((m.data as Record<string, unknown>).tag);
+    });
     expect(tags).toContain('bus');
     sub.unsubscribe();
   });
@@ -326,7 +351,10 @@ describe('translation server P2-3/P2-4', () => {
     expect(detectContentLang('Fresh bread daily')).toBe('en');
   });
   it('identical brand twins stay literal on both sides', () => {
-    expect(bilingualPair('Nivea', 'Nivea')).toEqual({ ar: 'Nivea', en: 'Nivea' });
+    expect(bilingualPair('Nivea', 'Nivea')).toEqual({
+      ar: 'Nivea',
+      en: 'Nivea',
+    });
     expect(bilingualPair('Coca Cola', 'Coca Cola')).toEqual({
       ar: 'Coca Cola',
       en: 'Coca Cola',
@@ -345,7 +373,7 @@ describe('frontend guards (static proof)', () => {
     expect(frontend).toContain('lastEventToken');
   });
   it('SSE parser is CRLF tolerant and line-anchored', () => {
-    expect(frontend).toContain("replace(/\\r\\n/g");
+    expect(frontend).toContain('replace(/\\r\\n/g');
     expect(frontend).toContain('/^event:');
   });
   it('phrase engine has no-partial-translation guard both directions', () => {

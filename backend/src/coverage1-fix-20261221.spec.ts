@@ -329,9 +329,7 @@ describe('Coverage1 people guards', () => {
     expect(
       ((auditSave.mock.calls as unknown[][])[0][0] as { action: string })
         .action,
-    ).toBe(
-      'notifications.orphans_cleaned',
-    );
+    ).toBe('notifications.orphans_cleaned');
   });
   it('notifications: invalid beforeId 400; markRead CAS 404', async () => {
     const svc = people();

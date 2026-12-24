@@ -12,11 +12,7 @@
 // admin), courier (delivery courier), guest/public (storefront).
 
 export type PresenterViewer =
-  | 'customer'
-  | 'vendor'
-  | 'owner'
-  | 'courier'
-  | 'guest';
+  'customer' | 'vendor' | 'owner' | 'courier' | 'guest';
 
 /** Copy only `fields` that exist on `obj`. Never spreads the rest. */
 export function pickFields<T extends object>(

@@ -491,7 +491,10 @@ export class RedisQueue implements JobQueue {
     // so a long handler is not redelivered mid-flight at the
     // visibility timeout (at-least-once remains for crashes).
     let currentWrapper = wrapper;
-    const heartbeatMs = Math.max(1000, Math.floor(this.visibilityTimeoutMs / 3));
+    const heartbeatMs = Math.max(
+      1000,
+      Math.floor(this.visibilityTimeoutMs / 3),
+    );
     const timer = setInterval(() => {
       const next = JSON.stringify({
         job: raw,
@@ -543,7 +546,14 @@ export class RedisQueue implements JobQueue {
     // (best-effort Redis lock; the requeue Lua is atomic anyway).
     const lockKey = `${this.listKey}:sweep-lock`;
     const got = await this.producer
-      .command('SET', lockKey, this.instanceId, 'PX', Math.max(1000, this.sweepIntervalMs), 'NX')
+      .command(
+        'SET',
+        lockKey,
+        this.instanceId,
+        'PX',
+        Math.max(1000, this.sweepIntervalMs),
+        'NX',
+      )
       .catch(() => null);
     if (got !== 'OK') return { claimed: 0, processing: 0 };
     let claimed = 0;
@@ -689,10 +699,7 @@ export class RedisQueue implements JobQueue {
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
         if (job.idempotencyKey)
           await this.producer
-            .command(
-              'DEL',
-              `dn:queue:dedupe:${job.type}:${job.idempotencyKey}`,
-            )
+            .command('DEL', `dn:queue:dedupe:${job.type}:${job.idempotencyKey}`)
             .catch(() => undefined);
         try {
           await this.pushDlq(JSON.stringify(job));

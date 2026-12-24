@@ -96,7 +96,12 @@ describe('13 doctors booking transaction identity', () => {
   it('slot click scrolls to the booking form, not back to listing top', () => {
     expect(HTML).toContain('dnDocSlotPick(');
     expect(HTML).toContain('escJs(d.id)');
-    expect(slice('function dnDocSlotPick(id, date, from){', 'function docPriceLineHTML(d){')).toContain('dnScrollToDocBooking(id)');
+    expect(
+      slice(
+        'function dnDocSlotPick(id, date, from){',
+        'function docPriceLineHTML(d){',
+      ),
+    ).toContain('dnScrollToDocBooking(id)');
     expect(
       slice('function doctorsExtraHTML()', 'function docSlotsHTMLFor'),
     ).toContain('dnDocBookingSummaryHTML() +');

@@ -6,15 +6,28 @@ import { SettlementsService } from './settlements/settlements.module';
 
 type Row = Record<string, unknown>;
 const order: Row = {
-  id: 'o1', vendorId: 'v1', status: 'delivered',
-  paymentMethod: 'card_gateway', paymentStatus: 'paid',
-  total: 500, subtotal: 500, deliveryFee: 0, cashOnDeliveryFee: 0,
-  walletCreditApplied: 0, paidAt: new Date(), createdAt: new Date(),
+  id: 'o1',
+  vendorId: 'v1',
+  status: 'delivered',
+  paymentMethod: 'card_gateway',
+  paymentStatus: 'paid',
+  total: 500,
+  subtotal: 500,
+  deliveryFee: 0,
+  cashOnDeliveryFee: 0,
+  walletCreditApplied: 0,
+  paidAt: new Date(),
+  createdAt: new Date(),
 };
 const settled = (amountMinor: number): Row => ({
-  id: 's1', purpose: 'order', referenceId: 'o1',
-  settlementStatus: 'settled', amountMinor,
-  paidAt: new Date(), settledAt: new Date(), createdAt: new Date(),
+  id: 's1',
+  purpose: 'order',
+  referenceId: 'o1',
+  settlementStatus: 'settled',
+  amountMinor,
+  paidAt: new Date(),
+  settledAt: new Date(),
+  createdAt: new Date(),
 });
 
 function calc(opts: {
@@ -24,10 +37,15 @@ function calc(opts: {
 }) {
   const repo = (rows: Row[] | Error | undefined) => ({
     find: () =>
-      rows instanceof Error ? Promise.reject(rows) : Promise.resolve(rows ?? []),
+      rows instanceof Error
+        ? Promise.reject(rows)
+        : Promise.resolve(rows ?? []),
   });
   const byName: Record<string, Row[] | Error | undefined> = {
-    Order: [order], Booking: [], RefundRequest: [], Settlement: [],
+    Order: [order],
+    Booking: [],
+    RefundRequest: [],
+    Settlement: [],
     CardGatewayCheckoutSession: opts.sessions,
     CardGatewayRefund: opts.refunds,
     CardGatewayDispute: opts.disputes,
@@ -38,7 +56,10 @@ function calc(opts: {
   };
   const svc = Object.create(SettlementsService.prototype) as {
     computeSettlement: (
-      tx: unknown, vendor: Row, a: null, b: null,
+      tx: unknown,
+      vendor: Row,
+      a: null,
+      b: null,
     ) => Promise<{ net: number }>;
   };
   return svc.computeSettlement(tx, { id: 'v1' }, null, null);
@@ -53,7 +74,10 @@ describe('settlement card-fetch failures fail closed', () => {
 
   it('in-flight refund fetch error rejects (disputes not skipped silently)', async () => {
     await expect(
-      calc({ sessions: [settled(50000)], refunds: new Error('refund fetch boom') }),
+      calc({
+        sessions: [settled(50000)],
+        refunds: new Error('refund fetch boom'),
+      }),
     ).rejects.toThrow('refund fetch boom');
   });
 
@@ -70,7 +94,9 @@ describe('settlement card-fetch failures fail closed', () => {
   it('partial row-processing error rejects (no capped payout with skipped in-flight)', async () => {
     const bad: Row = { id: 's2', referenceId: 'o1' };
     Object.defineProperty(bad, 'purpose', {
-      get() { throw new Error('row boom'); },
+      get() {
+        throw new Error('row boom');
+      },
     });
     await expect(
       calc({
@@ -95,7 +121,11 @@ describe('settlement card-fetch failures fail closed', () => {
   });
 
   it('healthy: settled cap 100 limits payout', async () => {
-    const r = await calc({ sessions: [settled(10000)], refunds: [], disputes: [] });
+    const r = await calc({
+      sessions: [settled(10000)],
+      refunds: [],
+      disputes: [],
+    });
     expect(r.net).toBe(100);
   });
 });

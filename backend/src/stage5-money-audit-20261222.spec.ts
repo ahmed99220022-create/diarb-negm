@@ -74,7 +74,9 @@ describe('stage5 money union: ad heal must not bypass the approval payment gate'
       {
         ads: fakeRepo(ads) as never,
         adPayments: fakeRepo(payments) as never,
-        vendors: fakeRepo([{ id: 'v1', nameAr: 'نشاط', categoryId: 'c1' }]) as never,
+        vendors: fakeRepo([
+          { id: 'v1', nameAr: 'نشاط', categoryId: 'c1' },
+        ]) as never,
         categories: fakeRepo([{ id: 'c1', slug: 'food' }]) as never,
       },
       { adId: 'ad1', status: 'approved', reviewerId: 'admin' },
@@ -103,7 +105,9 @@ describe('stage5 money union: ad heal must not bypass the approval payment gate'
       {
         ads: fakeRepo(ads) as never,
         adPayments: fakeRepo(payments) as never,
-        vendors: fakeRepo([{ id: 'v1', nameAr: 'نشاط', categoryId: 'c1' }]) as never,
+        vendors: fakeRepo([
+          { id: 'v1', nameAr: 'نشاط', categoryId: 'c1' },
+        ]) as never,
         categories: fakeRepo([{ id: 'c1', slug: 'food' }]) as never,
       },
       { adId: 'ad1', status: 'approved', reviewerId: 'admin' },
@@ -130,8 +134,11 @@ describe('stage5 money union: confinement lookup failure must not widen scope', 
   it('customerName report candidates fold whitespace like normName and are not silently capped', () => {
     const admin = src('admin/admin.module.ts');
     const seg = admin.slice(
-      admin.indexOf("if (opts.customerName?.trim())"),
-      admin.indexOf('const userById', admin.indexOf("if (opts.customerName?.trim())")),
+      admin.indexOf('if (opts.customerName?.trim())'),
+      admin.indexOf(
+        'const userById',
+        admin.indexOf('if (opts.customerName?.trim())'),
+      ),
     );
     // normName collapses \s+ to one space; the SQL prefilter must
     // be a superset of nameMatches or a double-spaced stored name

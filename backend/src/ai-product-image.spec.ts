@@ -96,8 +96,6 @@ describe('ai-product-image foundation (OFF by default)', () => {
     ).rejects.toThrow('مش مفعّل');
   });
 
-
-
   it('every state has an Arabic message', () => {
     for (const msg of Object.values(AI_IMAGE_STATE_AR)) {
       expect(msg.length).toBeGreaterThan(10);

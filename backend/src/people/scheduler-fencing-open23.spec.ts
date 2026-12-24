@@ -10,20 +10,16 @@ import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import type { PeopleService } from './people.module';
 import type { DataSource } from 'typeorm';
 
-const sleep = (ms: number) =>
-  new Promise<void>((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function fakeDs(state: { heartbeatFails: boolean }) {
   const runner = {
     connect: async () => undefined,
     release: async () => undefined,
     query: async (sql: string) => {
-      if (sql.includes('pg_try_advisory_lock'))
-        return [{ locked: true }];
-      if (sql.includes('scheduler_fencing_tokens'))
-        return [{ token: 7 }];
-      if (sql.includes('pg_advisory_unlock'))
-        return [{ unlocked: true }];
+      if (sql.includes('pg_try_advisory_lock')) return [{ locked: true }];
+      if (sql.includes('scheduler_fencing_tokens')) return [{ token: 7 }];
+      if (sql.includes('pg_advisory_unlock')) return [{ unlocked: true }];
       if (sql.includes('SELECT 1')) {
         if (state.heartbeatFails) throw new Error('connection dead');
         return [{ ok: 1 }];
@@ -108,8 +104,6 @@ describe('OPEN-23 fencing P1 — pooled scheduler lock', () => {
       join(__dirname, '..', 'settlements', 'settlements.module.ts'),
       'utf8',
     );
-    expect(src).toContain(
-      "order: { createdAt: 'DESC', id: 'DESC' }",
-    );
+    expect(src).toContain("order: { createdAt: 'DESC', id: 'DESC' }");
   });
 });

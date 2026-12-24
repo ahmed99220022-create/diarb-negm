@@ -181,9 +181,7 @@ export class RedisSharedLimiter implements SharedLimiter {
    *  explicitly instead of colliding on one key. */
   private claimKey(key: string): string {
     return (
-      this.prefix +
-      'claim:' +
-      createHash('sha256').update(key).digest('hex')
+      this.prefix + 'claim:' + createHash('sha256').update(key).digest('hex')
     );
   }
   async reserve(

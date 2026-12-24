@@ -2990,8 +2990,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     // frozen business (name/owner/area/GPS, phone to signed-in) with
     // active=true. Owner-scope and privileged reads keep the row
     // (read-only panel / platform management).
-    if (publicOnly)
-      qb.andWhere('COALESCE(v."activityFrozen", false) = false');
+    if (publicOnly) qb.andWhere('COALESCE(v."activityFrozen", false) = false');
     if (q?.trim()) {
       // PERF — the search used to load EVERY vendor AND every user and
       // filter in JS. Push it to the DB: vendor name/phone ILIKE, or the
@@ -8496,7 +8495,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       const isoDate =
         "'^(19|20|21)\\d{2}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])" +
         '|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)' +
-        "T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?" +
+        'T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?' +
         "(Z|[+-]((0[0-9]|1[0-3]):?[0-5][0-9]|14:?00))?$'";
       await dsAny
         .query(

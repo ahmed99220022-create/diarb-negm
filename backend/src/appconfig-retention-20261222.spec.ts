@@ -46,8 +46,12 @@ describe('app_config retention cleanup', () => {
     // updatedAt-age fallback for missing/malformed dates.
     expect(catalog).toContain("value->>'expiresAt' ~ ${isoDate}");
     expect(catalog).toContain("value->>'createdAt' ~ ${isoDate}");
-    expect(catalog).toContain("COALESCE(value->>'expiresAt', '') !~ ${isoDate}");
-    expect(catalog).toContain("COALESCE(value->>'createdAt', '') !~ ${isoDate}");
+    expect(catalog).toContain(
+      "COALESCE(value->>'expiresAt', '') !~ ${isoDate}",
+    );
+    expect(catalog).toContain(
+      "COALESCE(value->>'createdAt', '') !~ ${isoDate}",
+    );
     // Offset/year must stay cast-safe: +99:99 and year 0000 matched
     // the looser shape and could still poison the whole DELETE.
     expect(catalog).toContain('(19|20|21)');

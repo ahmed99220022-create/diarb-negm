@@ -276,9 +276,9 @@ describe('Translation P1/P2', () => {
     expect(staleFieldsMatchingRow({ nameEn: out.en }, staleMap)).toEqual([]);
     // Counter-pin (guard is not vacuous): had the row still
     // carried the old manual text, it WOULD be masked as stale.
-    expect(
-      staleFieldsMatchingRow({ nameEn: 'My Kofta' }, staleMap),
-    ).toEqual(['nameEn']);
+    expect(staleFieldsMatchingRow({ nameEn: 'My Kofta' }, staleMap)).toEqual([
+      'nameEn',
+    ]);
   });
   it('generated Arabic left by English edit is stale, not completed', () => {
     const recs = describeContentTranslations(

@@ -35,9 +35,19 @@ function catList() {
   return [...seg.matchAll(/\{id:'([^']+)'/g)].map((x) => x[1]);
 }
 const CUSTOMER_PAGES = [
-  'home', 'cat', 'biz', 'product', 'search', 'map', 'offers',
-  'guest-gate', 'estate-inquiry', 'mine', 'onboarding',
-  'courier-setup', 'state',
+  'home',
+  'cat',
+  'biz',
+  'product',
+  'search',
+  'map',
+  'offers',
+  'guest-gate',
+  'estate-inquiry',
+  'mine',
+  'onboarding',
+  'courier-setup',
+  'state',
 ];
 for (const page of CUSTOMER_PAGES) {
   if (!html.includes(`'${page}'`)) {
@@ -45,9 +55,7 @@ for (const page of CUSTOMER_PAGES) {
   }
 }
 const dialogs = [
-  ...new Set(
-    [...html.matchAll(/function (open[A-Z]\w*)\(/g)].map((m) => m[1]),
-  ),
+  ...new Set([...html.matchAll(/function (open[A-Z]\w*)\(/g)].map((m) => m[1])),
 ].sort();
 const harnessDir = path.join(root, 'frontend/tests');
 const harnesses = fs
@@ -72,7 +80,8 @@ const surfaces = {
 // are containers counted via sections/tabs) + sections + tabs +
 // courier panel + splash/cart/notifications/assistant/privacy/offline.
 const coreCount =
-  CUSTOMER_PAGES.length - 2 +
+  CUSTOMER_PAGES.length -
+  2 +
   surfaces.sections.length +
   surfaces.vendorTabs.length +
   surfaces.adminTabs.length +
@@ -149,7 +158,8 @@ if (!fs.existsSync(registryPath)) {
   }
 }
 for (const f of ['privacy.html', 'offline.html']) {
-  if (!fs.existsSync(path.join(root, 'frontend', f))) fail(`frontend/${f} missing`);
+  if (!fs.existsSync(path.join(root, 'frontend', f)))
+    fail(`frontend/${f} missing`);
 }
 if (fs.existsSync(path.join(root, 'frontend/ai-product-image-panel.html'))) {
   fail('dead mock page is back in published frontend/ (F-09)');

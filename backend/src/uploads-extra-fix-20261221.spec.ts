@@ -191,7 +191,9 @@ describe('P1-2 cumulative quota + self-delete/sweep', () => {
     const deleted: string[] = [];
     const fetchFn = (url: string, init?: RequestInit) => {
       if (url.includes('/object/list/')) {
-        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        const body = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as {
           prefix?: string;
         };
         const rows = (body.prefix ?? '').startsWith('product/')

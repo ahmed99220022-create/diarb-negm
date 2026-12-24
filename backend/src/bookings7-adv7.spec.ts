@@ -7,7 +7,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { awaitingBookingDeadlineMs } from './booking-capacity';
 
-const read = (rel: string) => fs.readFileSync(path.join(__dirname, rel), 'utf8');
+const read = (rel: string) =>
+  fs.readFileSync(path.join(__dirname, rel), 'utf8');
 const commerce = () => read('commerce/commerce.module.ts');
 const catalog = () => read('catalog/catalog.module.ts');
 const ops = () => read('ops/ops.module.ts');
@@ -134,7 +135,7 @@ describe('ADV7 P2-5/P2-6/P2-7 catalog+lists (source contract)', () => {
     const s = commerce();
     expect(s).toContain('ADV7 P2-6: paginated array');
     expect(s).toContain('ADV7 P2-6: paginated (default 200');
-    expect(s).toContain("COALESCE(b.\"paidAt\", b.\"updatedAt\")");
+    expect(s).toContain('COALESCE(b."paidAt", b."updatedAt")');
   });
   it('extra productIds stored and matched', () => {
     const s = commerce();

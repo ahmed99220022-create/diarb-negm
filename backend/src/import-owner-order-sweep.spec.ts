@@ -59,7 +59,9 @@ function makeCatalog() {
       >;
       const withIds = rows.map((r, i) => ({
         ...r,
-        id: r.id ?? `22222222-2222-4222-8222-${String(saved.length + i).padStart(12, '0')}`,
+        id:
+          r.id ??
+          `22222222-2222-4222-8222-${String(saved.length + i).padStart(12, '0')}`,
       }));
       saved.push(...withIds);
       return Promise.resolve(Array.isArray(x) ? withIds : withIds[0]);
@@ -124,7 +126,9 @@ describe('catalog products/import owner-before-fingerprint', () => {
   it('non-owner: no fingerprint 403, malformed fingerprint 403, preview malformed mapping 403', async () => {
     const { ctrl } = makeCatalog();
     await expect(
-      status(() => ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {} as never)),
+      status(() =>
+        ctrl.importProducts(VENDOR_ID, asUser(STRANGER), FILE, {} as never),
+      ),
     ).resolves.toBe(403);
     await expect(
       status(() =>
@@ -144,7 +148,9 @@ describe('catalog products/import owner-before-fingerprint', () => {
   it('owner: no fingerprint 400, malformed 400, correct preview fingerprint succeeds', async () => {
     const { ctrl } = makeCatalog();
     await expect(
-      status(() => ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {} as never)),
+      status(() =>
+        ctrl.importProducts(VENDOR_ID, asUser(OWNER), FILE, {} as never),
+      ),
     ).resolves.toBe(400);
     await expect(
       status(() =>
@@ -343,15 +349,18 @@ describe('admin/actions execute owner-before-validation/fingerprint', () => {
       } as never,
     );
     ex.registerHandler('provider.rollback', {
-      preview: () =>
-        Promise.resolve({ data: { ok: true }, state: { v: 1 } }),
+      preview: () => Promise.resolve({ data: { ok: true }, state: { v: 1 } }),
       previewState: () => Promise.resolve({ v: 1 }),
       execute: () => Promise.resolve({ rolledBack: true }),
     });
     return ex;
   }
   const owner = { id: 'platform-owner', role: 'admin', sid: 'sid-1' } as never;
-  const customer = { id: 'customer-1', role: 'customer', sid: 'sid-2' } as never;
+  const customer = {
+    id: 'customer-1',
+    role: 'customer',
+    sid: 'sid-2',
+  } as never;
   it('non-owner: no previewHash 403, extra envelope key 403 (not 400)', async () => {
     const ex = makeExecutor();
     await expect(

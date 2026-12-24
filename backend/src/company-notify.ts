@@ -337,8 +337,7 @@ export async function mirrorOwnersForWorkNotification(
             // مرآة مهمة مقبولة لصاحبها وحده: المستلم هو مندوبها
             // (أو مسمّى في الإشعار)، لا مندوب آخر عند نفس الشركة.
             snapTarget =
-              String(delivery.courierId ?? '') === String(courier.id) ||
-              namedMe
+              String(delivery.courierId ?? '') === String(courier.id) || namedMe
                 ? resolveCompanyTarget(delivery, null)
                 : null;
           }

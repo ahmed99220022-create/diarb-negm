@@ -247,7 +247,7 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     );
     expect(html).toContain(
       // +aiImgInit() in the same post-render tick (AI product image).
-      "setTimeout(function(){ try{ pfKindToggle(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } try{ aiImgInit(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, 0);",
+      'setTimeout(function(){ try{ pfKindToggle(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } try{ aiImgInit(); }catch(e){ if(typeof dnCatchLog===typeof String)dnCatchLog(e); } }, 0);',
     );
     for (const id of [
       'pf-old-wrap',

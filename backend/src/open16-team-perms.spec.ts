@@ -11,7 +11,12 @@ const row = {
   userId: 'user-1',
   role: 'staff',
   status: 'active',
-  permissions: ['orders.view', 'bookings.view', 'products.view', 'payments.view'],
+  permissions: [
+    'orders.view',
+    'bookings.view',
+    'products.view',
+    'payments.view',
+  ],
   permissionWindows: null,
   resourceScopes: {},
   emergencyDelegation: null,

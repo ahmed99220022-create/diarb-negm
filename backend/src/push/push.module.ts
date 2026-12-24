@@ -524,7 +524,10 @@ export class RealtimeService {
   // reconnect with Last-Event-ID recovers missed signals on this
   // replica; cross-replica still needs Redis bus (documented).
   private replaySeq = new Map<string, number>();
-  private replayRing = new Map<string, { seq: number; event: RealtimeEvent }[]>();
+  private replayRing = new Map<
+    string,
+    { seq: number; event: RealtimeEvent }[]
+  >();
   // Depths realtime P2-6: bus publish failures are counted/logged
   // (throttled), never silently swallowed.
   private busPublishFailures = 0;
@@ -1080,7 +1083,11 @@ export class RealtimeService {
           .slice(0, 64) || null
       : null;
     event = { ...event, kind: cleanKind, tag: cleanTag };
-    if (event.kind === REALTIME_REVOKE_KIND || event.kind === REALTIME_REVOKE_SESSION_KIND) return this.deliverLocal(userId, event);
+    if (
+      event.kind === REALTIME_REVOKE_KIND ||
+      event.kind === REALTIME_REVOKE_SESSION_KIND
+    )
+      return this.deliverLocal(userId, event);
     const seq = this.recordReplay(userId, event);
     const n = this.deliverLocal(userId, event, seq);
     // Publish even with zero local streams: the user's tab may be

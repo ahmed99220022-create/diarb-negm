@@ -62,9 +62,9 @@ describe('doctor reschedule slot grid', () => {
   it('off-grid 10:07 on slot60 from 09:00 refused, 11:00 accepted', async () => {
     const svc = makeSvc({ from: '09:00', to: '17:00', slotMinutes: 60 });
     const b = booking('09:00', '10:00', 60);
-    await expect(svc.prepareReschedule(b, VENDOR, DAY, '10:07')).rejects.toThrow(
-      'شبكة 60 دقيقة',
-    );
+    await expect(
+      svc.prepareReschedule(b, VENDOR, DAY, '10:07'),
+    ).rejects.toThrow('شبكة 60 دقيقة');
     await expect(
       svc.prepareReschedule(b, VENDOR, DAY, '11:00'),
     ).resolves.toBeTruthy();
@@ -75,8 +75,8 @@ describe('doctor reschedule slot grid', () => {
     await expect(
       svc.prepareReschedule(b, VENDOR, DAY, '10:15'),
     ).resolves.toBeTruthy();
-    await expect(svc.prepareReschedule(b, VENDOR, DAY, '10:00')).rejects.toThrow(
-      'شبكة 30 دقيقة',
-    );
+    await expect(
+      svc.prepareReschedule(b, VENDOR, DAY, '10:00'),
+    ).rejects.toThrow('شبكة 30 دقيقة');
   });
 });

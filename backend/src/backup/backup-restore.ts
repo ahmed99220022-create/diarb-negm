@@ -315,10 +315,8 @@ const ACTION_IDEMPOTENCY_ADDABLE: Record<string, string> = {
 export async function ensureActionIdempotencyTable(
   ds: EnsureQueryable,
 ): Promise<void> {
-  return withEnsureAdvisoryLock(
-    ds,
-    'action_idempotency_records.ensure',
-    (q) => ensureActionIdempotencyTableInner(q),
+  return withEnsureAdvisoryLock(ds, 'action_idempotency_records.ensure', (q) =>
+    ensureActionIdempotencyTableInner(q),
   );
 }
 

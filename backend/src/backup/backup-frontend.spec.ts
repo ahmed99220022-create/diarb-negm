@@ -77,9 +77,7 @@ describe('platform backup — frontend pins', () => {
     // Ported onto be1aa4d3: the evolved card states the same
     // boundary in its own wording (external box + count + reconcile).
     expect(HTML).toContain('الصور والإيصالات مش جوه النسخة الاحتياطية');
-    expect(HTML).toContain(
-      'Photos and receipts are not inside the backup',
-    );
+    expect(HTML).toContain('Photos and receipts are not inside the backup');
     expect(HTML).toContain('pv.externalMediaRefs');
     expect(HTML).toContain(
       'الملفات الخارجية نفسها مش مشمولة في النسخة الاحتياطية',

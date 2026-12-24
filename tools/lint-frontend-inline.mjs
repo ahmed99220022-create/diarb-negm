@@ -54,10 +54,15 @@ const baselinePath = baselineArg
   : path.join(repoRoot, 'tools', 'lint-frontend-inline-baseline.json');
 // Coverage-infra P2-15: baseline/html paths confined to the repo or
 // /tmp — automation with untrusted args must not write elsewhere.
-for (const [label, p] of [['baseline', baselinePath], ['html', htmlPath]]) {
+for (const [label, p] of [
+  ['baseline', baselinePath],
+  ['html', htmlPath],
+]) {
   const rp = path.resolve(p);
   if (!rp.startsWith(repoRoot + path.sep) && !rp.startsWith('/tmp/')) {
-    console.error(`lint-frontend-inline: ${label} path must be inside the repo or /tmp: ${p}`);
+    console.error(
+      `lint-frontend-inline: ${label} path must be inside the repo or /tmp: ${p}`,
+    );
     process.exit(2);
   }
 }

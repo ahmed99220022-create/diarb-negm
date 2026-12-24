@@ -5,7 +5,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const root = path.join(__dirname, '..', '..');
-const HTML = fs.readFileSync(path.join(root, 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(root, 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function seg(from: string, to: string): string {
   const start = HTML.indexOf(from);
@@ -58,11 +61,15 @@ describe('F-02 service payment / retry reach the server receipt sheet', () => {
 
 describe('F-05 vendor staff tab hiding covers tables/svcreq loaders', () => {
   it('strip regex allows calls between vendorTab assignment and render', () => {
-    expect(HTML).not.toContain("';render\\\\(\\\\)\"[^>]*>");
-    expect(HTML).toContain("';[^\"]*\"[^>]*>");
+    expect(HTML).not.toContain('\';render\\\\(\\\\)"[^>]*>');
+    expect(HTML).toContain('\';[^"]*"[^>]*>');
     // the two loader buttons themselves still exist for permitted staff
-    expect(HTML).toContain("vendorTab=\\'tables\\';dnLoadVendorTables();render()");
-    expect(HTML).toContain("vendorTab=\\'svcreq\\';w3FetchVendorSvcReqs(true);render()");
+    expect(HTML).toContain(
+      "vendorTab=\\'tables\\';dnLoadVendorTables();render()",
+    );
+    expect(HTML).toContain(
+      "vendorTab=\\'svcreq\\';w3FetchVendorSvcReqs(true);render()",
+    );
   });
 });
 
@@ -72,7 +79,10 @@ describe('F-06 absent money is unavailable, never a fake zero', () => {
     expect(m).not.toBeNull();
     const dnLang = () => 'ar';
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    const egp = new Function('dnLang', `${m![0].replace(/ \/\* F-06$/, '')}; return egp;`)(dnLang);
+    const egp = new Function(
+      'dnLang',
+      `${m![0].replace(/ \/\* F-06$/, '')}; return egp;`,
+    )(dnLang);
     expect(egp(null)).toBe('غير متاح');
     expect(egp(undefined)).toBe('غير متاح');
     expect(egp('')).toBe('غير متاح');
@@ -85,7 +95,9 @@ describe('F-06 absent money is unavailable, never a fake zero', () => {
 describe('F-07 modal stack with drafts', () => {
   it('back/Escape pop one level; programmatic close closes all', () => {
     expect(HTML).toContain('var __dnModalStack = []');
-    expect(HTML).toContain('function closeModalBack(){ closeModal(false, true); }');
+    expect(HTML).toContain(
+      'function closeModalBack(){ closeModal(false, true); }',
+    );
     expect(HTML).toContain('onclick="closeModalBack()"');
     expect(HTML).toContain('dnModalRestoreSnapshot(__snap)');
     // password/file drafts are never snapshotted
@@ -111,8 +123,8 @@ describe('F-08/F-09/F-11/F-12/F-13/F-14/F-15', () => {
     expect(HTML).toContain('id="co-total-unknown"');
   });
   it('trust ids are escaped in attribute and JS contexts', () => {
-    expect(HTML).not.toContain("id=\"trust-revoke-'+b.id+'\"");
-    expect(HTML).not.toContain("id=\"trust-viol-'+b.id+'\"");
+    expect(HTML).not.toContain('id="trust-revoke-\'+b.id+\'"');
+    expect(HTML).not.toContain('id="trust-viol-\'+b.id+\'"');
     expect(HTML).toContain('esc(b.id)');
     expect(HTML).toContain('escJs(b.id)');
   });
@@ -125,8 +137,12 @@ describe('F-08/F-09/F-11/F-12/F-13/F-14/F-15', () => {
     const tags = HTML.match(/<textarea[^>]*>/g) || [];
     expect(tags.length).toBeGreaterThan(50);
     expect(tags.filter((t) => !t.includes('maxlength'))).toHaveLength(0);
-    expect(HTML).toContain('id="w4-city-lat" type="number" step="any" min="-90" max="90"');
-    expect(HTML).toContain('id="w4-city-lng" type="number" step="any" min="-180" max="180"');
+    expect(HTML).toContain(
+      'id="w4-city-lat" type="number" step="any" min="-90" max="90"',
+    );
+    expect(HTML).toContain(
+      'id="w4-city-lng" type="number" step="any" min="-180" max="180"',
+    );
     expect(HTML).toContain('function dnEnhanceInputs(root)');
   });
 });

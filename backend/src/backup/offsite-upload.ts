@@ -410,8 +410,7 @@ export class OffsiteUploader {
           // in total, a stalled socket may not.
           timeoutMs: 120_000,
           maxBytes: 1024 * 1024,
-          allowLoopback:
-            isLocalDevEnv() && isLoopbackHostLiteral(url.hostname),
+          allowLoopback: isLocalDevEnv() && isLoopbackHostLiteral(url.hostname),
           lookupFn: this.pinnedOpts.lookupFn,
         });
         res = {

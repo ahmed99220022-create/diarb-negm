@@ -846,9 +846,7 @@ export class SettlementsService {
         : 500;
     const rawOffset = Number(opts?.offset);
     const skip =
-      Number.isFinite(rawOffset) && rawOffset > 0
-        ? Math.floor(rawOffset)
-        : 0;
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
     // Phase1A.2: scoped subscriptions.manage holder lists ONLY his
     // vendor's settlements (was: every vendor's money rows).
     let scopeVendorId: string | null = null;

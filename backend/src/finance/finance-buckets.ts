@@ -252,8 +252,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   // (10,2) NOT NULL + CHECK >= 0); this is the pure-function guard.
   const totalP = strictOrderMoney(o.total);
   const subtotalP = strictOrderMoney(o.subtotal);
-  const paidTotalP =
-    o.paidTotal == null ? null : strictOrderMoney(o.paidTotal);
+  const paidTotalP = o.paidTotal == null ? null : strictOrderMoney(o.paidTotal);
   if (
     totalP.state === 'invalid' ||
     subtotalP.state === 'invalid' ||
@@ -270,7 +269,11 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const refundP = strictOrderMoney(o.approvedRefundAmount);
   if (refundP.state === 'invalid') exceptions.push('INVALID_REFUND');
   const refunded = refundP.state === 'valid' ? refundP.value : 0;
-  if (o.paymentStatus === 'refunded' && refundP.state === 'valid' && refunded === 0)
+  if (
+    o.paymentStatus === 'refunded' &&
+    refundP.state === 'valid' &&
+    refunded === 0
+  )
     exceptions.push('REFUNDED_WITHOUT_REFUND_AMOUNT');
   const sold = isSoldOrderStatus(o.status);
   const cod = isCodPaymentMethod(o.paymentMethod);
@@ -299,8 +302,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   // corruption there is still flagged below.
   const trackedDepositState =
     o.status !== 'delivered' &&
-    (o.paymentStatus === 'partially_paid' ||
-      o.paymentStatus === 'refunded');
+    (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded');
   const holdBuckets = (hold: number) => ({
     holdOnline: o.paymentModeSnapshot === 'split_online' ? hold : 0,
     holdCash: o.paymentModeSnapshot === 'split_cash' ? hold : 0,
@@ -340,7 +342,10 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
       netSales: 0,
     };
   }
-  if (dueInvalid && (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded'))
+  if (
+    dueInvalid &&
+    (o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded')
+  )
     exceptions.push('INVALID_AMOUNT_DUE_NOW');
   const partialConfirmed = trackedDepositState && dueNowTracked > 0;
   // المحصّل فعلًا (orderCollectedAmount هو القانوني، ونفس SQL
@@ -383,9 +388,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const depositSurplusLiability = round2(surplusGross - refundToSurplus);
   const salesPaid = Math.min(paid, total);
   const netSalesRaw = round2(salesPaid - (refunded - refundToSurplus));
-  const excessRefund = partialConfirmed
-    ? round2(Math.max(0, -netSalesRaw))
-    : 0;
+  const excessRefund = partialConfirmed ? round2(Math.max(0, -netSalesRaw)) : 0;
   if (excessRefund > 0) exceptions.push('REFUND_EXCEEDS_PAID');
   const netSales = partialConfirmed
     ? round2(Math.max(0, netSalesRaw))
@@ -418,9 +421,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
       if (trackedHold < remainder)
         exceptions.push('PARTIAL_SUM_MISMATCH_STALE_BALANCE');
     }
-    unbucketedBalance = round2(
-      Math.max(0, total - salesPaid - trackedHold),
-    );
+    unbucketedBalance = round2(Math.max(0, total - salesPaid - trackedHold));
     // F6: the whole deposit was refunded while the order lives and
     // a balance is still shown due — flag the contradiction; the
     // hold itself stays visible, not silently dropped.
@@ -856,8 +857,7 @@ export function computeTotals(
     depositSurplusLiability: sum((l) => l.depositSurplusLiability ?? 0),
     unbucketedBalance: sum((l) => l.unbucketedBalance ?? 0),
     excessRefund: sum((l) => l.excessRefund ?? 0),
-    paidUnknownCount: input.lines.filter((l) => l.paidKnown === false)
-      .length,
+    paidUnknownCount: input.lines.filter((l) => l.paidKnown === false).length,
     moneyExceptionCount: input.lines.reduce(
       (s, l) => s + (l.exceptions?.length ?? 0),
       0,

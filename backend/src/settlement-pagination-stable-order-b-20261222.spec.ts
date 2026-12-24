@@ -70,11 +70,17 @@ function row(id: string, createdAt: Date): Row {
 // 1 newer + 7 sharing one timestamp + 1 older: the equal-timestamp
 // block straddles page boundaries at limit=3.
 const ROWS: Row[] = [
-  row('00000000-0000-4000-8000-0000000000n1'.replace('n', 'a'), new Date('2026-12-21T10:00:00.000Z')),
+  row(
+    '00000000-0000-4000-8000-0000000000n1'.replace('n', 'a'),
+    new Date('2026-12-21T10:00:00.000Z'),
+  ),
   ...[1, 2, 3, 4, 5, 6, 7].map((n) =>
     row(`00000000-0000-4000-8000-00000000000${n}`, SAME),
   ),
-  row('00000000-0000-4000-8000-0000000000b1', new Date('2026-12-19T10:00:00.000Z')),
+  row(
+    '00000000-0000-4000-8000-0000000000b1',
+    new Date('2026-12-19T10:00:00.000Z'),
+  ),
 ];
 
 function makeService() {

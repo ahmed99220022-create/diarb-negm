@@ -6,10 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const commerce = () =>
-  fs.readFileSync(
-    path.join(__dirname, 'commerce/commerce.module.ts'),
-    'utf8',
-  );
+  fs.readFileSync(path.join(__dirname, 'commerce/commerce.module.ts'), 'utf8');
 const seg = (s: string, from: string, len: number) => {
   const i = s.indexOf(from);
   expect(i).toBeGreaterThanOrEqual(0);
@@ -51,9 +48,9 @@ describe('P1 partial offer is not a back door after courier receipt', () => {
 describe('P1 package replay never rolls back replayed sessions', () => {
   it('replay returns are flagged for package sessions only', () => {
     const s = commerce();
-    expect(
-      s.split('idempotentReplay: true').length - 1,
-    ).toBeGreaterThanOrEqual(2);
+    expect(s.split('idempotentReplay: true').length - 1).toBeGreaterThanOrEqual(
+      2,
+    );
     expect(s).toContain('internal?.packageSessions');
   });
   it('rollback skips flagged sessions', () => {

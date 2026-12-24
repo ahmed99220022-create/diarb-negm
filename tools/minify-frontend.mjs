@@ -26,12 +26,15 @@ import { fileURLToPath } from 'node:url';
 
 const [inputPath, outputPath] = process.argv.slice(2);
 if (
-  inputPath && outputPath &&
+  inputPath &&
+  outputPath &&
   (path.resolve(inputPath) === path.resolve(outputPath) ||
     !outputPath.endsWith('.html') ||
     !fs.existsSync(path.dirname(path.resolve(outputPath))))
 ) {
-  console.error('minify: output must be a .html path in an existing directory, different from input');
+  console.error(
+    'minify: output must be a .html path in an existing directory, different from input',
+  );
   process.exit(2);
 }
 if (!inputPath || !outputPath) {

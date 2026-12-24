@@ -23,7 +23,9 @@ describe('coverage-seed S5/R1 demo phone range', () => {
   });
   it('registration rejects the demo range on both paths', () => {
     const auth = read('auth/auth.module.ts');
-    expect(auth.match(/isDemoPhone\(phone\)/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(auth.match(/isDemoPhone\(phone\)/g)?.length).toBeGreaterThanOrEqual(
+      2,
+    );
   });
 });
 
@@ -36,7 +38,9 @@ describe('coverage-seed S1/S2 seed gating', () => {
   });
   it('main defaults SEED off and prod gate refuses SEED=true', () => {
     expect(read('main.ts')).toContain("opsBool(process.env, 'SEED', false)");
-    expect(read('prod-env.ts')).toContain('SEED=true is forbidden in production');
+    expect(read('prod-env.ts')).toContain(
+      'SEED=true is forbidden in production',
+    );
     expect(readRoot('backend/.env.example')).toContain('SEED=false');
   });
   it('boot heals are gated inside their services (lazy paths too)', () => {
@@ -53,7 +57,9 @@ describe('coverage-seed S1/S2 seed gating', () => {
 describe('coverage-seed S3 secrets', () => {
   it('generatedPasswords never survive log redaction', () => {
     const out = redactLogString(
-      JSON.stringify({ generatedPasswords: { owner: 'abc123secret', default: 'def456secret' } }),
+      JSON.stringify({
+        generatedPasswords: { owner: 'abc123secret', default: 'def456secret' },
+      }),
     );
     expect(out).not.toContain('abc123secret');
     expect(out).not.toContain('def456secret');
@@ -70,7 +76,9 @@ describe('coverage-seed S3 secrets', () => {
 describe('coverage-seed P0/R2/R3/R4/R6 reset guards (source)', () => {
   const reset = read('reset/reset.module.ts');
   it('demoSeed is platform-owner only, not delegable', () => {
-    expect(reset).toContain('await assertDestructiveOwnerOnly(this.ds, admin);\n    // Tier-1 step-up');
+    expect(reset).toContain(
+      'await assertDestructiveOwnerOnly(this.ds, admin);\n    // Tier-1 step-up',
+    );
     expect(reset).not.toContain("assertOwner(admin, 'admin.seed_demo')");
   });
   it('demo clear requires isDemo + ownerId, customers only if isDemo', () => {
@@ -83,7 +91,15 @@ describe('coverage-seed P0/R2/R3/R4/R6 reset guards (source)', () => {
     expect(reset).toContain('RESET_BACKUP_REQUIRED');
     expect(reset).toContain('beginRestoreWriteGate()');
     expect(reset).toContain('RESET_REPLAY_UNVERIFIABLE');
-    for (const fam of ['commissionStatements','coupons','bookingWaitlist','authSessions','cardGatewayRefunds','recurringOrders','pointsLedger'])
+    for (const fam of [
+      'commissionStatements',
+      'coupons',
+      'bookingWaitlist',
+      'authSessions',
+      'cardGatewayRefunds',
+      'recurringOrders',
+      'pointsLedger',
+    ])
       expect(reset).toContain(fam);
     expect(reset).toContain('isPlatformOwnerIdentity(u)');
   });
@@ -109,14 +125,20 @@ describe('coverage-seed E2/E3 realtime', () => {
     const svc = new RealtimeService(undefined);
     const seen: unknown[] = [];
     const sub = svc.stream('u1', {}).subscribe((m) => seen.push(m));
-    svc.emit('u1', { kind: 'notification', tag: 'order-123e4567-e89b-12d3-a456-426614174000', at: 1 });
+    svc.emit('u1', {
+      kind: 'notification',
+      tag: 'order-123e4567-e89b-12d3-a456-426614174000',
+      at: 1,
+    });
     const first = seen[0] as { data: { tag: string }; id?: string };
     expect(first.data.tag).toBe('order');
     expect(first.id).toBe('1');
     sub.unsubscribe();
     svc.emit('u1', { kind: 'notification', tag: 'booking-9', at: 2 });
     const replayed: unknown[] = [];
-    const sub2 = svc.stream('u1', { lastEventId: 1 }).subscribe((m) => replayed.push(m));
+    const sub2 = svc
+      .stream('u1', { lastEventId: 1 })
+      .subscribe((m) => replayed.push(m));
     await new Promise((r) => setTimeout(r, 20));
     expect(replayed.length).toBe(1);
     expect((replayed[0] as { id?: string }).id).toBe('2');
@@ -134,6 +156,8 @@ describe('coverage-seed C1-C4 scheduler (source)', () => {
     expect(sched).toContain('restoreWriteGateActive()');
     expect(sched).toContain('lock-slot wait timed out');
     expect(sched).toContain('async drain(');
-    expect(read('auth/auth.module.ts')).toContain('DELETE FROM otp_codes WHERE id IN');
+    expect(read('auth/auth.module.ts')).toContain(
+      'DELETE FROM otp_codes WHERE id IN',
+    );
   });
 });

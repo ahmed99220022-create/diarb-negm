@@ -226,7 +226,14 @@ describe('P2-5 gate summary fails on a missing job result', () => {
   it('empty results are MISSING failures, never a green summary', () => {
     const r = runSummary({});
     expect(r.code).toBe(1);
-    for (const job of ['e2e', 'lint', 'unit', 'frontend', 'python-full', 'supplychain']) {
+    for (const job of [
+      'e2e',
+      'lint',
+      'unit',
+      'frontend',
+      'python-full',
+      'supplychain',
+    ]) {
       expect(r.out).toContain(`${job} job result: MISSING`);
     }
   });

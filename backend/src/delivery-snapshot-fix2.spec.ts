@@ -101,7 +101,10 @@ describe('fix2 علامة موحّدة واسم-بلا-id = حر (وسم/هدف)
     );
     expect(
       deliveryAffiliation({ ...base, companyNameSnapshot: 'شركة النور' }, B),
-    ).toEqual({ courierCompany: 'النور', courierAffiliationLabel: 'شركة النور' });
+    ).toEqual({
+      courierCompany: 'النور',
+      courierAffiliationLabel: 'شركة النور',
+    });
     expect(resolveCompanyTarget(base, 'B')).toBe('A');
   });
   it('بلا علامة: الحالي كما هو بعد التنظيف؛ بلا مندوب = null (N31 حدّ)', () => {
@@ -118,8 +121,9 @@ describe('fix2 علامة موحّدة واسم-بلا-id = حر (وسم/هدف)
       courierCompany: null,
       courierAffiliationLabel: null,
     });
-    expect(deliveryAffiliation(legacy, { companyId: null, company: 'شركة' }))
-      .toEqual({ courierCompany: null, courierAffiliationLabel: 'حر' });
+    expect(
+      deliveryAffiliation(legacy, { companyId: null, company: 'شركة' }),
+    ).toEqual({ courierCompany: null, courierAffiliationLabel: 'حر' });
   });
   it('تركيبة كتابة القبول: حر يهمل الاسم القديم، و«شركة» وحدها بديل', () => {
     const write = (companyId: unknown, company: unknown, fullName: unknown) => {
@@ -179,10 +183,15 @@ describe('fix2 مرآة company-notify: لا تسرّب B', () => {
       },
     }) as unknown as DataSource;
   const mirror = (delivery: Row, current: unknown = 'B') =>
-    mirrorOwnersForWorkNotification(fakeDs(delivery, current), 'u1', 'delivery', {
-      deliveryId: 'd1',
-      courierId: 'c1',
-    });
+    mirrorOwnersForWorkNotification(
+      fakeDs(delivery, current),
+      'u1',
+      'delivery',
+      {
+        deliveryId: 'd1',
+        courierId: 'c1',
+      },
+    );
 
   it('قُبل عند A ثم انتقل B: المرآة لـA وحدها، id مقصوص', async () => {
     await expect(

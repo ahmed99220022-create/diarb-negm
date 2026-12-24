@@ -27,12 +27,8 @@ describe('coverage-service P1-8 recruiter attribution', () => {
     },
   ];
   it('credits the recruiter at sale time, not the current one', () => {
-    expect(recruiterAt(history, 'emp-b', '2026-03-01T00:00:00Z')).toBe(
-      'emp-a',
-    );
-    expect(recruiterAt(history, 'emp-b', '2026-07-01T00:00:00Z')).toBe(
-      'emp-b',
-    );
+    expect(recruiterAt(history, 'emp-b', '2026-03-01T00:00:00Z')).toBe('emp-a');
+    expect(recruiterAt(history, 'emp-b', '2026-07-01T00:00:00Z')).toBe('emp-b');
   });
   it('falls back to current recruiter pre-history', () => {
     expect(recruiterAt([], 'emp-b', '2025-01-01T00:00:00Z')).toBe('emp-b');
@@ -140,7 +136,13 @@ describe('coverage-service P2-15 queue/pubsub', () => {
   it('stale signed bus events are dropped', () => {
     const secret = 'test-secret';
     const mk = (at: number, nonce: string) => {
-      const ev = { userId: 'u1', kind: '__invalidate', at, origin: 'test', nonce };
+      const ev = {
+        userId: 'u1',
+        kind: '__invalidate',
+        at,
+        origin: 'test',
+        nonce,
+      };
       return { ...ev, sig: signBusEvent(ev, secret) };
     };
     expect(verifyBusEvent(mk(Date.now() - 10 * 60 * 1000, 'n1'), secret)).toBe(

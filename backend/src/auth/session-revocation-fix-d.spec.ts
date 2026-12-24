@@ -177,11 +177,11 @@ describe('Fix D §7: company-courier SSE resync', () => {
                     ? courier
                     : {
                         id: 't-1',
-                  vendorId: 'v-1',
-                  userId: EMP,
-                  role: 'courier',
-                  permissions: [],
-                  permissionWindows: [],
+                        vendorId: 'v-1',
+                        userId: EMP,
+                        role: 'courier',
+                        permissions: [],
+                        permissionWindows: [],
                         status: 'active',
                         expiresAt: null,
                       },

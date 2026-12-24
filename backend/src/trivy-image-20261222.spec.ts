@@ -52,8 +52,6 @@ describe('trivy-image: runtime stage carries no known HIGH', () => {
 
   it('no .trivyignore silences findings without a documented decision', () => {
     expect(fs.existsSync(path.join(ROOT, '.trivyignore'))).toBe(false);
-    expect(fs.existsSync(path.join(ROOT, 'backend/.trivyignore'))).toBe(
-      false,
-    );
+    expect(fs.existsSync(path.join(ROOT, 'backend/.trivyignore'))).toBe(false);
   });
 });

@@ -7334,8 +7334,7 @@ export class AdminService {
   async duesSummaryViaPeople(caller?: AuthedUser) {
     if (!caller) return this.people.duesSummary();
     const eff = await effectivePermissions(this.ds, caller);
-    if (eff.scopeVendorId)
-      return this.people.duesSummary(eff.scopeVendorId);
+    if (eff.scopeVendorId) return this.people.duesSummary(eff.scopeVendorId);
     // adv7 P2-7 — documented decision (same rule dashboardCounters
     // already applies): a non-admin whose confinement is vendor-
     // team membership reads dues for HIS activities only; an

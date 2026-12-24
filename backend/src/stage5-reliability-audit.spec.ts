@@ -73,8 +73,9 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
     );
     const svc = new MailerService(ds as never);
     await expect(
-      (svc as never as { reserveMailQuota(e: string): Promise<unknown> })
-        .reserveMailQuota('a@example.com'),
+      (
+        svc as never as { reserveMailQuota(e: string): Promise<unknown> }
+      ).reserveMailQuota('a@example.com'),
     ).rejects.toThrow();
     const hourKey = [...store.keys()].find((k) => k.includes('mail-rate:h:'));
     expect(store.get(hourKey as string)).toBe(0);
@@ -118,9 +119,7 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
       reserveMailQuota(e: string): Promise<() => Promise<void>>;
     };
     const get = (frag: string) =>
-      store.get(
-        [...store.keys()].find((k) => k.includes(frag)) as string,
-      );
+      store.get([...store.keys()].find((k) => k.includes(frag)) as string);
     const release = await svcTyped.reserveMailQuota('a@example.com');
     expect(get('mail-rate:h:')).toBe(1);
     expect(get('mail-rate:d:')).toBe(1);
@@ -139,13 +138,9 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
       reserveMailQuota(e: string): Promise<() => Promise<void>>;
     };
     const get = (frag: string) =>
-      store.get(
-        [...store.keys()].find((k) => k.includes(frag)) as string,
-      );
+      store.get([...store.keys()].find((k) => k.includes(frag)) as string);
     await svcTyped.reserveMailQuota('a@example.com');
-    await expect(
-      svcTyped.reserveMailQuota('b@example.com'),
-    ).rejects.toThrow();
+    await expect(svcTyped.reserveMailQuota('b@example.com')).rejects.toThrow();
     // The refused send burned no quota: counters stay at the
     // first reservation's values.
     expect(get('mail-rate:h:')).toBe(1);

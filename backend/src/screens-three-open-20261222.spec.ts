@@ -201,7 +201,10 @@ describe('guest add-to-cart: per-business products fetch', () => {
   });
 
   it('prodCard keeps the real w8AddToCart button for orderable cats', () => {
-    const s = seg('function prodCard(p, showBiz){', '\n/* ---------- «جرّب كمان»');
+    const s = seg(
+      'function prodCard(p, showBiz){',
+      '\n/* ---------- «جرّب كمان»',
+    );
     expect(s).toContain("w8AddToCart(\\''+escJs(p.id)+'\\', this)");
     expect(s).toContain('أضف للسلة');
     expect(HTML).toContain(
@@ -257,10 +260,12 @@ describe('vendor employee after reload: scoped activity mirrored', () => {
         '\n/* مزامنة حالة نشاط',
       ),
     );
-    await (g.refreshServerJoinRequests as (a: boolean, b: boolean) => Promise<unknown>)(
-      false,
-      false,
-    );
+    await (
+      g.refreshServerJoinRequests as (
+        a: boolean,
+        b: boolean,
+      ) => Promise<unknown>
+    )(false, false);
     await Promise.resolve();
     expect(upserted).toEqual(['biz-chef']);
     expect(renders).toBeGreaterThan(0);
