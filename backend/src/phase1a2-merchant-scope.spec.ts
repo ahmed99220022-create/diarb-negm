@@ -58,7 +58,7 @@ function mockDs(opts: { scoped?: boolean } = {}): DataSource {
     id: 'u-staff',
     status: 'active',
     role: 'vendor',
-    customRoleId: 'role-1',
+    customRoleId: '77777777-7777-4777-8777-777777777777',
     scopeVendorId: scoped ? SCOPE : null,
   };
   const vendors: Record<
@@ -90,9 +90,9 @@ function mockDs(opts: { scoped?: boolean } = {}): DataSource {
       find: () => Promise.resolve([]),
       findOne: (q?: RepoQuery) =>
         Promise.resolve(
-          q?.where?.id === 'role-1'
+          q?.where?.id === '77777777-7777-4777-8777-777777777777'
             ? {
-                id: 'role-1',
+                id: '77777777-7777-4777-8777-777777777777',
                 name: 'vendor_receptionist',
                 permissions: ROLE_PERMS,
               }
@@ -325,7 +325,7 @@ describe('Phase1A.2 — auth sessionBinding carries the scope', () => {
       id: 'u-staff',
       role: 'vendor',
       status: 'active',
-      customRoleId: 'role-1',
+      customRoleId: '77777777-7777-4777-8777-777777777777',
       scopeVendorId: SCOPE,
     };
     const repo = (rows: unknown) => ({
@@ -359,7 +359,7 @@ describe('Phase1A.2 — auth sessionBinding carries the scope', () => {
       {
         findOne: () =>
           Promise.resolve({
-            id: 'role-1',
+            id: '77777777-7777-4777-8777-777777777777',
             name: opts.roleName ?? 'vendor_receptionist',
             permissions: ROLE_PERMS,
           }),

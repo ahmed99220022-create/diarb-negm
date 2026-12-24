@@ -191,7 +191,10 @@ function makeService(opts: { teamPerms?: string[] | null } = {}) {
         Promise.resolve(usersById[o?.where?.id ?? ''] ?? null),
     } as never,
     {} as never,
-    {} as never,
+    {
+      create: (x: Record<string, unknown>) => x,
+      save: (x: Record<string, unknown>) => Promise.resolve(x),
+    } as never,
     {} as never,
     {} as never,
     {} as never,

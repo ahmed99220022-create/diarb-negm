@@ -160,12 +160,14 @@ describe('حساب التاجر — الاسترداد الجزئي مرة وا�
       refunds: {
         createQueryBuilder: jest.fn(() => {
           type Qb = {
+            select: () => Qb;
             where: () => Qb;
             andWhere: () => Qb;
             orderBy: () => Qb;
             getMany: () => Promise<Array<Record<string, unknown>>>;
           };
           const qb: Qb = {
+            select: () => qb,
             where: () => qb,
             andWhere: () => qb,
             orderBy: () => qb,

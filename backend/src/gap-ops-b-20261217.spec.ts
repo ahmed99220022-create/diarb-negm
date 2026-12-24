@@ -44,6 +44,7 @@ type Qb = {
   where?(...args: unknown[]): Qb;
   andWhere?(...args: unknown[]): Qb;
   orderBy?(...args: unknown[]): Qb;
+  take?(...args: unknown[]): Qb;
   update?(...args: unknown[]): Qb;
   set?(...args: unknown[]): Qb;
   getMany?(): Promise<Row[]>;
@@ -565,6 +566,8 @@ describe('5) sweepStaleOrders CAS stamp', () => {
     const candidatesQb: Qb = {
       where: () => candidatesQb,
       andWhere: () => candidatesQb,
+      orderBy: () => candidatesQb,
+      take: () => candidatesQb,
       getMany: () => Promise.resolve([order]),
     };
     const stampQb: Qb = {

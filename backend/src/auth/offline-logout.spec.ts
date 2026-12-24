@@ -622,6 +622,7 @@ describe('frontend behavioural: restart offline / reconnect / account switch (VM
     vm.createContext(sandbox);
     const code = [
       'var __dnRefreshTimer = null; var __dnGetCache = {}; var __dnRefreshPromise = null;',
+      slice('function dnApiHeaders', '/* PWA P2-5'),
       slice('var __dnAccessToken', 'function dnScheduleRefresh'),
       slice('function dnScheduleRefresh', 'function dnShowSessions'),
       slice('function api(path', 'function apiGet'),

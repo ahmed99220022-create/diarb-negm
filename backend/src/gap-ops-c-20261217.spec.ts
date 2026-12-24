@@ -348,9 +348,17 @@ describe('gap2: setVendorActive cannot bypass vendor approval', () => {
 // ---------------------------------------------------------------- 3
 function taskSvc(row: Row, staff: boolean) {
   const svc = Object.create(OpsService.prototype) as Svc;
+  const stored: Row = { ...row };
   svc.tasks = {
-    findOne: () => Promise.resolve({ ...row }),
+    findOne: () => Promise.resolve({ ...stored }),
     save: jest.fn((x: Row) => Promise.resolve(x)),
+    // updateTask now CAS-updates on updatedAt instead of save().
+    update: jest.fn((where: Row, patch: Row) => {
+      if (where.updatedAt !== stored.updatedAt)
+        return Promise.resolve({ affected: 0 });
+      Object.assign(stored, patch);
+      return Promise.resolve({ affected: 1 });
+    }),
   };
   svc.hasPerm = () => Promise.resolve(staff);
   svc.users = {

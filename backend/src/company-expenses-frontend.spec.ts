@@ -33,6 +33,7 @@ interface ExpensesSandbox {
   console: Console;
   escJs: (s: unknown) => string;
   esc: (s: unknown) => string;
+  escU: (s: unknown) => string;
   egp: (n: unknown) => string;
   fmt: (n: unknown) => string;
   dateISO: () => string;
@@ -70,6 +71,14 @@ function runExpenses(canManage: boolean, data: unknown): string {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;'),
+    escU: (s: unknown) =>
+      '<bdi data-no-i18n data-user-content>' +
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;') +
+      '</bdi>',
     egp: (n: unknown) => `${Number(n || 0)} ج.م`,
     fmt: (n: unknown) => String(Number(n || 0)),
     dateISO: () => '2026-12-08',

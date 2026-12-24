@@ -45,6 +45,7 @@ type Qb = {
   where?(...args: unknown[]): Qb;
   andWhere?(...args: unknown[]): Qb;
   orderBy?(...args: unknown[]): Qb;
+  take?(...args: unknown[]): Qb;
   update?(...args: unknown[]): Qb;
   set?(...args: unknown[]): Qb;
   getMany?(): Promise<Row[]>;
@@ -312,11 +313,19 @@ describe('1) extra emergency slot: one patient only', () => {
       }),
     };
     const rows = [expired, next];
+    const waitlistQb: Qb = {
+      where: () => waitlistQb,
+      andWhere: () => waitlistQb,
+      orderBy: () => waitlistQb,
+      take: () => waitlistQb,
+      getMany: () => Promise.resolve(rows),
+    };
     svc.bookings = {
       find: () => Promise.resolve(rows),
       findOne: ({ where }: Query) =>
         Promise.resolve(rows.find((r) => r.id === where?.id) ?? null),
       update: jest.fn(() => Promise.resolve({ affected: 1 })),
+      createQueryBuilder: () => waitlistQb,
     };
     svc.resources = { findOne: () => Promise.resolve(doctor()) };
     svc.ds = {

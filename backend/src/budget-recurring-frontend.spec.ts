@@ -26,6 +26,7 @@ type RecurringSandbox = {
   console: Console;
   escJs: (s: string | number | null | undefined) => string;
   esc: (s: string | number | null | undefined) => string;
+  escU: (s: string | number | null | undefined) => string;
   egp: (n: number | null | undefined) => string;
   fmt: (n: number | null | undefined) => string;
   canNow: (domain: string, action: string) => boolean;
@@ -61,6 +62,14 @@ function runRecurring(canManage: boolean) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;'),
+    escU: (s: string | number | null | undefined) =>
+      '<bdi data-no-i18n data-user-content>' +
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;') +
+      '</bdi>',
     egp: (n: number | null | undefined) => `${Number(n || 0)} ج.م`,
     fmt: (n: number | null | undefined) => String(Number(n || 0)),
     // manage يضمّ القراءة (نفس serverCan): الإدارة ترى r و m معًا.

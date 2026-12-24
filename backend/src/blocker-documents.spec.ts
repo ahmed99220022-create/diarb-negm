@@ -37,6 +37,7 @@ interface MockOpsService {
   docs: {
     create: (x: SavedDoc) => SavedDoc;
     save: (x: SavedDoc) => Promise<SavedDoc>;
+    find: () => Promise<SavedDoc[]>;
   };
   verificationFor: () => Promise<{ status: string }>;
   verifs: {
@@ -57,6 +58,7 @@ function makeSvc(): { svc: MockOpsService; saved: SavedDoc[] } {
     });
   svc.team = { findOne: () => Promise.resolve(null) };
   svc.docs = {
+    find: () => Promise.resolve([...saved]),
     create: (x: SavedDoc) => x,
     save: (x: SavedDoc) => {
       saved.push(x);

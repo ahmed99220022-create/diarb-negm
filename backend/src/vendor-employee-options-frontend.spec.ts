@@ -104,6 +104,7 @@ type I1State = {
 };
 type EnvDefaults = {
   esc: (s: unknown) => string;
+  escU: (s: unknown) => string;
   escJs: (s: unknown) => string;
   icon: () => string;
   toast: (msg: string, err?: boolean) => void;
@@ -251,6 +252,8 @@ function makeEnv(
   const els: Record<string, El> = overrides.els || {};
   const defaults: EnvDefaults = {
     esc,
+    escU: (s: unknown) =>
+      '<bdi data-no-i18n data-user-content>' + esc(s) + '</bdi>',
     escJs,
     icon: () => '<svg></svg>',
     toast: (msg: string, err?: boolean) => {

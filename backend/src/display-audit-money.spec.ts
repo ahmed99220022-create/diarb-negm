@@ -13,7 +13,7 @@ const __dnPickContentSrc =
   "function dnPickContent(ar, en){ return ar || en || ''; }";
 function evalFactory<T>(params: string[], body: string): T {
   return vm.runInNewContext(
-    `(function(${params.join(',')}){ ${__escJsSrc}\n${__dnPickContentSrc}\n${body} })`,
+    `(function(${params.join(',')}){ ${__escJsSrc}\nfunction escU(s){ return '<bdi data-no-i18n data-user-content>'+esc(s)+'</bdi>'; }\n${__dnPickContentSrc}\n${body} })`,
     {},
   ) as T;
 }

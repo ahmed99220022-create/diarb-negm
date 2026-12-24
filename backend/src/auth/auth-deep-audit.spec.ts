@@ -286,9 +286,9 @@ describe('HIGH staff permission provenance', () => {
   });
 
   it('custom role explicitly granting orders.view (unscoped) may read all; without the code may not', async () => {
-    const role = { id: 'r1', name: 'reception', permissions: ['orders.view'] };
+    const role = { id: '77777777-7777-4777-8777-777777777774', name: 'reception', permissions: ['orders.view'] };
     const ds = dsStub(
-      [baseUser({ customRoleId: 'r1' })],
+      [baseUser({ customRoleId: '77777777-7777-4777-8777-777777777774' })],
       [role],
       [{ id: 'e1', userId: 'u1', accountStatus: 'active' }],
     );
@@ -305,8 +305,8 @@ describe('HIGH staff permission provenance', () => {
 
   it('customRoleId pointing at the seeded admin base role grants no wildcard', async () => {
     const ds = dsStub(
-      [baseUser({ customRoleId: 'r-admin', scopeVendorId: 'vendor-9' })],
-      [{ id: 'r-admin', name: 'admin', permissions: ['*'] }],
+      [baseUser({ customRoleId: '77777777-7777-4777-8777-777777777775', scopeVendorId: 'vendor-9' })],
+      [{ id: '77777777-7777-4777-8777-777777777775', name: 'admin', permissions: ['*'] }],
     );
     const eff = await effectivePermissions(ds, { id: 'u1' } as never);
     expect(eff.permissions).not.toContain('*');

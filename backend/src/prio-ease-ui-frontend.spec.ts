@@ -74,15 +74,19 @@ describe('F3 — multi-vendor pay checklist (display only)', () => {
   if (!m) throw new Error('dnPayChecklistHTML not found');
   const egp = (n: number) => `${n} ج.م`;
   const esc = (s: string) => String(s);
+  const escU = (s: string) =>
+    '<bdi data-no-i18n data-user-content>' + esc(s) + '</bdi>';
   type PayItem = { name: string; total: number; state: string };
   const factory = vm.compileFunction(`${m[0]}; return dnPayChecklistHTML;`, [
     'egp',
     'esc',
+    'escU',
   ]) as unknown as (
     egpFn: (n: number) => string,
     escFn: (s: string) => string,
+    escUFn: (s: string) => string,
   ) => (list: PayItem[]) => string;
-  const dnPayChecklistHTML = factory(egp, esc);
+  const dnPayChecklistHTML = factory(egp, esc, escU);
 
   it('counts done and remaining amount from existing paid state', () => {
     const out = dnPayChecklistHTML([

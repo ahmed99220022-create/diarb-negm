@@ -15,6 +15,7 @@ import {
   Booking,
   Category,
   Notification,
+  OptionToggle,
   Order,
   PlanPriceHistory,
   RefundRequest,
@@ -168,6 +169,9 @@ function makeService(opts: { tryLocked: boolean; vendor: VendorRow }) {
           ]),
       },
     ],
+    // Platform-veto check (assertOwnerOrGranted) reads toggles on mgr;
+    // no toggles = no veto.
+    [OptionToggle, { find: () => Promise.resolve([]) }],
     [Subscription, empty],
     [SubscriptionPlan, empty],
     [SubscriptionPayment, empty],

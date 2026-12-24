@@ -91,6 +91,8 @@ function makeSandbox() {
     __w6confirmRegistry: {},
     bizOf: () => null,
     esc: (s: string | number | null | undefined) => String(s ?? ''),
+    escU: (s: string | number | null | undefined) =>
+      '<bdi data-no-i18n data-user-content>' + String(s ?? '') + '</bdi>',
     icon: () => '',
     openModal: (html: string) => {
       calls.modals.push(html);

@@ -22,6 +22,8 @@ const esc = (s: string | number | null | undefined) =>
   String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;');
+const escU = (s: string | number | null | undefined) =>
+  '<bdi data-no-i18n data-user-content>' + esc(s) + '</bdi>';
 const egp = (n: unknown) => Number(n || 0).toFixed(2) + ' ج.م';
 
 describe('13/14 calm section colors (indigo/neutral, no saturated tile)', () => {
@@ -55,6 +57,7 @@ describe('13 doctors booking transaction identity', () => {
       console,
       DOC,
       esc,
+      escU,
       egp,
       doctorOf: (id: string) =>
         id === 'd1'
@@ -117,6 +120,7 @@ describe('15 states identity + no duplicate notices', () => {
     const ctx = vm.createContext({
       console,
       esc,
+      escU,
       view: { page: 'state', state },
       icon: (n: string) => '<svg data-icon="' + n + '"></svg>',
       window: {},
@@ -187,6 +191,7 @@ describe('16 CUS-085 full vs partial + CUS-086 receipt identity', () => {
       console,
       egp,
       esc,
+      escU,
       dnPick: (ar: string) => ar,
       dnPickContent: (ar: string) => ar,
     });
@@ -264,6 +269,7 @@ describe('17 CUS-088 wallet transactions identity', () => {
     const ctx = vm.createContext({
       console,
       esc,
+      escU,
       egp,
       w3FmtCairo: (d: string) => d,
     }) as unknown as { dnWalletTxHTML: (w: Wallet) => string };

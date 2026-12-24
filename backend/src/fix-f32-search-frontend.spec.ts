@@ -93,6 +93,12 @@ function baseSandbox(extra: Record<string, unknown> = {}) {
             typeof s === 'boolean'
           ? String(s)
           : '',
+    escU: (s: unknown) =>
+      '<bdi data-no-i18n data-user-content>' +
+      (typeof s === 'string' || typeof s === 'number' || typeof s === 'boolean'
+        ? String(s)
+        : '') +
+      '</bdi>',
     fmt: (n: unknown) => String(n),
     egp: (n: unknown) => String(n),
     w3FmtCairo: (t: unknown) => String(t),

@@ -36,7 +36,7 @@ function mockDs(): DataSource {
     id: 'u-staff',
     status: 'active',
     role: 'customer',
-    customRoleId: 'role-1',
+    customRoleId: '77777777-7777-4777-8777-777777777777',
     scopeVendorId: SCOPE,
   };
   const vendors: Record<string, Row> = {
@@ -59,8 +59,8 @@ function mockDs(): DataSource {
       find: () => Promise.resolve([]),
       findOne: (q) =>
         Promise.resolve(
-          q?.where?.id === 'role-1'
-            ? { id: 'role-1', name: 'scoped_role', permissions: ROLE_PERMS }
+          q?.where?.id === '77777777-7777-4777-8777-777777777777'
+            ? { id: '77777777-7777-4777-8777-777777777777', name: 'scoped_role', permissions: ROLE_PERMS }
             : null,
         ),
     },

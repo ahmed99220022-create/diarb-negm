@@ -51,7 +51,7 @@ function mockDs(opts: { scoped?: boolean; perms?: string[] } = {}) {
     id: 'u-staff',
     status: 'active',
     role: 'customer',
-    customRoleId: 'role-1',
+    customRoleId: '77777777-7777-4777-8777-777777777777',
     scopeVendorId: scoped ? SCOPE : null,
   };
   const vendors: Record<string, { id: string; ownerId: string }> = {
@@ -75,9 +75,9 @@ function mockDs(opts: { scoped?: boolean; perms?: string[] } = {}) {
       find: () => Promise.resolve([]),
       findOne: (q) =>
         Promise.resolve(
-          q?.where?.id === 'role-1'
+          q?.where?.id === '77777777-7777-4777-8777-777777777777'
             ? {
-                id: 'role-1',
+                id: '77777777-7777-4777-8777-777777777777',
                 name: 'scoped-role',
                 permissions: opts.perms ?? ROLE_PERMS,
               }

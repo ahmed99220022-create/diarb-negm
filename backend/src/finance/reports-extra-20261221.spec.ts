@@ -57,18 +57,36 @@ function qbRepo(rows: Row[]) {
   return {
     ...repo(rows),
     createQueryBuilder: jest.fn(() => {
+      const params: Record<string, unknown> = {};
       const qb: Record<string, unknown> = {};
-      for (const m of [
-        'where',
-        'andWhere',
-        'orderBy',
-        'addOrderBy',
-        'leftJoin',
-        'take',
-        'skip',
-      ])
+      for (const m of ['select', 'orderBy', 'addOrderBy', 'leftJoin', 'take', 'skip'])
         qb[m] = () => qb;
-      qb.getMany = () => Promise.resolve(rows);
+      for (const m of ['where', 'andWhere'])
+        qb[m] = (_sql: string, p?: Record<string, unknown>) => {
+          Object.assign(params, p ?? {});
+          return qb;
+        };
+      qb.getMany = () =>
+        Promise.resolve(
+          rows.filter((r) => {
+            const at = r.reviewedAt ?? r.createdAt;
+            const atMs =
+              at instanceof Date
+                ? at.getTime()
+                : typeof at === 'string'
+                  ? Date.parse(at)
+                  : NaN;
+            return (
+              (!Array.isArray(params.st) ||
+                (params.st as unknown[]).includes(r.status)) &&
+              (!Array.isArray(params.vids) ||
+                (params.vids as unknown[]).includes(r.vendorId)) &&
+              (!(params.start instanceof Date) ||
+                atMs >= params.start.getTime()) &&
+              (!(params.end instanceof Date) || atMs <= params.end.getTime())
+            );
+          }),
+        );
       return qb;
     }),
   };

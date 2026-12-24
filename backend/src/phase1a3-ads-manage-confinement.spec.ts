@@ -60,21 +60,21 @@ const ACTORS: Record<string, Actor> = {
   unscopedGranted: {
     id: 'u-staff-ads',
     role: 'customer',
-    customRoleId: 'role-ads',
+    customRoleId: '77777777-7777-4777-8777-777777777771',
     scopeVendorId: null,
     rolePerms: ['ads.manage', 'ads.delete', 'ads.view'],
   },
   unscopedNoPerm: {
     id: 'u-staff-none',
     role: 'customer',
-    customRoleId: 'role-none',
+    customRoleId: '77777777-7777-4777-8777-777777777772',
     scopeVendorId: null,
     rolePerms: ['orders.view'],
   },
   scopedAds: {
     id: 'u-scoped',
     role: 'vendor',
-    customRoleId: 'role-scoped',
+    customRoleId: '77777777-7777-4777-8777-777777777773',
     scopeVendorId: SCOPE,
     rolePerms: [
       'ads.manage',

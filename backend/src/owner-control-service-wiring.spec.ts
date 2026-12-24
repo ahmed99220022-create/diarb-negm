@@ -32,6 +32,7 @@ type Em = {
   findOne?: (e: { name: string }) => Promise<unknown>;
   find?: () => Promise<unknown>;
   delete?: jest.MockedFunction<() => Promise<unknown>>;
+  update?: jest.MockedFunction<() => Promise<unknown>>;
   query?: jest.MockedFunction<() => Promise<unknown>>;
   save?: jest.MockedFunction<(x: Row) => Promise<unknown>>;
   create?: (e: unknown, x: Row) => unknown;
@@ -67,7 +68,7 @@ function mockDs(actor: Actor, extra: Record<string, unknown> = {}): Ds {
     id: EMP,
     status: 'active',
     role: actor === 'owner' ? 'admin' : 'customer',
-    customRoleId: actor === 'delegate' || actor === 'scoped' ? 'role-1' : null,
+    customRoleId: actor === 'delegate' || actor === 'scoped' ? '77777777-7777-4777-8777-777777777777' : null,
     scopeVendorId: actor === 'scoped' ? A : null,
   };
   const repos: Record<string, RepoStub> = {
@@ -95,9 +96,9 @@ function mockDs(actor: Actor, extra: Record<string, unknown> = {}): Ds {
       find: () => Promise.resolve([]),
       findOne: (q?: RepoQuery) =>
         Promise.resolve(
-          q?.where?.id === 'role-1'
+          q?.where?.id === '77777777-7777-4777-8777-777777777777'
             ? {
-                id: 'role-1',
+                id: '77777777-7777-4777-8777-777777777777',
                 name: 'platform-staff',
                 permissions: [
                   ...OWN_CODES,
@@ -208,6 +209,7 @@ function commerce(
                 : null,
             ),
           find: () => Promise.resolve([]),
+          update: jest.fn(() => Promise.resolve({ affected: 0 })),
           delete: jest.fn(() => Promise.resolve({})),
           query: jest.fn(() => Promise.resolve([])),
           save: jest.fn((x: Row) => Promise.resolve(x)),
@@ -275,6 +277,7 @@ function commerce(
         deliveryCodeAttempts: 5,
       }),
     remove: jest.fn(() => Promise.resolve(undefined)),
+    delete: jest.fn(() => Promise.resolve({ affected: 1 })),
     save: jest.fn((x: Row) => Promise.resolve(x)),
     update: jest.fn(() => Promise.resolve({ affected: 1 })),
   };
@@ -634,6 +637,8 @@ describe('ads review/update/delete: team grant on ad vendor only', () => {
       | 'adPayments'
       | 'adReceipts'
       | 'vendors'
+      | 'categories'
+      | 'users'
       | 'isFreeListing'
       | 'log'
       | 'notify'
@@ -643,6 +648,8 @@ describe('ads review/update/delete: team grant on ad vendor only', () => {
       adPayments: RepoStub;
       adReceipts: RepoStub;
       vendors: RepoStub;
+      categories: RepoStub;
+      users: RepoStub;
       isFreeListing: () => Promise<boolean>;
       log: () => Promise<undefined>;
       notify: () => Promise<undefined>;
@@ -680,6 +687,13 @@ describe('ads review/update/delete: team grant on ad vendor only', () => {
             ? { id: q.where.id, ownerId: 'u-owner', nameAr: 'نشاط' }
             : null,
         ),
+    };
+    s.categories = {
+      find: () => Promise.resolve([]),
+      findOne: () => Promise.resolve(null),
+    };
+    s.users = {
+      findOne: () => Promise.resolve({ id: 'u-other', fullName: 'صاحب الإعلان' }),
     };
     s.isFreeListing = () => Promise.resolve(true);
     s.log = () => Promise.resolve(undefined);

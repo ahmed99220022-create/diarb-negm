@@ -71,6 +71,7 @@ function qbRepo(rows: Row[]) {
     createQueryBuilder: jest.fn(() => {
       const params: Record<string, unknown> = {};
       type Qb = {
+        select: () => Qb;
         leftJoin: () => Qb;
         orderBy: () => Qb;
         take: () => Qb;
@@ -80,6 +81,7 @@ function qbRepo(rows: Row[]) {
         getMany: () => Promise<Row[]>;
       };
       const qb: Qb = {
+        select: () => qb,
         leftJoin: () => qb,
         orderBy: () => qb,
         take: () => qb,
@@ -94,15 +96,31 @@ function qbRepo(rows: Row[]) {
         },
         getMany: () =>
           Promise.resolve(
-            rows.filter(
-              (r) =>
+            rows.filter((r) => {
+              // approvedRefundMap pushes status/vendor/date into SQL.
+              const at = r.reviewedAt ?? r.createdAt;
+              const atMs =
+                at instanceof Date
+                  ? at.getTime()
+                  : typeof at === 'string'
+                    ? Date.parse(at)
+                    : NaN;
+              return (
                 (!params.from ||
                   (typeof r.date === 'string' ? r.date : '') >=
                     (params.from as string)) &&
                 (!params.to ||
                   (typeof r.date === 'string' ? r.date : '') <=
-                    (params.to as string)),
-            ),
+                    (params.to as string)) &&
+                (!Array.isArray(params.st) ||
+                  (params.st as unknown[]).includes(r.status)) &&
+                (!Array.isArray(params.vids) ||
+                  (params.vids as unknown[]).includes(r.vendorId)) &&
+                (!(params.start instanceof Date) ||
+                  atMs >= params.start.getTime()) &&
+                (!(params.end instanceof Date) || atMs <= params.end.getTime())
+              );
+            }),
           ),
       };
       return qb;
