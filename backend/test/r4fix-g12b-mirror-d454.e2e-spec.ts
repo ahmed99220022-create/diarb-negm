@@ -290,6 +290,21 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
   });
 
   it('بقية G12b: مهمة منصة داخلية للموظف-الفريق لا تُمسخ لصاحب نشاطه', async () => {
+    // Internal tasks are platform-team only: the vendor employee must
+    // also hold a platform tasks.manage grant to be assignable.
+    const role = await req('POST', '/admin/roles', admin, {
+      name: `g12b-tasks-${Date.now()}`,
+      description: 'g12b task assignee probe',
+      permissions: ['tasks.manage', 'notifications.view'],
+    });
+    expect([200, 201]).toContain(role.status);
+    const asg = await req(
+      'POST',
+      `/admin/users/${employee.id}/assign-role`,
+      admin,
+      { customRoleId: role.body.id },
+    );
+    expect([200, 201]).toContain(asg.status);
     const before = await snapshot(accounts);
     const t = await req('POST', '/tasks', admin, {
       sourceType: 'ops_issue',

@@ -219,7 +219,11 @@ async function makePaidOrder(
 async function makeFieldBooking(customer: string) {
   const resources = await get('/resources?type=field');
   expect(resources.status).toBe(200);
-  const field = (resources.body as unknown as ApiBody[])[0];
+  // Demo field resources come first and offer InstaPay only; the
+  // seeded ملعب النجوم vendor accepts vodafone_cash.
+  const field = (resources.body as unknown as ApiBody[]).find(
+    (r) => r.nameAr === 'ملعب النجوم الخماسي',
+  )!;
   expect(field).toBeTruthy();
   const days = 100 + Math.floor(Math.random() * 50);
   const date = new Date(Date.now() + days * 86400000)
@@ -657,40 +661,65 @@ describe('Finish-line — notifications audit', () => {
 
   it('(j) internal task assigned + re-assigned: the assignee hears it both times', async () => {
     const admin = await ownerToken();
-    const vTok = await vendorToken();
-    const users = await req('GET', '/admin/users', admin);
-    expect(users.status).toBe(200);
-    const vendorUser = must(
-      (users.body as unknown as ApiBody[]).find(
-        (u: ApiBody) => u.phone === '01000000001',
-      ),
-      'vendorUser',
-    );
-    const courierUser = must(
-      (users.body as unknown as ApiBody[]).find(
-        (u: ApiBody) => u.phone === '01000000004',
-      ),
-      'courierUser',
-    );
-    expect(vendorUser).toBeTruthy();
-    expect(courierUser).toBeTruthy();
+    // Internal tasks go to platform-team members only (assertTask-
+    // Assignee) — seed vendor/courier accounts are refused by design,
+    // so the assignees are real platform employees.
+    const mkStaff = async (tag: string) => {
+      const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
+      const created = await req('POST', '/admin/employees/with-user', admin, {
+        phone,
+        fullName: `موظف مهام اختبار ${tag}`,
+        jobTitle: 'موظف اختبار',
+      });
+      expect(created.status).toBe(201);
+      const userId = String(
+        created.body.employee?.userId ?? created.body.userId,
+      );
+      const login = await req('POST', '/auth/login', undefined, {
+        phone,
+        password: created.body.tempPassword,
+      });
+      expect([200, 201]).toContain(login.status);
+      const changed = await req(
+        'POST',
+        '/auth/change-password',
+        login.body.token,
+        {
+          currentPassword: created.body.tempPassword,
+          newPassword: 'EmpPass2026!',
+        },
+      );
+      expect([200, 201]).toContain(changed.status);
+      const relogin = await req('POST', '/auth/login', undefined, {
+        phone,
+        password: 'EmpPass2026!',
+      });
+      expect([200, 201]).toContain(relogin.status);
+      return { id: userId, token: relogin.body.token as string };
+    };
+    const staffA = await mkStaff('أول');
+    const staffB = await mkStaff('ثان');
     const t = await req('POST', '/tasks', admin, {
       sourceType: 'ops_issue',
       titleAr: 'مهمة اختبار إشعارات',
-      assigneeId: vendorUser.id,
+      assigneeId: staffA.id,
     });
     expect([200, 201]).toContain(t.status);
     expect(t.body.id).toBeTruthy();
     expect(
-      findNote(await bell(vTok), 'taskId', t.body.id, 'مهمة جديدة مسندة إليك'),
+      findNote(
+        await bell(staffA.token),
+        'taskId',
+        t.body.id,
+        'مهمة جديدة مسندة إليك',
+      ),
     ).toBeTruthy();
     const re = await req('PATCH', `/tasks/${t.body.id}`, admin, {
-      assigneeId: courierUser.id,
+      assigneeId: staffB.id,
     });
     expect([200, 201]).toContain(re.status);
-    const courier = await courierToken();
     expect(
-      findNote(await bell(courier), 'taskId', t.body.id, 'مهمة مسندة إليك'),
+      findNote(await bell(staffB.token), 'taskId', t.body.id, 'مهمة مسندة إليك'),
     ).toBeTruthy();
   });
 
