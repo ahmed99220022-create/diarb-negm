@@ -944,8 +944,9 @@ export function auditMigrationSql(rawSql: string): MigrationAudit {
     const sliced = /\bSLICE\b/i.test(foreachMatch[0]);
     if (foreachMatch[3]) {
       // Only assignments BEFORE the loop count (probe N30); latest wins.
+      const loopPos = foreachMatch.index;
       const prior = (arrayVars.get(foreachMatch[3].toLowerCase()) ?? [])
-        .filter((a) => a.pos < foreachMatch.index)
+        .filter((a) => a.pos < loopPos)
         .sort((a, b) => b.pos - a.pos)[0];
       names = prior ? prior.names : [];
       afterArray = foreachMatch.index + foreachMatch[0].length;
