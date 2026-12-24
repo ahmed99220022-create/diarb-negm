@@ -39,11 +39,11 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   [['cars','السيارات والمركبات'],['estate','العقارات']].forEach(function(c){
     if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
   });
-  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01055501987',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
+  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01055501987',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
   biz('b-r5-sale','cars','معرض سيارات تجريبي',{carsKind:'used'});
   biz('b-r5-rent','cars','مكتب تأجير تجريبي',{carsKind:'rental'});
-  w.S.products.push({id:'p-r5-car',biz:'b-r5-sale',name:'عربية مستعملة تجريبية موديل 2020',price:450000,stock:1,desc:'عربية بحالة ممتازة'});
-  w.S.products.push({id:'p-r5-rent',biz:'b-r5-rent',name:'عربية للإيجار تجريبية',price:800,stock:1,desc:'إيجار باليوم'});
+  w.S.products.push({id:'p-r5-car',biz:'b-r5-sale',name:'عربية مستعملة تجريبية موديل 2020',price:450000,stock:1,desc:'عربية بحالة ممتازة',reviewStatus:'approved'});
+  w.S.products.push({id:'p-r5-rent',biz:'b-r5-rent',name:'عربية للإيجار تجريبية',price:800,stock:1,desc:'إيجار باليوم',reviewStatus:'approved'});
   w.W3.resources=(w.W3.resources||[]).concat([{id:'res-r5-car',type:'rental',vendorId:'b-r5-rent',nameAr:'عربية إيجار تجريبية',pricePerUnit:800}]);
   w.S.listings=(w.S.listings||[]).filter(function(l){return l.serverAdId!=='ad-r5';});
   w.S.adCampaigns=(w.S.adCampaigns||[]).concat([{id:'ad-r5',biz:'',cat:'estate',kind:'listing',status:'active',title:'شقة تجريبية 120م في وسط البلد',type:'شقة للبيع',itemPrice:900000,sizeSqm:120,zone:'وسط البلد',description:'وصف الشقة التجريبية',features:'تشطيب سوبر لوكس',contactPhone:'01055501987',ownerName:'معلن تجريبي'}]);

@@ -26,9 +26,9 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   w.S.account={customerId:'cu-r5',name:'عميل تجريبي',status:'active',email:'cu@x.test'};
   if(!w.S.cats.some(function(x){return x.id==='outings';})) w.S.cats.push({id:'outings',name:'الخروجات والألعاب',icon:'games',color:'#6d5ba8',enabled:true});
   if(!w.S.cats.some(function(x){return x.id==='food';})) w.S.cats.push({id:'food',name:'المطاعم',icon:'food',color:'#c0392b',enabled:true});
-  w.S.businesses.push({id:'b-r5-out',cat:'outings',name:'ملاهي تجريبية',active:true,area:'ديرب نجم',hours:'10-23',desc:'ملاهي أطفال تجريبية',phone:'01000000000',rating:4.7,ratingCount:9,
+  w.S.businesses.push({id:'b-r5-out',cat:'outings',name:'ملاهي تجريبية',active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'10-23',desc:'ملاهي أطفال تجريبية',phone:'01000000000',rating:4.7,ratingCount:9,
     paymentMode:'split_cash',depositAmount:50,paymentMethods:['instapay','cash_on_delivery'],enabledPaymentMethods:['instapay','cash_on_delivery']});
-  w.S.products.push({id:'p-r5-out',biz:'b-r5-out',name:'حجز ملاهي تجريبي — ساعة',price:120,stock:10,desc:'حجز ساعة'});
+  w.S.products.push({id:'p-r5-out',biz:'b-r5-out',name:'حجز ملاهي تجريبي — ساعة',price:120,stock:10,desc:'حجز ساعة',reviewStatus:'approved'});
   w.S.outings=w.S.outings||{};
   w.S.outings['b-r5-out']={subtype:'kids_play',dayPrice:120,nightPrice:180,nightFrom:18,openHour:10,closeHour:23,disabledSlots:[]};
   /* split vendor through the real mapper (cus-085) */
@@ -38,7 +38,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     paymentMethods:['instapay','cash_on_delivery'],enabledPaymentMethods:['instapay','cash_on_delivery'],
     paymentDetails:{instapay:'01000000000'}});
   var sb=w.bizOf('b-r5-split'); if(sb && !sb.cat) sb.cat='food';
-  w.S.products.push({id:'p-r5-meal',biz:'b-r5-split',name:'وجبة تجريبية',price:100,stock:9,desc:'وجبة'});
+  w.S.products.push({id:'p-r5-meal',biz:'b-r5-split',name:'وجبة تجريبية',price:100,stock:9,desc:'وجبة',reviewStatus:'approved'});
   w.guardCustomerAction=function(){return false;};
   w.w3RefreshSoon=function(){}; w.w3SyncOutingsPrices=function(){}; w.w3SyncFieldPrices=function(){};
   w.addEventListener('error',function(e){log('window-error',false,String(e.message||e.error||e));});

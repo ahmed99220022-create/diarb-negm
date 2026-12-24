@@ -30,10 +30,10 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     return h.querySelector('ol').getAttribute('aria-label')==='خطوات إتمام الطلب';})());
   /* integration: synthetic orderable (food) product page shows step 0;
      a no-pay (estate) product page shows no stepper */
-  w.S.businesses.push({id:'b-harness-food',cat:'food',name:'مطعم اختبار',active:true,area:'ديرب نجم',hours:'',desc:'',phone:'—'});
-  w.S.businesses.push({id:'b-harness-estate',cat:'estate',name:'مكتب اختبار',active:true,area:'ديرب نجم',hours:'',desc:'',phone:'—'});
-  w.S.products.push({id:'p-harness-food',biz:'b-harness-food',name:'منتج اختبار',price:50,stock:5,desc:'وصف'});
-  w.S.products.push({id:'p-harness-estate',biz:'b-harness-estate',name:'شقة اختبار',price:1000,stock:1,desc:'وصف'});
+  w.S.businesses.push({id:'b-harness-food',cat:'food',name:'مطعم اختبار',active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'',desc:'',phone:'—'});
+  w.S.businesses.push({id:'b-harness-estate',cat:'estate',name:'مكتب اختبار',active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'',desc:'',phone:'—'});
+  w.S.products.push({id:'p-harness-food',biz:'b-harness-food',name:'منتج اختبار',price:50,stock:5,desc:'وصف',reviewStatus:'approved'});
+  w.S.products.push({id:'p-harness-estate',biz:'b-harness-estate',name:'شقة اختبار',price:1000,stock:1,desc:'وصف',reviewStatus:'approved'});
   w.goProduct('p-harness-food'); await sleep(300);
   var steps=d.querySelector('#app .dn-checkout-steps');
   log('product-page-stepper-ar', !!steps&&steps.querySelectorAll('.track-step').length===4

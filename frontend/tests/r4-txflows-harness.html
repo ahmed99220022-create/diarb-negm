@@ -16,15 +16,15 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   [['cars','السيارات والمركبات'],['edu','التعليم'],['outings','الخروجات والألعاب'],['estate','العقارات']].forEach(function(c){
     if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
   });
-  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
+  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
   biz('b-r4-work','cars','مركز صيانة تجريبي',{carsKind:'workshop'});
   biz('b-r4-rent','cars','مكتب تأجير تجريبي',{carsKind:'rental'});
   biz('b-r4-edu','edu','مركز تعليم تجريبي');
   biz('b-r4-out','outings','ملاهي تجريبية');
-  w.S.products.push({id:'p-r4-batt',biz:'b-r4-work',name:'بطارية تجريبية',price:3200,stock:8,desc:'بطارية بضمان'});
-  w.S.products.push({id:'p-r4-rent',biz:'b-r4-rent',name:'عربية للإيجار تجريبية',price:800,stock:1,desc:'إيجار باليوم'});
-  w.S.products.push({id:'p-r4-edu',biz:'b-r4-edu',name:'رياضيات تجريبية',price:100,stock:99,desc:'حصة رياضيات'});
-  w.S.products.push({id:'p-r4-out',biz:'b-r4-out',name:'حجز ملاهي تجريبي — ساعة',price:120,stock:10,desc:'حجز ساعة'});
+  w.S.products.push({id:'p-r4-batt',biz:'b-r4-work',name:'بطارية تجريبية',price:3200,stock:8,desc:'بطارية بضمان',reviewStatus:'approved'});
+  w.S.products.push({id:'p-r4-rent',biz:'b-r4-rent',name:'عربية للإيجار تجريبية',price:800,stock:1,desc:'إيجار باليوم',reviewStatus:'approved'});
+  w.S.products.push({id:'p-r4-edu',biz:'b-r4-edu',name:'رياضيات تجريبية',price:100,stock:99,desc:'حصة رياضيات',reviewStatus:'approved'});
+  w.S.products.push({id:'p-r4-out',biz:'b-r4-out',name:'حجز ملاهي تجريبي — ساعة',price:120,stock:10,desc:'حجز ساعة',reviewStatus:'approved'});
   w.S.outings=w.S.outings||{};
   w.S.outings['b-r4-out']={subtype:'kids_play',dayPrice:120,nightPrice:180,nightFrom:18,openHour:10,closeHour:23,disabledSlots:[]};
   w.W3.resources=(w.W3.resources||[]).concat([{id:'res-r4-car',type:'rental',vendorId:'b-r4-rent',nameAr:'عربية إيجار تجريبية',pricePerUnit:800}]);

@@ -15,7 +15,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   [['doctors','الأطباء والعيادات'],['cars','السيارات'],['edu','التعليم'],['gov','الخدمات الحكومية والمجتمعية'],['outings','الخروجات والألعاب'],['food','المطاعم']].forEach(function(c){
     if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
   });
-  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
+  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
   biz('b-r3-doc','doctors','عيادة تجريبية');
   biz('b-r3-edu','edu','مركز تعليم تجريبي');
   biz('b-r3-gov','gov','جهة حكومية تجريبية');
@@ -25,8 +25,8 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   var today=w.cairoToday(0);
   w.S.doctors=w.S.doctors||[];
   w.S.doctors.push({id:'doc-r3',biz:'b-r3-doc',name:'د. تجريبي',spec:'باطنة',fee:200,slots:[{from:10,to:11,on:true},{from:11,to:12,on:true}],workFrom:10,workTo:12,daysOff:[]});
-  w.S.products.push({id:'p-r3-edu',biz:'b-r3-edu',name:'دورة رياضيات تجريبية',price:300,stock:5,desc:'وصف'});
-  w.S.products.push({id:'p-r3-food',biz:'b-r3-food',name:'وجبة تجريبية',price:200,stock:5,desc:'وصف'});
+  w.S.products.push({id:'p-r3-edu',biz:'b-r3-edu',name:'دورة رياضيات تجريبية',price:300,stock:5,desc:'وصف',reviewStatus:'approved'});
+  w.S.products.push({id:'p-r3-food',biz:'b-r3-food',name:'وجبة تجريبية',price:200,stock:5,desc:'وصف',reviewStatus:'approved'});
   w.S.outings=w.S.outings||{};
   w.S.outings['b-r3-out']={subtype:'kids_play',dayPrice:100,nightPrice:150,nightFrom:18,openHour:10,closeHour:23,disabledSlots:[]};
   w.W3.resources=(w.W3.resources||[]).concat([{id:'res-r3-car',type:'rental',vendorId:'b-r3-car',nameAr:'عربية إيجار تجريبية',pricePerUnit:800}]);

@@ -15,13 +15,13 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   [['homesvc','الخدمات المنزلية'],['transport','النقل والتوصيل'],['gov','الخدمات الحكومية والمجتمعية'],['jobs','الوظائف والتوظيف'],['events','المناسبات والقاعات']].forEach(function(c){
     if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
   });
-  function biz(id,cat,name){w.S.businesses.push({id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0});}
+  function biz(id,cat,name){w.S.businesses.push({id:id,cat:cat,name:name,active:true,reviewStatus:'approved',area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0});}
   biz('b-t1-hs','homesvc','شركة خدمات تجريبية');
   biz('b-t1-tr','transport','شركة نقل تجريبية');
   biz('b-t1-gov','gov','جهة حكومية تجريبية');
   biz('b-t1-jobs','jobs','شركة توظيف تجريبية');
   biz('b-t1-ev','events','قاعة تجريبية');
-  w.S.products.push({id:'p-t1-ev',biz:'b-t1-ev',name:'خدمة مناسبة تجريبية',price:500,stock:3,desc:'وصف'});
+  w.S.products.push({id:'p-t1-ev',biz:'b-t1-ev',name:'خدمة مناسبة تجريبية',price:500,stock:3,desc:'وصف',reviewStatus:'approved'});
   w.S.jobsList=w.S.jobsList||[];
   w.S.jobsList.push({id:'j-t1-1',biz:'b-t1-jobs',title:'وظيفة تجريبية',employer:'شركة توظيف تجريبية',spec:'مبيعات',area:'ديرب نجم',desc:'وصف الوظيفة',salaryText:'5000 ج.م'});
   function appText(){return d.getElementById('app').textContent;}
