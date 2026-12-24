@@ -355,8 +355,6 @@ const WORDS: Record<string, string> = {
   مشوي: 'Grilled',
   مشوية: 'Grilled',
   بسمتي: 'Basmati',
-  عكاوي: 'Akkawi',
-  جبن: 'Cheese',
   سهرة: 'Evening',
   بلوتوث: 'Bluetooth',
   مقلي: 'Fried',
