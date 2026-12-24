@@ -1135,9 +1135,27 @@ export function planWalletSpendReversalAmounts<
     if (linked.has(sp.id)) continue;
     const spendAmount = round2(Math.abs(Number(sp.amount ?? 0)));
     const k = sp.refundRequestId ?? '';
-    const pool = legacyPoolByRequest.get(k) ?? 0;
-    const covered = Math.min(pool, spendAmount);
-    if (covered > 0) legacyPoolByRequest.set(k, round2(pool - covered));
+    // Request-scoped pool first, then the null-request legacy pool
+    // (same parent scope, amount-bounded — see header).
+    let covered = Math.min(legacyPoolByRequest.get(k) ?? 0, spendAmount);
+    if (covered > 0)
+      legacyPoolByRequest.set(
+        k,
+        round2((legacyPoolByRequest.get(k) ?? 0) - covered),
+      );
+    if (k !== '' && covered < spendAmount) {
+      const globalCover = Math.min(
+        legacyPoolByRequest.get('') ?? 0,
+        round2(spendAmount - covered),
+      );
+      if (globalCover > 0) {
+        legacyPoolByRequest.set(
+          '',
+          round2((legacyPoolByRequest.get('') ?? 0) - globalCover),
+        );
+        covered = round2(covered + globalCover);
+      }
+    }
     const remainder = round2(spendAmount - covered);
     if (remainder > 0.005) out.push({ spend: sp, amount: remainder });
   }

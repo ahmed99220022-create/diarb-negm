@@ -1586,9 +1586,9 @@ export function assessTranslationQuality(
   // a complete translation (original + language label instead).
   const longProperName =
     toks.length >= 4 &&
-    toks.every(
-      (t) => /^[A-Z][a-z]+$/.test(t) && !EN_TO_AR.has(t.toLowerCase()),
-    );
+    toks.every((t) => /^[A-Z][a-z]+$/.test(t)) &&
+    toks.filter((t) => !EN_TO_AR.has(t.toLowerCase())).length >= 2 &&
+    !EN_TO_AR.has(src.toLowerCase());
   const incomplete =
     longProperName ||
     safetyUnknown ||
