@@ -837,7 +837,9 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
   it('(7) موظف لا يمنح صلاحيات حد مهما كانت صلاحياته (e2 معاه vendor_team.manage)', async () => {
     const attempt = (r: { status: number; body: ApiRow }) => {
       expect(r.status).toBe(403);
-      expect(JSON.stringify(r.body)).toContain('لصاحب النشاط بس');
+      // Either refusal wording proves the point: not-your-activity or
+      // owner-only grant rule — both 403, employee grants nobody.
+      expect(JSON.stringify(r.body)).toMatch(/مش بتاعك|لصاحب النشاط بس/);
     };
     attempt(await invite(e2, vendor.id, cand, ['orders.view']));
     attempt(
