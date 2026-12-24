@@ -19,7 +19,12 @@ const PHARM_NORMAL_V = '99999999-9999-4999-8999-999999999999';
 const pid = (n: number) =>
   `55555555-5555-4555-8555-${String(n).padStart(12, '0')}`;
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
+type FindOpts = {
+  where?: { id?: string; slug?: string; vendorId?: string };
+  skip?: number;
+  take?: number;
+};
 
 function makeService() {
   const cats: Row[] = [
@@ -172,7 +177,21 @@ function makeService() {
     const params: Row = {};
     let takeN: number | undefined;
     let skipN = 0;
-    const self: Row = {};
+    interface Qb {
+      leftJoin: () => Qb;
+      leftJoinAndSelect: () => Qb;
+      orderBy: () => Qb;
+      addOrderBy: () => Qb;
+      where: (c: string, p?: Row) => Qb;
+      andWhere: (c: string, p?: Row) => Qb;
+      setParameter: (k: string, v: unknown) => Qb;
+      limit: (n: number) => Qb;
+      take: (n: number) => Qb;
+      offset: (n: number) => Qb;
+      skip: (n: number) => Qb;
+      getMany: () => Promise<Array<Row & { vendor: Row | undefined }>>;
+    }
+    const self = {} as Qb;
     const chain = () => self;
     self.leftJoin = chain;
     self.leftJoinAndSelect = chain;
@@ -205,18 +224,17 @@ function makeService() {
         vendor: vendors.find((v) => v.id === p.vendorId),
       }));
       if (all.includes('v.status'))
-        rows = rows.filter((r) => r.vendor.status === 'approved');
+        rows = rows.filter((r) => r.vendor?.status === 'approved');
       if (all.includes('activityFrozen'))
-        rows = rows.filter((r) => !r.vendor.activityFrozen);
+        rows = rows.filter((r) => !r.vendor?.activityFrozen);
       if (all.includes('activationState')) {
         rows = rows.filter((r) => {
-          const s = r.vendor.activationState;
+          const s = r.vendor?.activationState;
           if (s == null || s === 'active') return true;
           if (s === 'trial')
             return (
-              !!r.vendor.trialEndsAt &&
-              String(r.vendor.trialEndsAt) >=
-                new Date().toISOString().slice(0, 10)
+              typeof r.vendor?.trialEndsAt === 'string' &&
+              r.vendor.trialEndsAt >= new Date().toISOString().slice(0, 10)
             );
           return false;
         });
@@ -224,7 +242,7 @@ function makeService() {
       if (params.vendorId)
         rows = rows.filter((r) => r.vendorId === params.vendorId);
       if (params.pharmCat)
-        rows = rows.filter((r) => r.vendor.categoryId === params.pharmCat);
+        rows = rows.filter((r) => r.vendor?.categoryId === params.pharmCat);
       if (all.includes('p.isAvailable'))
         rows = rows.filter((r) => r.isAvailable);
       return Promise.resolve(
@@ -249,7 +267,7 @@ function makeService() {
       ),
     getRepository: () => ({
       ...emptyRepo,
-      findOne: (o: Row) =>
+      findOne: (o: FindOpts) =>
         Promise.resolve(
           o?.where?.id === 'cust-1'
             ? {
@@ -268,7 +286,7 @@ function makeService() {
   const svc = new CatalogService(
     {} as never,
     {
-      findOne: (o: Row) =>
+      findOne: (o: FindOpts) =>
         Promise.resolve(
           cats.find((c) =>
             o?.where?.slug ? c.slug === o.where.slug : c.id === o?.where?.id,
@@ -277,13 +295,13 @@ function makeService() {
       find: () => Promise.resolve(cats),
     } as never,
     {
-      findOne: (o: Row) =>
+      findOne: (o: FindOpts) =>
         Promise.resolve(vendors.find((v) => v.id === o?.where?.id) ?? null),
     } as never,
     {
-      findOne: (o: Row) =>
+      findOne: (o: FindOpts) =>
         Promise.resolve(products.find((p) => p.id === o?.where?.id) ?? null),
-      find: (o: Row) => {
+      find: (o: FindOpts) => {
         findCalls.push(o);
         const rows = products.filter((p) => p.vendorId === o?.where?.vendorId);
         return Promise.resolve(
@@ -404,7 +422,9 @@ describe('catalog guest dynamic synthetic', () => {
       price: 10,
       stock: 1,
     })) as Row;
-    expect(String(a.imageUrl)).toContain('data:image/svg+xml');
+    expect(typeof a.imageUrl === 'string' ? a.imageUrl : '').toContain(
+      'data:image/svg+xml',
+    );
     const b = (await svc.createProduct(NORMAL_V, 'owner-normal', {
       nameAr: 'منتج بصورة',
       categoryId: 'cat-1',
@@ -418,7 +438,7 @@ describe('catalog guest dynamic synthetic', () => {
   it('pagination bounds capped consistently (limit>max, page math)', async () => {
     const { svc, findCalls } = makeService();
     await svc.listVendorProducts(NORMAL_V, GUEST, { limit: '99999' });
-    expect(findCalls.at(-1).take).toBe(500);
+    expect(findCalls.at(-1)?.take).toBe(500);
     await svc.listVendorProducts(NORMAL_V, GUEST, { limit: '2', page: '3' });
     expect(findCalls.at(-1)).toMatchObject({ take: 2, skip: 4 });
     await svc.listVendorProducts(NORMAL_V, GUEST, { limit: '2', offset: '5' });
