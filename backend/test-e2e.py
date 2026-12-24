@@ -3374,6 +3374,13 @@ check("R8c no trial wording in any vendor ownerName",
       _sv == 200 and not _badvn, _badvn)
 
 # --- bookings: optional productId ---
+# Free the shared customer's awaiting-payment holds (cap 5): earlier
+# sections leave unpaid bookings behind, and the cap 409 then masks
+# the productId guards under test / crashes the harness.
+_s, _myb = call("GET", "/bookings", customer)
+for _b in (_myb if isinstance(_myb, list) else []):
+    if _b.get("status") == "awaiting_payment_confirmation":
+        call("POST", f"/bookings/{_b['id']}/cancel", customer, {})
 # NOTE: the shared `customer` is promoted to vendor mid-suite (line ~475),
 # and a vendor-role caller cannot single-read another vendor's booking —
 # so the productId booking + read use a FRESH per-run customer (same

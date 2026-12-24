@@ -382,11 +382,11 @@ describe('Round 12 — home-service products are kind service (FLAG 8)', () => {
     for (const p of hsv2) expect(p.kind).toBe('service');
   });
 
-  it('(c) total service-kind products is 42 (21 home + 4 car + 5 mobile repair + 3 transport + 3 events photo + 6 course services; seed baseline, R36 DECISION 4)', async () => {
+  it('(c) total service-kind products is 46 (21 home + 4 car + 5 mobile repair + 3 transport + 3 events photo + 6 course services + 4 field/outings hour services; seed baseline, R36 DECISION 4)', async () => {
     const { status, body } = await get('/products');
     expect(status).toBe(200);
     const services = asRows(asRows(body)).filter((p) => p.kind === 'service');
-    expect(services.length).toBe(42);
+    expect(services.length).toBe(46);
     const maint = services.filter((p: ApiRow) =>
       p.nameAr?.startsWith('صيانة سيارات'),
     );

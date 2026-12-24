@@ -2067,6 +2067,12 @@ async function seedInner(ds: DataSource) {
         price,
         oldPrice: oldPrice ?? null,
         unit: PROD_SEED_UNITS[pid] ?? 'piece',
+        // Hour-booking products (field/outings) are services: the
+        // P0-1 booking guard only attaches kind='service' products,
+        // so kind='product' made seeded hour bookings unbookable.
+        kind: ['p17', 'p18', 'p25', 'p26'].includes(pid)
+          ? 'service'
+          : 'product',
         stock,
         imageUrl: PROD_IMG[pid],
         sizes: sizes ?? null,

@@ -12481,8 +12481,12 @@ export class PeopleService {
     if (!em) {
       try {
         await this.maybeUnfreezeAfterCommissionPayment(vendorId);
-      } catch {
-        /* الدفعة اتسجلت — الفك اليدوي موجود */
+      } catch (e) {
+        console.error(
+          '[commission-unfreeze] auto-unfreeze failed after statement apply',
+          vendorId,
+          e,
+        );
       }
     }
     return applied;
@@ -15237,6 +15241,18 @@ export class PeopleService {
             }),
           );
         });
+        // Money already arrived via the manual path: if that path
+        // left the vendor frozen, settling this receipt must still
+        // unfreeze when no open statement remains.
+        try {
+          await this.maybeUnfreezeAfterCommissionPayment(r.vendorId);
+        } catch (e) {
+          console.error(
+            '[commission-unfreeze] auto-unfreeze failed after already-settled confirm',
+            r.vendorId,
+            e,
+          );
+        }
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(
           v.ownerId,
@@ -15324,8 +15340,13 @@ export class PeopleService {
       // inside the tx defers it, same as markCommissionCashPaid).
       try {
         await this.maybeUnfreezeAfterCommissionPayment(r.vendorId);
-      } catch {
-        /* الدفعة اتسجلت — الفك اليدوي موجود */
+      } catch (e) {
+        // الدفعة اتسجلت — الفك اليدوي موجود، بس الفشل ما يبقاش صامت
+        console.error(
+          '[commission-unfreeze] auto-unfreeze failed after receipt confirm',
+          r.vendorId,
+          e,
+        );
       }
       // F32: via notify() — adds sender + best-effort push.
       await this.notify(
