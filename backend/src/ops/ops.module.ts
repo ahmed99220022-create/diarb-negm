@@ -7128,10 +7128,10 @@ export class OpsService {
         // Vendor gate superset: merged activity, or approved +
         // unfrozen (activation powers stay an in-memory decision).
         .andWhere(
-          `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = a."vendorId"
+          `EXISTS (SELECT 1 FROM vendors v WHERE v.id::text = a."vendorId"::text
              AND ((btrim(v."nameAr") = 'الإعلانات المبوبة'
                     AND EXISTS (SELECT 1 FROM categories mc
-                      WHERE mc.id::text = v."categoryId"
+                      WHERE mc.id::text = v."categoryId"::text
                         AND mc.slug = 'classifieds'))
                   OR (v.status = 'approved'
                       AND v."activityFrozen" IS NOT TRUE)))`,
@@ -7141,7 +7141,7 @@ export class OpsService {
         .andWhere(
           `(a."targetSectionId" IS NULL OR EXISTS (
              SELECT 1 FROM categories tc
-             WHERE tc.id::text = a."targetSectionId"
+             WHERE tc.id::text = a."targetSectionId"::text
                AND tc."isActive" IS NOT FALSE
                AND COALESCE(tc.slug, '') NOT IN ('government', 'news')))`,
         )
@@ -7149,7 +7149,7 @@ export class OpsService {
         // exists with canAds not-off, or the off-toggle expired.
         .andWhere(
           `(a."createdById" IS NULL OR EXISTS (
-             SELECT 1 FROM users u WHERE u.id::text = a."createdById"
+             SELECT 1 FROM users u WHERE u.id::text = a."createdById"::text
                AND (u."canAds" IS NOT FALSE
                     OR (u."canAdsExpiresAt" IS NOT NULL
                         AND u."canAdsExpiresAt" <= now()))))`,
