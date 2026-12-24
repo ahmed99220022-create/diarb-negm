@@ -348,7 +348,9 @@ describe('Coverage1 people guards', () => {
         },
       ]),
     };
-    const existing = { value: [{ category: 'food', size: 'standard', amount: 100 }] };
+    const existing = {
+      value: [{ category: 'food', size: 'standard', amount: 100 }],
+    };
     const configSave = jest.fn().mockResolvedValue(existing);
     svc.config = {
       findOne: jest.fn().mockResolvedValue(existing),
