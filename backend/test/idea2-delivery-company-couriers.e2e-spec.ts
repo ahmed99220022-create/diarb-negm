@@ -374,9 +374,11 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     // الاتنين صح = يطلع، والاسم بس في العرض (لا معرّف ولا رقم).
     const hit = await search('مندوب شركة اختبار فكرة اثنين', courierUser.phone);
     expect(hit.status).toBe(200);
+    // Privacy hardening: exact-match search confirms existence with
+    // a masked name only (no full name/id/phone leak).
     expect(hit.body).toEqual({
       found: true,
-      name: 'مندوب شركة اختبار فكرة اثنين',
+      name: 'مندوب ش…',
     } as ApiRow);
     // دعوة بصلاحيات جانب التاجر؛ أكواد المنصة مرفوضة عند الكتابة
     // (refunds.execute بقت قابلة للمنح لموظف النشاط 2026-12-15).
