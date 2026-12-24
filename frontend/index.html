@@ -64399,10 +64399,10 @@ whole-node only; phrases are specific UI labels, not user names. */
 '(يظهر في «حجوزاتي»)\' : \'تم تأكيد هذا الطلب — رقم الحجز:':'(shown in «My bookings»)\' : \'This order has been confirmed — booking number:',
 '— راجع الإيصال كويس قبل ما تأكد؛ الاسم المختلف لوحده مش سبب للرفض.':'— Check the receipt carefully before confirming; a different name alone is not a reason to reject it.',
 '— راجع الإيصال كويس قبل ما تأكد؛ الاختلاف لوحده مش سبب للرفض.':'— Check the receipt carefully before confirming; the difference alone is not a reason to reject it.',
-'\' : \'رُفض الإيصال المُرسل\';\\n    return \'':'\' : \'The submitted receipt was rejected\';\\n    return \'',
+
 '— يكفي أحدهما، أو أرسلهما معًا؛ بهما يطابق صاحب النشاط تحويلك ويؤكد استلامه.':'— Either one is enough, or send both together; the business owner will use them to match your transfer and confirm receipt.',
-'\';\\n  return ph.customer ? \' — هاتف صاحب الطلب:':'\';\\n  return ph.customer ? \' — Customer phone:',
-'0) missT.push(\'توجد شكاوى مفتوحة على النشاط\');\\n  if((v.completedOrders || 0)':'0) missT.push(\'There are open complaints about the business\');\\n  if((v.completedOrders || 0)',
+
+
 '— بقى بإمكانه الدخول الآن بكلمة المرور المؤقتة بعد أن كان بانتظار التفعيل.':'— They can now sign in with the temporary password after awaiting activation.',
 '— كل البيانات والحسابات هتتمسح، ومش هيبقى غير حساب المالك وإعدادات المنصة الأساسية.':'— All data and accounts will be deleted, leaving only the owner account and the platform\'s basic settings.',
 'مسح البيانات القديمة وإنشاء داتا تجريبية جديدة (طلبان تقريبًا في كل قسم).':'Delete the old data and create new demo data (about two orders in each section).',
@@ -64411,8 +64411,8 @@ whole-node only; phrases are specific UI labels, not user names. */
 'لم تُنشأ داتا تجريبية — وضع المسح الشامل لا ينشئ داتا.':'No demo data was created — full-wipe mode does not create data.',
 'لم تُنشأ داتا تجريبية.':'No demo data was created.',
 'أسعار الإعادات (مفصولة بفاصلة، 0 = مجانية)':'Follow-up visit prices (comma-separated, 0 = free)',
-'طلب بيع معلّق\');\\n        if(pendDeliver) parts.push(\'':'Pending sale order\');\\n        if(pendDeliver) parts.push(\'',
-'طلب توصيل معلّق\');\\n        var note = \'':'Pending delivery order\');\\n        var note = \'',
+
+
 '= التفصيل اليومي':'= Daily breakdown',
 'قائمة الدخل — إيرادات مقابل مصروفات = صافي الربح/الخسارة. المصدر واحد بس:':'Income statement — revenue versus expenses = net profit/loss. There is only one source:',
 '(تفصيل التكاليف) — الخادم يفرض النطاق حسب دورك، والمعادلة ثابتة لا تتغير.':'(cost breakdown) — the server enforces the scope based on your role, and the formula is fixed and does not change.',
@@ -64702,7 +64702,7 @@ whole-node only; phrases are specific UI labels, not user names. */
 'ماقدرناش نأكد الاستلام.':'We couldn\'t confirm receipt.',
 '\\" class=\\"chat-input\\" type=\\"text\\" maxlength=\\"500\\" aria-label=\\"اكتب رسالة إلى':'\\" class=\\"chat-input\\" type=\\"text\\" maxlength=\\"500\\" aria-label=\\"Write a message to',
 '\\" placeholder=\\"اكتب رسالة لـ':'\\" placeholder=\\"Write a message to',
-'… (بلا أرقام تليفونات)\\" onkeydown=\\"if(event.key===\\\\':'… (no phone numbers)\\" onkeydown=\\"if(event.key===\\\\',
+
 'اكتب رسالة الأول.':'Write a message first.',
 'اتبعتت الرسالة — سيصل تنبيه للطرف التاني.':'Message sent — the other party will receive a notification.',
 'نموذج إيرادك: «':'Your revenue model: «',
@@ -66880,7 +66880,7 @@ footers, placeholders, empty states. User/business names preserved. */
 'سيُعاد حساب كل المستحقات، وتُرسَل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة أو القريبة (خلال 7 أيام) التي لم تُرسَل بعد — كل مستحق يُنبَّه مرة واحدة بس لكل حالة، واللي ملوش علاقة لا يصله شيء.':'All dues will be recalculated, and notifications (bell + push) will be sent to the parties concerned about overdue or upcoming dues (within 7 days) that have not been sent yet — each due is alerted only once per status, and anyone unrelated receives nothing.',
 'إدارة الإعلانات التجارية المدفوعة: باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». كل إعلان يُدفع ثمنه عند إنشائه ولا يظهر قبل اعتماد المالك.':'Managing paid commercial ads: one monthly package (30 days — 200 EGP), review before publishing, stop at any time, and clear labeling with the word «Ad» or «Sponsored». Every ad is paid for when created and does not appear before the owner\'s approval.',
 'الإيصال المعلّق يظهر هنا لحظة إرساله من التاجر، ويختفي من «معلّق» لحظة ضغطك «تأكيد الاستلام» — فيتصفّر بند المحفظة ويُخصم المبلغ من حساب التاجر على السيستم في نفس اللحظة. الرفض يلغي البند بلا مال محصّل.':"The pending receipt appears here the moment the vendor sends it, and disappears from «Pending» the moment you tap «Confirm receipt» — the wallet item is zeroed and the amount is deducted from the vendor's account on the system at the same moment. Rejection cancels the item with no money collected.",
-';\n  if(!myRental.length) h += emptyState(\'مفيش حجوزات تأجير سيارات بعد — افتح أي عربية من قسم «السيارات» تحت تبويب «للتأجير» واحجز يومك.\',\'احجز عربية للإيجار دلوقتي\',\'goCat(\\\'cars\\\')\');\n  else{\n    h +=':';\n  if(!myRental.length) h += emptyState(\'No car rental bookings yet — open any car from the “Cars” category under the “For rent” tab and book your day.\',\'Book a rental car now\',\'goCat(\\\'cars\\\')\');\n  else{\n    h +=',
+
 '. تُفرض صلاحيات هذا الدور فعلًا على كل إجراء إداري حساس (المدفوعات، الاستردادات، أصحاب الأنشطة، الأقسام، الاشتراكات، الإعلانات، المستخدمين)، وأي إجراء خارج هذه الصلاحيات يُمنع برسالة واضحة ولا يُنفَّذ.':'. This role\'s permissions are actually enforced on every sensitive admin action (payments, refunds, business owners, sections, subscriptions, ads, users), and any action outside these permissions is blocked with a clear message and not executed.',
 'نشرت إعلانين من إعلانات الشقق والأراضي والعقارات والسيارات المستعملة من غير تفعيل صلاحيات التاجر، وده الحد المسموح للعميل. عشان تكمل نشر، ابعت طلب إنك تكون تاجر لتفعيل صلاحيات التاجر. الخطوات بالترتيب:':'You have published two ads for apartments, land, real estate, and used cars without vendor permissions enabled, and that is the limit allowed for a customer. To keep publishing, send a request to become a vendor to enable vendor permissions. The steps in order:',
 
@@ -66996,7 +66996,7 @@ footers, placeholders, empty states. User/business names preserved. */
 'لإضافة جهة حكومية جديدة للدليل: من لوحة الإدارة — إضافة نشاط — بقسم «الخدمات الحكومية والمجتمعية»، أو عدّل الدليل من تبويب «إدارة الوظائف والطلبات».':'To add a new government entity to the directory: from the admin panel — Add business — in the “Government and community services” section, or edit the directory from the “Manage jobs and requests” tab.',
 'الشاشة دي للعرض بس: القيم الفعلية من إعدادات الخادم، وتفعيل أي حد أو خروج تلقائي قرار مالك صريح من إعدادات الخادم — لا يُفعَّل من هنا ولا افتراضيًا.':'This screen is for display only: the actual values come from server settings, and enabling any limit or automatic logout is an explicit owner decision from server settings — it is not enabled from here or by default.',
 'حجوزات مكان الألعاب كما تصل من واجهة المستخدم. الحجز المؤكد يحجز فترته على طول ويمنع أي حجز متداخل. تقدر تلغي حجز (فترته بتتحرر للمستخدمين على طول).':'Game venue bookings as they arrive from the user interface. A confirmed booking reserves its slot right away and prevents any overlapping booking. You can cancel a booking (its slot is freed for users right away).',
-'commAccrued===null?\'جاري تحميل تقرير «التقارير المالية»…\':\'متراكمة من الطلبات الأونلاين المباعة بنسبة كل نشاط — من نفس مصدر صفحة «التقارير المالية».':'commAccrued===null?\'Loading the «Financial reports» report…\':\'Accumulated from online orders sold at the rate of each activity — from the same source as the «Financial reports» page.',
+
 'اختر الأيام والساعات المتاحة للمعاينة. المستخدم سيرى بس هذه الفترات، وكل فترة يحجزها مستخدم تظهر لباقي المستخدمين بعلامة «محجوزة» وماينفعش اختيارها.':'Choose the days and hours available for viewing. The user will see only these periods, and any period booked by a user appears to other users marked «Booked» and cannot be selected.',
 'يظهر القسم الجديد على طول في الصفحة الرئيسية ويمكن إضافة أنشطة إليه. المسح مسموح بس لقسم غير مستخدم؛ القسم المستخدم لا يُمسح (رسالة ودية بدل المسح).':'The new category appears immediately on the home page and businesses can be added to it. Deletion is allowed only for an unused category; a used category is not deleted (a friendly message instead of deletion).',
 '— مفيش إعداد نشاط لها. انشر إعلانك على طول من قسم «الإعلانات المبوبة» بلا نشاط ولا اشتراك، أو تواصل مع إدارة المنصة لو عاوز نشاط تاجر في قسم حقيقي.':'— It has no business setup. Post your ad directly from the “Classified ads” section with no business or subscription, or contact platform admin if you want a vendor business in a real section.',
@@ -67758,7 +67758,7 @@ footers, placeholders, empty states. User/business names preserved. */
 'صورة الإيصال (اختياري — أو رقم الإيصال':'Receipt image (optional — or receipt number',
 '» صلاحية حساسة. تفعّلها لفترة للموظف «':'» a sensitive permission. You enable it for a period for the employee «',
 'أعمدة في ملفك مش مربوطة بحقل وهتتجاهل:':'Columns in your file are not linked to a field and will be ignored:',
-'s.status===\'new\'?\'جديدة\':\'قيد المعالجة':'s.status===\'new\'?\'New\':\'Processing',
+
 
 'مراجعة الطلب واعتماد الاشتراك والعمولة':'Review the request and approve the subscription and commission',
 '، أو عُد إلى وضع المالك لتنفيذه بنفسك.':', or go back to owner mode to do it yourself.',
