@@ -335,6 +335,39 @@ export async function newsSectionEffectivelyVisible(
   repo: OwnerOptionsConfigRepo | null | undefined,
   now: Date = new Date(),
 ): Promise<boolean> {
+  // D24-02/03: a present-but-malformed registry row (non-object
+  // value, non-object options, or a malformed news_section entry)
+  // must hide, never fall through to legacy news_visible=true.
+  // Only an absent row/value (or a valid store that never wrote
+  // news_section) keeps the legacy fall-through.
+  if (repo) {
+    try {
+      const rawRow = await repo.findOne({ where: { key: OWNER_OPTIONS_KEY } });
+      const rawValue: unknown = rawRow?.value;
+      if (rawValue != null) {
+        if (typeof rawValue !== 'object' || Array.isArray(rawValue))
+          return false;
+        const rawOpts = (rawValue as { options?: unknown }).options;
+        if (rawOpts != null) {
+          if (typeof rawOpts !== 'object' || Array.isArray(rawOpts))
+            return false;
+          if ('news_section' in rawOpts) {
+            const entry = (rawOpts as Record<string, unknown>).news_section;
+            if (
+              !entry ||
+              typeof entry !== 'object' ||
+              Array.isArray(entry) ||
+              typeof (entry as { baseEnabled?: unknown }).baseEnabled !==
+                'boolean'
+            )
+              return false;
+          }
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
   const store = await loadOwnerOptionsStore(repo);
   if (store.news_section)
     return effectiveOption('news_section', store, now).enabled;

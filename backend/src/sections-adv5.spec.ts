@@ -123,6 +123,36 @@ describe('adv5-sections P2-1 — timed news toggle moves public catalog reads', 
     );
   });
 
+  it('D24-02/03: malformed registry hides despite legacy visible=true', async () => {
+    for (const owner_options of [
+      'hidden',
+      0,
+      ['news_section'],
+      { options: 'hidden' },
+      { options: 0 },
+      { options: ['news_section'] },
+      { options: { news_section: 'off' } },
+      { options: { news_section: { baseEnabled: 'yes' } } },
+    ]) {
+      await expect(
+        newsSectionEffectivelyVisible(
+          repoWith({ owner_options, news_visible: { visible: true } }),
+          T0,
+        ),
+      ).resolves.toBe(false);
+    }
+    // valid store that never wrote news_section: legacy still decides
+    await expect(
+      newsSectionEffectivelyVisible(
+        repoWith({
+          owner_options: { options: {} },
+          news_visible: { visible: true },
+        }),
+        T0,
+      ),
+    ).resolves.toBe(true);
+  });
+
   it('catalog public reads consult the effective visibility', () => {
     const catalog = read('catalog/catalog.module.ts');
     expect(
