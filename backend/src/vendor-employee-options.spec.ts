@@ -300,7 +300,7 @@ describe('vendor employee options — wiring contracts', () => {
     const commerce = src('commerce/commerce.module.ts');
     expect(commerce).toContain('مينفعش تأكد استلام كاش حجزك انت');
     expect(commerce).toContain(
-      "autoApprove: !(statusActorKind === 'team' && o.userId === user.id)",
+      'autoApprove: !(\n                statusActorKind === \'team\' && o.userId === user.id\n              )',
     );
     expect(commerce).toContain('مينفعش تسوّي استردادك انت');
     // Own-receipt confirm was already blocked for orders and bookings.

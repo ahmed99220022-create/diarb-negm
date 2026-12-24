@@ -187,6 +187,10 @@ describe('workflow2 — partial offer reject claim', () => {
       findOne: () =>
         Promise.resolve({ id: VID, ownerId: 'owner1', nameAr: 'نشاط' }),
     };
+    svc.deliveries = {
+      findOne: () => Promise.resolve(null),
+      find: () => Promise.resolve([]),
+    };
     svc.doCancelOrder = jest.fn(() => Promise.resolve({}));
     await expect(
       svc.respondPartialOffer(DID, { id: UID, role: 'customer' }, false),

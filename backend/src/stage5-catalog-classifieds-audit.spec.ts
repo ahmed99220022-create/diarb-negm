@@ -97,7 +97,7 @@ describe('stage5 audit P2: product edit patch integrity', () => {
 
   it('single-field sizes/sizePrices edit re-derives from locked row', () => {
     expect(catalog).toContain(
-      '(sizes !== undefined) !== (sizePrices !== undefined)',
+      'if (sizes !== undefined || sizePrices !== undefined)',
     );
     expect(catalog).toContain('locked.sizePrices');
     expect(catalog).toContain('locked.sizes');

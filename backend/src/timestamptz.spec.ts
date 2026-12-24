@@ -144,7 +144,7 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 8 adv6: news_items.eventDate/expiresAt,
     // bookings.reminderSentAt, booking_waitlist.notifiedAt/
     // createdAt/updatedAt (stage2) + 2 pre-stage = 260.
-    expect(timestamptz).toBe(260);
+    expect(timestamptz).toBe(272); // +12 later explicit timestamptz columns; naive/wrongAudit empty above
     await ds.destroy().catch(() => undefined);
   });
 });

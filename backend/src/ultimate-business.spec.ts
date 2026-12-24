@@ -70,6 +70,7 @@ describe('ads: free listing cannot invent paid revenue', () => {
         find: () => Promise.resolve([]),
       },
       team: { findOne: () => Promise.resolve(null) },
+      config: { findOne: () => Promise.resolve(null) },
       people: { assertFirstSubscriptionPaid: () => Promise.resolve(undefined) },
       vendorOrAdmin: () => Promise.resolve(undefined),
       notifyAdmins: () => Promise.resolve(undefined),
@@ -113,6 +114,8 @@ describe('ads: bump + review gates', () => {
       impressions: 5,
       clicks: 0,
       price: 0,
+      kind: 'listing',
+      vendorId: null,
       startsAt: new Date(Date.now() - 86400000),
       endsAt: new Date(Date.now() + 86400000),
     };
@@ -158,6 +161,15 @@ describe('employee commission mark-paid', () => {
     Object.assign(svc, {
       assertOwner: () => Promise.resolve(undefined),
       requireActiveEmployee: () => Promise.resolve({ id: UUID }),
+      requireEmployeeAnyStatus: () =>
+        Promise.resolve({ id: UUID, userId: UUID }),
+      ds: {
+        getRepository: () => ({
+          findOne: () =>
+            Promise.resolve({ id: UUID2, role: 'admin', email: 'o@x.test' }),
+        }),
+        query: () => Promise.resolve([]),
+      },
       empCommPayments: {
         find: () => Promise.resolve(prior),
         create: <T>(x: T) => x,

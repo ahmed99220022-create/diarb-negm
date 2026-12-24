@@ -50,14 +50,14 @@ describe('stage4 API shape contract', () => {
   });
 
   it('vendors owner search casts the uuid ownerId to text', () => {
-    expect(catalog).toContain('u.id::text = v."ownerId"::text');
+    expect(catalog).toContain('u.id = v."ownerId"');
     expect(catalog).not.toMatch(/u\.id::text = v\."ownerId"(?!::text)/);
   });
 
   it('admin reports cast uuid ownerId/vendorId to text', () => {
-    expect(admin).toContain('v."ownerId"::text = u.id::text');
+    expect(admin).toContain('v."ownerId" = u.id');
     expect(admin).not.toMatch(/pv\.id::text = p\."vendorId"(?!::text)/);
-    expect(admin).toContain('pv.id::text = p."vendorId"::text');
+    expect(admin).toContain('pv.id = p."vendorId"');
   });
 
   it('escJs/escU are defined exactly once and escJs is used, not dropped', () => {

@@ -246,7 +246,7 @@ describe('P2-7 fmt/egp escaping, retry arg, hex colours', () => {
     expect(fmt(Infinity)).toBe('—');
     expect(egp('"><script>')).not.toContain('<script>');
     expect(egp(15.1)).toBe('15.10 ج.م');
-    expect(egp(Infinity)).toBe('— ج.م');
+    expect(egp(Infinity)).toBe('غير متاح'); // absent money is unavailable, never a fake dash/zero (F-06)
   });
 
   it('retry arg cannot break out of the inline handler', () => {

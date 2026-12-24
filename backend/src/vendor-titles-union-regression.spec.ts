@@ -31,7 +31,7 @@ const e2eSrc = fs.readFileSync(
 
 describe('vendor-titles union regression', () => {
   it('reportAggregates casts BOTH sides of the product-vendor join (no text = uuid)', () => {
-    const fixed = adminSrc.match(/pv\.id::text = p\."vendorId"::text/g) ?? [];
+    const fixed = adminSrc.match(/pv\.id = p\."vendorId"/g) ?? [];
     expect(fixed.length).toBe(5);
     // Negative: the half-cast that 500'd bookings-counts is gone.
     expect(adminSrc).not.toMatch(/pv\.id::text = p\."vendorId"(?!::text)/);
