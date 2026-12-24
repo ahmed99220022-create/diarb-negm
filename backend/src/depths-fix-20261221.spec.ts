@@ -9,6 +9,7 @@ import {
   REFUND_FIELDS,
   VENDOR_PUBLIC_FIELDS,
   SERVICE_REQUEST_PRE_ASSIGN_FIELDS,
+  customerEmergencyRecovery,
 } from './presenter-allowlist';
 import { publicVendor } from './catalog/catalog.module';
 import { presentResource } from './commerce/commerce.module';
@@ -71,6 +72,21 @@ describe('presenters allowlists (P1-1/P1-3/P2-3/P2-4)', () => {
     const cust = pickFields(booking, BOOKING_FIELDS.customer);
     expect(cust.visitReason).toBe('pain');
     expect(cust.emergencyRecovery).toBeUndefined();
+    // Customer gets his choices sanitized, never internal ids.
+    expect(
+      customerEmergencyRecovery({
+        status: 'waitlisted',
+        windowId: 'w1',
+        vendorId: 'v1',
+        waitlistOffer: { date: '2027-01-01', startTime: '10:00' },
+        substitutes: [],
+      }),
+    ).toEqual({
+      status: 'waitlisted',
+      waitlistOffer: { date: '2027-01-01', startTime: '10:00' },
+      substitutes: [],
+    });
+    expect(customerEmergencyRecovery(null)).toBeNull();
     expect(cust.commissionRateSnapshot).toBeUndefined();
     expect(pickFields(booking, BOOKING_FIELDS.courier)).toEqual({});
     expect(

@@ -265,6 +265,7 @@ import {
   presentOrderItems,
   ORDER_FIELDS,
   BOOKING_FIELDS,
+  customerEmergencyRecovery,
   REFUND_FIELDS,
   RESOURCE_PUBLIC_FIELDS,
   type PresenterViewer,
@@ -26555,6 +26556,9 @@ export class CommerceService {
       // snapshots / emergencyRecovery / past-due stamps are
       // vendor/owner only; visitReason/patientName never courier).
       ...pickFields(b, BOOKING_FIELDS[opts?.viewer ?? 'customer']),
+      ...((opts?.viewer ?? 'customer') === 'customer'
+        ? { emergencyRecovery: customerEmergencyRecovery(b.emergencyRecovery) }
+        : {}),
       id: b.id,
       bookingNumber: b.bookingNumber,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail

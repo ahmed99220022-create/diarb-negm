@@ -31,6 +31,28 @@ const uniq = (...lists: readonly (readonly string[])[]): string[] => [
   ...new Set(lists.flat()),
 ];
 
+/** Customer view of emergencyRecovery: the patient must see his
+ *  choices (substitutes/extra/earliest/waitlist offer) to act on
+ *  them, but internal window/vendor ids stay vendor/owner-only. */
+export function customerEmergencyRecovery(
+  state: unknown,
+): Record<string, unknown> | null {
+  if (!state || typeof state !== 'object') return null;
+  return pickFields(state as Record<string, unknown>, [
+    'status',
+    'resourceNameAr',
+    'originalDate',
+    'originalStartTime',
+    'substitutes',
+    'earliest',
+    'extraSlots',
+    'waitlistOffer',
+    'refundAmount',
+    'choice',
+    'expiresAt',
+  ]);
+}
+
 // ---------------------------------------------------------------- Order
 const ORDER_COMMON = [
   'id',
@@ -244,7 +266,8 @@ const BOOKING_COMMON = [
 ] as const;
 // visitReason/patientName: the patient himself and the treating
 // vendor (clinical need) — never a courier/guest. emergencyRecovery
-// internals and past-due reminder/escalation stamps: vendor/owner.
+// internals: vendor/owner full, customer sanitized choices only
+// (customerEmergencyRecovery). Past-due stamps: vendor/owner.
 // Commission snapshots: vendor/owner only.
 export const BOOKING_FIELDS: Record<PresenterViewer, string[]> = {
   customer: uniq(BOOKING_COMMON, [
