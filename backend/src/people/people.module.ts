@@ -13531,6 +13531,25 @@ export class PeopleService {
   async maybeUnfreezeAfterCommissionPayment(
     vendorId: string,
   ): Promise<boolean> {
+    // Inside an ambient money transaction (vendor-money lock door)
+    // the statement apply has not committed yet, so reads on other
+    // connections still see the pre-payment remaining and the
+    // unfreeze silently never fires. Defer to after the outermost
+    // commit, where the paid statement is visible.
+    if (currentMoneyEm()) {
+      await afterMoneyCommit(async () => {
+        try {
+          await this.maybeUnfreezeAfterCommissionPayment(vendorId);
+        } catch (e) {
+          console.error(
+            '[commission-unfreeze] deferred auto-unfreeze failed',
+            vendorId,
+            e,
+          );
+        }
+      });
+      return false;
+    }
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || !v.activityFrozen) return false;
     const remaining = await this.openCommissionRemaining(vendorId);
