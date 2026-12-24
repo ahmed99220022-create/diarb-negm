@@ -424,6 +424,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'مدرس رياضيات بخبرة 15 سنة — الحصة ساعتان بمجموعات صغيرة. — المادة: رياضيات — المرحلة: المرحلة الثانوية — النوع: مدرس.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -433,6 +434,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'تأسيس ومحادثة بأسلوب تفاعلي — الحصة 90 دقيقة. — المادة: لغة إنجليزية — المرحلة: المرحلة الإعدادية — النوع: مدرسة.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -442,6 +444,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'مجموعة فيزياء للصف الثالث الثانوي مع اختبارات دورية. — المادة: فيزياء — المرحلة: المرحلة الثانوية — النوع: مركز دروس.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu2',
@@ -451,6 +454,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'يوم تعريفي كامل للطفل وولي الأمر داخل الحضانة (منهج منتسوري). — المادة: تأسيس أطفال — المرحلة: رياض أطفال — النوع: حضانة.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -460,6 +464,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'دورة 8 حصص محادثة للمستوى المتوسط — شهادة حضور. — المادة: لغات — المرحلة: كبار — النوع: دورة تدريبية.',
     stock: 99,
+    kind: 'service',
   },
   {
     bizId: 'b-edu1',
@@ -469,6 +474,7 @@ export const COURSE_PRODUCTS_R8: R8Product[] = [
     description:
       'دورة عملية 6 حصص: فك وتركيب ولحام وتشخيص أعطال. — المادة: تدريب مهني — المرحلة: كبار — النوع: دورة تدريبية.',
     stock: 99,
+    kind: 'service',
   },
 ];
 
