@@ -519,7 +519,10 @@ describe('4) expireStaleAwaitingBookings per-row isolation', () => {
       { id: 'b1', bookingNumber: 'BK-A', userId: 'u1', vendorId: null },
       { id: 'b2', bookingNumber: 'BK-B', userId: 'u2', vendorId: null },
     ];
-    svc.ds = { query: () => Promise.resolve([rows, 2]) };
+    svc.ds = {
+      query: (sql: string) =>
+        Promise.resolve(sql.startsWith('SELECT') ? [] : [rows, 2]),
+    };
     let auditCalls = 0;
     svc.audit = {
       create: (x: Row) => x,

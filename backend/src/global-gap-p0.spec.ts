@@ -37,9 +37,11 @@ describe('global gap P0 — scoped counters', () => {
     expect(admin).toContain(
       'vis.users && !scope ? this.users.count() : Promise.resolve(null)',
     );
-    expect(admin).toContain('scope ? { vendorId: scope } : {}');
-    expect(admin).toMatch(/scope\s*\? \{ vendorId: scope, status:/);
-    expect(admin).toContain('duesSummary(eff.scopeVendorId ?? null)');
+    expect(admin).toContain('scope ? { vendorId: In(scope) } : {}');
+    expect(admin).toContain(
+      "scope\n              ? { vendorId: In(scope), status: 'cancelled' }",
+    );
+    expect(admin).toContain('duesSummary(eff.scopeVendorId)');
   });
 });
 

@@ -80,10 +80,12 @@ describe('P1-1 safety/negation translation + quality gate', () => {
 });
 
 describe('P1-2/P1-3 stale + wrong-language fields', () => {
-  it('تعديل الأصل وحده يحفظ اليدوية stale؛ تعديل الجهتين يفضل', () => {
+  it('تعديل الأصل وحده يجدد التوأم (Notify7 يلغي حفظ اليدوية)؛ تعديل الجهتين يفضل', () => {
+    // Notify7 P1-2 supersedes keep-manual-stale: a kept manual
+    // twin showed publicly as current; latest edit regenerates.
     expect(
       resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ مشوية', 'My Kofta'),
-    ).toEqual({ ar: 'فراخ مشوية', en: 'My Kofta' });
+    ).toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
     expect(
       resolveBilingualUpdate('كفتة', 'My Kofta', 'فراخ', 'My Chicken'),
     ).toEqual({ ar: 'فراخ', en: 'My Chicken' });

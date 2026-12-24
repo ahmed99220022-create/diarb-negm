@@ -157,10 +157,12 @@ describe('gap-security 2) no esc() inside single-quoted onclick JS args', () => 
       find: () => Promise.resolve([]),
     };
     const evil = "marker' OR '1'='1";
-    await auditRowsByDetail(repo as never, 'act', evil, 'v1');
+    await expect(
+      auditRowsByDetail(repo as never, 'act', evil, 'v1'),
+    ).rejects.toThrow('invalid audit detail key');
+    await auditRowsByDetail(repo as never, 'act', 'someKey', 'v1');
     expect(seen[1][0]).toBe('a.details ->> :k = :v');
-    expect(seen[1][0]).not.toContain(evil);
-    expect(seen[1][1]).toEqual({ k: evil, v: 'v1' });
+    expect(seen[1][1]).toEqual({ k: 'someKey', v: 'v1' });
     // 'marker' keeps the literal form the expression index matches.
     seen.length = 0;
     await auditRowsByDetail(repo as never, 'act', 'marker', 'v2');
@@ -533,6 +535,13 @@ describe('gap-security 10) raw SQL interpolation allowlist', () => {
               'selectList',
               "hasIdentity ? 'OVERRIDING SYSTEM VALUE' : ''",
               "values.join(', ')",
+              // Reviewed cycle4: FK orphan fragments from
+              // quoteIdent(catalog columns); literal ISO regex;
+              // public branch from literal slug/type map + params.
+              'notNull',
+              'match',
+              'isoDate',
+              '_publicBranch',
             ].includes(expr);
           if (!safe) bad.push(`${path.relative(ROOT, file)}: \${${expr}}`);
         }

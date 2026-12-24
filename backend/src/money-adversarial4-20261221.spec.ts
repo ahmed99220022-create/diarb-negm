@@ -407,7 +407,7 @@ describe('adv4 P1-6/P2-2/P2-10 createRefund', () => {
       ],
       Order: [{ ...orderRow }],
     });
-    ctx.raw.adapter = () => ({ provider: 'kashier' });
+    ctx.raw.injectedAdapter = { provider: 'kashier' };
     const owner = { id: 'owner-1', sid: 's' } as never;
     const row = (await ctx.svc.createRefund(owner, 'sess-1', {
       amountMinor: 10000,
@@ -460,11 +460,11 @@ describe('adv4 P1-6/P2-2/P2-10 createRefund', () => {
         },
       ],
     });
-    ctx.raw.adapter = () => ({
+    ctx.raw.injectedAdapter = {
       provider: 'generic_hosted',
       createRefund: () =>
         Promise.resolve({ providerRefundId: 'ref-1', status: 'pending' }),
-    });
+    };
     const row = await ctx.svc.createRefund(
       { id: 'owner-1', sid: 's' } as never,
       'sess-bal',
@@ -478,11 +478,11 @@ describe('adv4 P1-6/P2-2/P2-10 createRefund', () => {
       sessions: [orderSession({ status: 'disputed', disputedMinor: 6000 })],
       Order: [{ ...orderRow }],
     });
-    ctx.raw.adapter = () => ({
+    ctx.raw.injectedAdapter = {
       provider: 'generic_hosted',
       createRefund: () =>
         Promise.resolve({ providerRefundId: 'ref-2', status: 'pending' }),
-    });
+    };
     const owner = { id: 'owner-1', sid: 's' } as never;
     const row = await ctx.svc.createRefund(owner, 'sess-1', {
       amountMinor: 4000,
@@ -531,6 +531,7 @@ describe('adv4 P2-9 failed card refund compensation', () => {
           checkoutSessionId: 'sess-1',
           amountMinor: 10000,
           status: 'requested',
+          provider: 'generic_hosted',
           providerRefundId: 'ref-f1',
         },
       ],
@@ -1146,7 +1147,7 @@ describe('adv4 source pins (P2-1/P2-5/P2-7/P2-9/P2-10/P2-11)', () => {
   it('paidByDay deposit net of refunds, balance actually collected', () => {
     const admin = read('admin', 'admin.module.ts');
     expect(admin).toContain(
-      'FROM refund_requests rr WHERE rr."orderId" = o.id::text',
+      'FROM refund_requests rr WHERE rr."orderId"::text = o.id::text',
     );
     expect(admin).toContain('MAX(rr."originalTotal")');
   });

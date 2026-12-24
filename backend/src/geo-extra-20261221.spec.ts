@@ -74,7 +74,9 @@ describe('geo-extra source pins (gates must not silently drop)', () => {
   });
   it('P1-3 owner phone: exact-only for non-privileged search', () => {
     const s = src('catalog/catalog.module.ts');
-    expect(s).toContain('phoneExact');
+    // ADV5 P2-2: owner phone clause only for privileged/own scope
+    expect(s).toContain('const ownerPhoneClause =');
+    expect(s).toContain("privileged || ownScope ? ' OR u.phone LIKE :like' : ''");
     expect(s).not.toContain('OR u.phone LIKE :like)))`');
   });
   it('P1-4/P2-9 catalog: SQL distance order, capped JS window, strict coords', () => {
@@ -87,7 +89,7 @@ describe('geo-extra source pins (gates must not silently drop)', () => {
   });
   it('P2-1 courier GPS: duty gate, accuracy, coalesce, jump refusal, clear on busy', () => {
     const s = src('people/people.module.ts');
-    expect(s).toContain('accuracy > 1000');
+    expect(s).toContain('accuracy > 500'); // ADV7 P2-10 tightened
     expect(s).toContain('nowMs - prevAt < 5000');
     expect(s).toContain('courierGpsJumpRejected');
     expect(s).toContain('c.lastLocationAt = null');
@@ -102,7 +104,7 @@ describe('geo-extra source pins (gates must not silently drop)', () => {
   });
   it('P2-6 employee/user search pushed to SQL', () => {
     expect(src('ops/ops.module.ts')).toContain(
-      "leftJoin('users', 'u', 'u.id = e.\"userId\"')",
+      "leftJoin('users', 'u', 'u.id::text = e.\"userId\"::text')",
     );
     const admin = src('admin/admin.module.ts');
     expect(admin).toContain('EXISTS (SELECT 1 FROM vendors v');

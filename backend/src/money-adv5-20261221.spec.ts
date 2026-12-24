@@ -129,7 +129,7 @@ describe('money-adv5 source pins', () => {
   it('P1-3 card deposit due nets depositPaid, cumulative on settle', () => {
     const c = read('card-gateway/card-gateway.module.ts');
     expect(c).toContain(
-      'Number(b.vendorDepositAmount || 0) - Number(b.depositPaid || 0)',
+      'Number(b.vendorDepositAmount ?? 0) - Number(b.depositPaid ?? 0)',
     );
     expect(c).not.toContain('b.depositPaid = amount;');
   });

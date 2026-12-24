@@ -540,13 +540,13 @@ describe('adv3 P1-2/P1-7 createRefund ambiguity + checkout zombie', () => {
       Order: [{ id: 'order-1', vendorId: 'v1', userId: 'cust-1' }],
     });
     let fail = true;
-    ctx.raw.adapter = () => ({
+    ctx.raw.injectedAdapter = {
       provider: 'kashier',
       createRefund: () =>
         fail
           ? Promise.reject(new Error('timeout after execute'))
           : Promise.resolve({ providerRefundId: 'ref-9', status: 'pending' }),
-    });
+    };
     const owner = { id: 'owner-1', sid: 's' } as never;
     await expect(
       ctx.svc.createRefund(owner, 'sess-1', {
@@ -601,7 +601,7 @@ describe('adv3 P1-2/P1-7 createRefund ambiguity + checkout zombie', () => {
         meta: { vendorId: 'v1', stage: 'initial' },
       });
     ctx.raw.sanitizeMetadata = () => ({});
-    ctx.raw.adapter = () => ({
+    ctx.raw.injectedAdapter = {
       provider: 'kashier',
       createHostedCheckout: () =>
         Promise.resolve({
@@ -609,7 +609,7 @@ describe('adv3 P1-2/P1-7 createRefund ambiguity + checkout zombie', () => {
           hostedCheckoutUrl: 'https://gateway.example.test/pay/new',
         }),
       getPaymentStatus: () => Promise.resolve({ status: 'pending' }),
-    });
+    };
     const dto = {
       purpose: 'order',
       referenceId: 'order-1',
@@ -622,7 +622,7 @@ describe('adv3 P1-2/P1-7 createRefund ambiguity + checkout zombie', () => {
       ctx.svc.createCheckout({ id: 'cust-1' } as never, dto),
     ).rejects.toThrow(/صفحة دفع سابقة/);
     // Gateway confirms the old page expired: replacement mints.
-    (ctx.raw.adapter as () => Row) = () => ({
+    ctx.raw.injectedAdapter = {
       provider: 'kashier',
       createHostedCheckout: () =>
         Promise.resolve({
@@ -630,7 +630,7 @@ describe('adv3 P1-2/P1-7 createRefund ambiguity + checkout zombie', () => {
           hostedCheckoutUrl: 'https://gateway.example.test/pay/new',
         }),
       getPaymentStatus: () => Promise.resolve({ status: 'expired' }),
-    });
+    };
     const view = (await ctx.svc.createCheckout(
       { id: 'cust-1' } as never,
       dto,
@@ -659,6 +659,7 @@ describe('adv3 P1-2/P1-7 createRefund ambiguity + checkout zombie', () => {
     ctx.sessions.count = () => Promise.resolve(5000);
     const out = (await ctx.svc.reconciliation({
       id: 'owner-1',
+      sid: 's1',
     } as never)) as Row;
     const window = out.window as Row;
     expect(window.truncated).toBe(true);

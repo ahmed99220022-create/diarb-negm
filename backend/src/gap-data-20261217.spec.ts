@@ -297,6 +297,7 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
     Object.assign(q, {
       producer: {
         command: (cmd: string, ...args: string[]) => {
+          if (cmd === 'SET') return Promise.resolve('OK'); // sweep lock
           if (cmd === 'LRANGE')
             return Promise.resolve([...(lists.get(args[0]) ?? [])]);
           if (cmd === 'LPUSH') {
@@ -510,7 +511,10 @@ describe('gap: هجرات وأوديت — ثوابت ثابتة', () => {
     ]);
     const offenders: string[] = [];
     for (const f of readdirSync(MIG).filter((x) => x.endsWith('.sql'))) {
-      const sql = readFileSync(join(MIG, f), 'utf8');
+      const sql = readFileSync(join(MIG, f), 'utf8').replace(
+        /^--.*$/gm,
+        '',
+      );
       const created = [
         ...sql.matchAll(
           /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?(\w+)"?/gi,

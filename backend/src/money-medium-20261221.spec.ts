@@ -346,9 +346,17 @@ describe('item 4 — delete order/booking never erases money', () => {
         ...adminDs,
         transaction: (fn: (tx: unknown) => Promise<unknown>) =>
           fn({
-            findOne: () => Promise.resolve({ stockRestored: true }),
+            findOne: async () => {
+              const seeded = await (
+                extra.orders as
+                  | { findOne?: () => Promise<Record<string, unknown>> }
+                  | undefined
+              )?.findOne?.();
+              return { stockRestored: true, userId: 'cust-1', ...seeded };
+            },
             find: () => Promise.resolve([]),
             delete: () => Promise.resolve({ affected: 1 }),
+            update: () => Promise.resolve({ affected: 0 }),
             query: () => Promise.resolve([]),
             save: (x: unknown) => Promise.resolve(x),
           }),
@@ -356,6 +364,13 @@ describe('item 4 — delete order/booking never erases money', () => {
       audit: { create: (x: unknown) => x, save: () => Promise.resolve({}) },
       stockWatch: { noteStockChange: () => Promise.resolve() },
       freeCourierIfIdle: () => Promise.resolve(),
+      findDeliveryForOrder: () => Promise.resolve(null),
+      reverseWalletSpendTx: (_tx: unknown, arg: unknown) =>
+        (
+          extra.reverseWalletSpend as
+            | ((o: unknown) => Promise<void>)
+            | undefined
+        )?.(arg) ?? Promise.resolve(),
       ...extra,
     });
     return svc as unknown as {

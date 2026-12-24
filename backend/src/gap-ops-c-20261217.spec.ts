@@ -374,6 +374,23 @@ function taskSvc(row: Row, staff: boolean) {
       Object.assign(stored, patch);
       return Promise.resolve({ affected: 1 });
     }),
+    createQueryBuilder: () => {
+      let patch: Row = {};
+      const qb: Row = {
+        update: () => qb,
+        set: (p: Row) => {
+          patch = p;
+          return qb;
+        },
+        where: () => qb,
+        andWhere: () => qb,
+        execute: () => {
+          Object.assign(stored, patch);
+          return Promise.resolve({ affected: 1 });
+        },
+      };
+      return qb;
+    },
   };
   svc.hasPerm = () => Promise.resolve(staff);
   svc.users = {
