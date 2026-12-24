@@ -6600,7 +6600,7 @@ var _enSheet = (typeof dnIsEn === 'function' && dnIsEn());
 var backBtn = __dnModalDismissable
 ? '<button class="sheet-back" onclick="closeModalBack()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="' + (_enSheet ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7') + '"/></svg>' + (_enSheet ? 'Back' : 'رجوع') + '</button>'
 : '';
-/* U-06: مبدّل لغة داخل شريط الـsheet — التبديل في نفس الشاشة. */
+/* U-06: in-sheet language toggle (same-screen switch). */
 var langBtn = '<button type="button" class="cart-btn sheet-lang" data-no-i18n lang="' + (_enSheet ? 'ar' : 'en')
 + '" aria-label="' + (_enSheet ? 'التبديل إلى العربية' : 'Switch to English')
 + '" onclick="dnSheetToggleLang(this)">' + (_enSheet ? 'العربية' : 'English') + '</button>';
@@ -16960,8 +16960,8 @@ return name;
 The honorific is system text and stays translatable (esc, outside
 any bdi); only the person's name is user content (escU: escaped +
 <bdi data-no-i18n> so the EN dictionary can never mangle it).
-Server customerTitle arrives pre-joined («السيد <name>» /
-«العميل <name>» / bare «عميل») — split the known honorific off;
+Server customerTitle arrives pre-joined (honorific + name,
+or the bare customer word) — split the known honorific off;
 an unrecognised shape is treated as pure user content (escU whole,
 never raw). Returns '' when there is no name, so callers keep
 their own system fallback outside the bdi. */
@@ -58342,7 +58342,7 @@ proper name) — see i18n-coverage-gaps spec. */
 "يبدأ الظهور من (اختياري)":"Starts showing from (optional)",
 "يختفي بعد (اختياري)":"Stops showing after (optional)",
 "القائمة وصلت لحد العرض (500 بنر) — ممكن يكون في بنرات أقدم مش ظاهرة هنا.":"The list hit the display limit (500 banners) — older banners may not be shown here.",
-"الترتيب":"Order",
+"الترتيب":"Sort order",
 "الرابط (https)":"Link (https)",
 "يبدأ من":"Starts from",
 "يختفي بعد":"Stops after",
@@ -58380,7 +58380,7 @@ proper name) — see i18n-coverage-gaps spec. */
 "ماقدرناش نبعت المستند — حاول مرة أخرى.":"We could not send the document — try again.",
 "تنظيف الصور: اتفحص":"Image cleanup: scanned",
 "واتحذف":"and deleted",
-"غير مستخدمة وفضل":"unused, and remaining",
+"غير مستخدمة وفضل":"unused; remaining",
 "ماقدرناش ننضّف الصور — التنظيف مرة واحدة في الساعة.":"We could not clean up the images — cleanup runs once an hour.",
 "الصق رابط الصورة اللي عاوز تحذفها من رفعك الأول.":"Paste the link of the image you want to delete from your uploads first.",
 "اتحذفت الصورة من رفعك.":"The image was deleted from your uploads.",
@@ -69710,23 +69710,6 @@ stopwords, search keywords and code-comment fragments stay excluded. */
 "اتمسحت أقدم مفاتيح منع التكرار عشان المساحة — إعادة عملية قديمة جدًا بنفسك ممكن تتكرر، اتأكد قبل ما تعيدها.":"The oldest duplicate-prevention keys were deleted to free space — retrying a very old operation yourself could duplicate it, so check before retrying.",
 "مفيش زر مسح حساب داخل التطبيق. لو عاوز تقفل حسابك أو تمسح بياناتك، افتح تذكرة من مركز المساعدة والإدارة هتتواصل معاك وتوضح لك اللي هيتمسح واللي لازم يفضل للسجلات المالية.":"There is no account-deletion button in the app. If you want to close your account or delete your data, open a ticket from the help centre and the administration will contact you and explain what will be deleted and what must be kept for financial records.",
 "ممكن بعض الإعلانات ما تكونش ظاهرة دلوقتي — القائمة اتقطعت عشان عدد الإعلانات كبير جدًا. جرّب تاني بعد شوية أو ضيّق الفلاتر.":"Some ads may not be shown right now — the list was cut short because there are too many ads. Try again in a bit or narrow the filters.",
-"اعمل ايه":"What should I do",
-"ابدأ منين":"Where do I start",
-"مش فاهم":"I do not understand",
-"ساعدني":"Help me",
-"اعمل حساب":"Create an account",
-"اسجل حساب":"Register an account",
-"اطلب ازاي":"How do I order",
-"طلبي فين":"Where is my order",
-"وصل فين":"Where has it got to",
-"افتح نشاط":"Open a business",
-"اضيف منتج":"Add a product",
-"أكد تحويل":"Confirm a transfer",
-"مش ظاهر":"Not shown",
-"مش باين":"Not visible",
-"انجليزي":"English",
-"اكسل":"Excel",
-"محفظه":"Wallet",
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 /* R6: merge dnPick-registered pairs (see dnPick) into DICT so the
@@ -69901,7 +69884,7 @@ if(phraseOut.indexOf(PHRASE_RES[i].k) !== -1) phraseOut = phraseOut.replace(PHRA
  }
 if(phraseOut !== out){
 var _remain = phraseOut.match(/[\u0621-\u064A\u0671-\u06D3]{3,}/g) || [];
-var _chromeWords = {'في':1,'من':1,'إلى':1,'على':1,'عن':1,'مع':1,'بعد':1,'قبل':1,'عند':1,'لدى':1,'بين':1,'غير':1,'كل':1,'أي':1,'هو':1,'هي':1,'ما':1,'لا':1,'لم':1,'لن':1,'أن':1,'إن':1,'أو':1,'ثم':1,'حتى':1};
+var _chromeWords = {في:1,من:1,إلى:1,على:1,عن:1,مع:1,بعد:1,قبل:1,عند:1,لدى:1,بين:1,غير:1,كل:1,أي:1,هو:1,هي:1,ما:1,لا:1,لم:1,لن:1,أن:1,إن:1,أو:1,ثم:1,حتى:1};
 var _prose = _remain.filter(function(w){ return !_chromeWords[w]; });
 if(_prose.length === 0) out = phraseOut;
 /* else: keep `out` (anchored composites only) — no partial
