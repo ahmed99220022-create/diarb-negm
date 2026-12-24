@@ -3321,7 +3321,7 @@ export class OpsService {
   }
 
   async permissionsImportTemplate(vendorId: string, user: AuthedUser) {
-    const teamVendor = await this.vendorGrantOwnerOnly(vendorId, user);
+    await this.vendorGrantOwnerOnly(vendorId, user);
     return buildPermissionsTemplateXlsx();
   }
 
