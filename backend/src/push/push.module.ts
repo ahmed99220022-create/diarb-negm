@@ -2314,14 +2314,25 @@ export class PushService {
           };
           const topic = fcmTopic(tag);
           if (topic) options.topic = topic;
-          const res = await sender(
-            {
-              endpoint: row.endpoint,
-              keys: { p256dh: row.p256dh, auth: row.auth },
-            },
-            body,
-            options,
-          );
+          // web-push `timeout` does not bound a hanging CONNECT
+          // (proxy/DNS stall held a register request 300s), so race
+          // the sender against the same 10s budget.
+          const res = await Promise.race([
+            sender(
+              {
+                endpoint: row.endpoint,
+                keys: { p256dh: row.p256dh, auth: row.auth },
+              },
+              body,
+              options,
+            ),
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error('push send timeout')),
+                10_000,
+              ),
+            ),
+          ]);
           return {
             endpoint: row.endpoint,
             ok: true,

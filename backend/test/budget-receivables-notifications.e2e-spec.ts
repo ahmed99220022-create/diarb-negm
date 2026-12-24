@@ -331,16 +331,6 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
       timeZone: 'Africa/Cairo',
     }).format(new Date()); // server asOf is Cairo date, not UTC
 
-    // اشتراك push ميت للمالك: محاولة الإرسال تُقاس (تُرفض فورًا).
-    const sub = await req(
-      'POST',
-      '/push/subscriptions',
-      owner,
-      deadEndpoint(`owner-${Date.now()}`),
-    );
-    expect([200, 201]).toContain(sub.status);
-    expect(sub.body.subscribed).toBe(true);
-
     // مندوب جديد تابع لشركة توصيل.
     const courierUser = await freshCustomer();
     const reg = await req('POST', '/couriers/register', courierUser.token, {
@@ -622,6 +612,19 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     );
     expect(rf1b).toBeTruthy();
     expect(rf1b.status).toBe('overdue');
+
+    // اشتراك push ميت للمالك أخيرًا: لو اتسجل بدري، كل notify
+    // للمالك أثناء تجهيز beforeAll (تسجيل مستخدم/طلبات) بيستنى
+    // endpoint معلق وبيعلق الـhook (register أخد 300s محليًا).
+    // محاولة الإرسال تُقاس في فحص المستحقات نفسه.
+    const sub = await req(
+      'POST',
+      '/push/subscriptions',
+      owner,
+      deadEndpoint(`owner-${Date.now()}`),
+    );
+    expect([200, 201]).toContain(sub.status);
+    expect(sub.body.subscribed).toBe(true);
   }, 180000);
 
   // صفوف جرس مستخدم ما من نوع receivable_alert.
