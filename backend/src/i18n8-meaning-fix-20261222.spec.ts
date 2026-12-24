@@ -281,8 +281,8 @@ describe('i18n8 P2-2/P2-3/P2-4 DICT terminology + dead keys', () => {
     expect(dict).not.toMatch(/delivery (manager|person|officer|agent|staff)/i);
     expect(dict).not.toMatch(/merchant(?! ID)/i);
     expect(dict).not.toContain('Professor');
-    expect(dict).toMatch(/موقوف دلوقتي['\"]\s*:\s*['\"]Suspended now['\"]/);
-    expect(dict).toMatch(/إيقاف المنتج['\"]\s*:\s*['\"]Unpublish product['\"]/);
+    expect(dict).toMatch(/موقوف دلوقتي['"]\s*:\s*['"]Suspended now['"]/);
+    expect(dict).toMatch(/إيقاف المنتج['"]\s*:\s*['"]Unpublish product['"]/);
     expect(dict).toContain('Email (sign-in identity)');
     // No DICT key embeds code concatenation any more.
     const dead = dict.match(
