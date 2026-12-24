@@ -37,6 +37,12 @@ function svc<T>(
 ): T {
   const o = Object.create(Cls.prototype as object) as Record<string, unknown>;
   Object.assign(o, fields);
+  if (!o.users) o.users = { findOne: () => Promise.resolve(null) };
+  if (!o.audit)
+    o.audit = {
+      create: (x: unknown) => x,
+      save: (x: unknown) => Promise.resolve(x),
+    };
   return o as T;
 }
 const dup23505 = () => {
@@ -90,6 +96,7 @@ describe('Task-B Rx priceOrder piastre + conditional claim', () => {
       ds: {
         transaction: (cb: (tx: unknown) => Promise<unknown>) =>
           cb({
+            save: (_e: unknown, x: unknown) => Promise.resolve(x),
             update: (
               _e: unknown,
               where: unknown,
@@ -184,6 +191,7 @@ describe('Task-B setOrderPaymentMethod conditional claim', () => {
       ds: {
         transaction: (cb: (tx: unknown) => Promise<unknown>) =>
           cb({
+            save: (_e: unknown, x: unknown) => Promise.resolve(x),
             update: (
               _e: unknown,
               where: unknown,

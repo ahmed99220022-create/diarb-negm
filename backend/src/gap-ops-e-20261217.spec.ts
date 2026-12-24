@@ -168,6 +168,13 @@ function baseSvc() {
   svc.notifyVendorTeamWithPerm = jest.fn(() => Promise.resolve(undefined));
   svc.notifyOwnerAndTeam = jest.fn(() => Promise.resolve(undefined));
   svc.presentBookingLoaded = (x: Row) => x;
+  svc.ds = {
+    query: () => Promise.resolve([]),
+    getRepository: () => ({
+        find: () => Promise.resolve([]),
+        findOne: () => Promise.resolve(null),
+      }),
+  };
   svc.vendors = {
     findOne: () =>
       Promise.resolve({ id: VID, ownerId: VOWNER, nameAr: 'عيادة' }),
@@ -495,7 +502,15 @@ describe('2) emergency choice conditional writes + partial failure', () => {
             ),
           query: () => Promise.resolve([]),
           save: txSave,
+          getRepository: () => ({
+        find: () => Promise.resolve([]),
+        findOne: () => Promise.resolve(null),
+      }),
         }),
+      getRepository: () => ({
+        find: () => Promise.resolve([]),
+        findOne: () => Promise.resolve(null),
+      }),
     };
     await expect(
       svc.regroupEmergencyPatients({ id: VOWNER, role: 'vendor' }, RID, {

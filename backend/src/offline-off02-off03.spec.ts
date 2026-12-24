@@ -424,7 +424,11 @@ function extractBlock(): string {
   if (s < 0 || e <= s) throw new Error('queue block markers missing');
   const pStart = HTML.indexOf('var DN_PENDING_LOGOUT_KEY');
   const pEnd = HTML.indexOf('function dnScheduleRefresh');
-  return HTML.slice(pStart, pEnd) + '\n' + HTML.slice(s, e);
+  const hStart = HTML.indexOf('function dnApiHeaders(');
+  const hEnd = HTML.indexOf('function dnAppBasePath');
+  const headers =
+    hStart >= 0 && hEnd > hStart ? HTML.slice(hStart, hEnd) : '';
+  return headers + '\n' + HTML.slice(pStart, pEnd) + '\n' + HTML.slice(s, e);
 }
 const jwtClaims = (c: Record<string, unknown>) =>
   'h.' + Buffer.from(JSON.stringify(c)).toString('base64url') + '.s';

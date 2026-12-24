@@ -12,7 +12,29 @@ import { employeeOrderCollected } from '../employee-commission';
 import type { AuthedUser } from '../common';
 
 const owner = { id: 'owner-1', role: 'admin' } as AuthedUser;
-const empty = { find: jest.fn(() => Promise.resolve([])) };
+const qbStub = () => {
+  const qb: Record<string, unknown> = {};
+  for (const m of [
+    'innerJoin',
+    'leftJoin',
+    'select',
+    'addSelect',
+    'where',
+    'andWhere',
+    'groupBy',
+    'addGroupBy',
+    'orderBy',
+    'addOrderBy',
+  ])
+    qb[m] = () => qb;
+  qb.getRawMany = () => Promise.resolve([]);
+  qb.getMany = () => Promise.resolve([]);
+  return qb;
+};
+const empty = {
+  find: jest.fn(() => Promise.resolve([])),
+  createQueryBuilder: jest.fn(() => qbStub()),
+};
 
 function financeSvc(over: Record<string, unknown>) {
   const svc = Object.create(FinanceService.prototype) as FinanceService;

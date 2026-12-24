@@ -619,6 +619,10 @@ describe('7) عمولة الموظفين بحدود القاهرة لا UTC', ()
       // their resource's vendor — the report now reads resources.
       resources: empty,
       refunds: qbRepo([]),
+      ds: {
+        query: jest.fn(() => Promise.resolve([])),
+        getRepository: () => ({ find: () => Promise.resolve([]) }),
+      },
     });
     const rep = await svc.employeeCommissionsReport(owner, {
       from: '2026-12-01',

@@ -42,7 +42,11 @@ function extractBlock(): string {
   const pEnd = HTML.indexOf('function dnScheduleRefresh');
   if (pStart < 0 || pEnd <= pStart)
     throw new Error('pending-logout slice missing');
-  return HTML.slice(pStart, pEnd) + '\n' + HTML.slice(start, end);
+  const hStart = HTML.indexOf('function dnApiHeaders(');
+  const hEnd = HTML.indexOf('function dnAppBasePath');
+  const headers =
+    hStart >= 0 && hEnd > hStart ? HTML.slice(hStart, hEnd) : '';
+  return headers + '\n' + HTML.slice(pStart, pEnd) + '\n' + HTML.slice(start, end);
 }
 
 function makeStorage() {

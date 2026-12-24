@@ -230,6 +230,14 @@ function svc<T>(
   Object.assign(s, fields);
   // Tier-1 step-up (auth/stepup-coverage): fee/plan setters require
   // a fresh proof — default the harness session to stepped-up.
+  if (!s.categories) {
+    s.categories = {
+      findOne: () => Promise.resolve({ id: UUID, slug: 'sports' }),
+    };
+  }
+  if (!s.users) {
+    s.users = { findOne: () => Promise.resolve(null) };
+  }
   if (!s.audit) {
     s.audit = {
       create: (x: unknown) => x,

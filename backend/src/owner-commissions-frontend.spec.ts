@@ -48,6 +48,8 @@ function runComm(opts: {
     Promise,
     Date,
     esc: (s: string | number | null | undefined) => String(s ?? ''),
+    escU: (s: string | number | null | undefined) =>
+      '<bdi data-no-i18n data-user-content>' + String(s ?? '') + '</bdi>',
     escJs: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/\\/g, '\\\\')
