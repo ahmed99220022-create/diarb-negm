@@ -85,11 +85,13 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
   it('distinct slot is refcounted across concurrent same-address sends', async () => {
     const { ds, store } = fakeDs(() => false);
     const svc = new MailerService(ds as never);
-    const reserve = (
+    const reserveMethod = (
       svc as never as {
-        reserveMailQuota(e: string): Promise<() => Promise<void>>;
+        reserveMailQuota: (e: string) => Promise<() => Promise<void>>;
       }
-    ).reserveMailQuota.bind(svc);
+    ).reserveMailQuota;
+    const reserve = (e: string) =>
+      reserveMethod.call(svc, e) as Promise<() => Promise<void>>;
     const releaseA = await reserve('a@example.com');
     const releaseB = await reserve('a@example.com');
     const distinctKey = [...store.keys()].find((k) =>
@@ -117,7 +119,7 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
     const { ds, store } = fakeDs(() => false);
     const svc = new MailerService(ds as never);
     const svcTyped = svc as never as {
-      reserveMailQuota(e: string): Promise<() => Promise<void>>;
+      reserveMailQuota: (e: string) => Promise<() => Promise<void>>;
     };
     const get = (frag: string) =>
       store.get([...store.keys()].find((k) => k.includes(frag)) as string);
@@ -136,7 +138,7 @@ describe('stage5 reliability audit: mail quota reserve cleanup', () => {
     const { ds, store } = fakeDs(() => false);
     const svc = new MailerService(ds as never);
     const svcTyped = svc as never as {
-      reserveMailQuota(e: string): Promise<() => Promise<void>>;
+      reserveMailQuota: (e: string) => Promise<() => Promise<void>>;
     };
     const get = (frag: string) =>
       store.get([...store.keys()].find((k) => k.includes(frag)) as string);

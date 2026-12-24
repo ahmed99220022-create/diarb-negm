@@ -9,7 +9,7 @@
 // effect, wrong amount and unknown receipt reference are refused.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 
 async function req(
   method: string,
@@ -30,7 +30,11 @@ async function req(
 }
 
 let seq = 0;
-async function freshUser(): Promise<Row> {
+async function freshUser(): Promise<{
+  id: string;
+  phone: string;
+  token: string;
+}> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
   const reg = await req('POST', '/auth/register', undefined, {
     phone,
@@ -43,7 +47,11 @@ async function freshUser(): Promise<Row> {
     code: reg.body.code,
   });
   expect([200, 201]).toContain(ver.status);
-  return { id: reg.body.id, phone, token: ver.body.token };
+  return {
+    id: reg.body.id as string,
+    phone,
+    token: ver.body.token as string,
+  };
 }
 
 describe('Cluster B — subscription receipt confirm (self-deadlock regression)', () => {
@@ -58,7 +66,7 @@ describe('Cluster B — subscription receipt confirm (self-deadlock regression)'
       password: ownerPassword,
     });
     expect([200, 201]).toContain(login.status);
-    admin = login.body.token;
+    admin = login.body.token as string;
     const cats = await req('GET', '/categories');
     expect(cats.status).toBe(200);
     restCat = (cats.body as unknown as Row[]).find(
@@ -67,7 +75,10 @@ describe('Cluster B — subscription receipt confirm (self-deadlock regression)'
     expect(restCat).toBeTruthy();
   });
 
-  async function makeSubVendor(): Promise<Row> {
+  async function makeSubVendor(): Promise<{
+    id: string;
+    ownerToken: string;
+  }> {
     const owner = await freshUser();
     const pending = await req('POST', '/vendors', owner.token, {
       nameAr: `مطعم عنقود ب ${Date.now()}-${seq++}`,
@@ -80,7 +91,7 @@ describe('Cluster B — subscription receipt confirm (self-deadlock regression)'
     expect([200, 201]).toContain(pending.status);
     const approved = await req(
       'POST',
-      `/vendors/${pending.body.id}/approve`,
+      `/vendors/${pending.body.id as string}/approve`,
       admin,
       {
         ownerId: owner.id,
@@ -97,12 +108,12 @@ describe('Cluster B — subscription receipt confirm (self-deadlock regression)'
     const ownerToken = relogin.body.token as string;
     const agreed = await req(
       'POST',
-      `/subscriptions/vendor/${pending.body.id}/agree-terms`,
+      `/subscriptions/vendor/${pending.body.id as string}/agree-terms`,
       ownerToken,
       {},
     );
     expect([200, 201]).toContain(agreed.status);
-    return { id: pending.body.id, ownerToken };
+    return { id: pending.body.id as string, ownerToken };
   }
 
   it('confirm succeeds, activates once, re-confirm 409s without a second effect', async () => {
@@ -118,7 +129,7 @@ describe('Cluster B — subscription receipt confirm (self-deadlock regression)'
 
     const confirmed = await req(
       'POST',
-      `/subscriptions/receipts/${submitted.body.id}/confirm`,
+      `/subscriptions/receipts/${submitted.body.id as string}/confirm`,
       admin,
       { reason: 'تحقق' },
     );
@@ -136,7 +147,7 @@ describe('Cluster B — subscription receipt confirm (self-deadlock regression)'
 
     const again = await req(
       'POST',
-      `/subscriptions/receipts/${submitted.body.id}/confirm`,
+      `/subscriptions/receipts/${submitted.body.id as string}/confirm`,
       admin,
       { reason: 'تحقق' },
     );

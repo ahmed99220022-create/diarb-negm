@@ -207,7 +207,7 @@ describe('global SSE ceiling + shed', () => {
 });
 
 describe('PushController shed response: 503 + Retry-After', () => {
-  it('answers ServiceUnavailable with code + Retry-After header, admitted path unchanged', () => {
+  it('answers ServiceUnavailable with code + Retry-After header, admitted path unchanged', async () => {
     const rt = withCap('1');
     const ctrl = new PushController({} as never, rt);
     const headers: Record<string, string> = {};
@@ -216,11 +216,11 @@ describe('PushController shed response: 503 + Retry-After', () => {
         headers[k] = v;
       },
     };
-    const ok = ctrl.events({ id: 'a' } as never, res);
+    const ok = await ctrl.events({ id: 'a' } as never, res);
     const sub = ok.subscribe(() => {});
     let err: unknown;
     try {
-      ctrl.events({ id: 'b' } as never, res);
+      await ctrl.events({ id: 'b' } as never, res);
     } catch (e) {
       err = e;
     }

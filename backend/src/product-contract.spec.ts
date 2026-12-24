@@ -562,7 +562,9 @@ describe('Excel — دفعات وصورة ووصف', () => {
     );
     expect(out.createdCount).toBe(1);
     expect(out.failedCount).toBe(1);
-    expect(out.errors[0].errors.join(' ')).toMatch(/مكرر في الملف نفسه/);
+    expect(
+      (out.errors as Array<{ errors: string[] }>)[0].errors.join(' '),
+    ).toMatch(/مكرر في الملف نفسه/);
     const no = makeService({ teamPerms: [] });
     await expect(
       no.svc.importProducts(VENDOR_ID, 'emp-1', FILE(csv), false),
@@ -656,7 +658,9 @@ describe('R3-D302 — http مرفوض في كل مسارات الصورة، وا
     );
     expect(out.createdCount).toBe(1);
     expect(out.failedCount).toBe(1);
-    expect(out.errors[0].errors.join(' ')).toMatch(/يبدأ بـ https:\/\//);
+    expect(
+      (out.errors as Array<{ errors: string[] }>)[0].errors.join(' '),
+    ).toMatch(/يبدأ بـ https:\/\//);
     expect(saved).toHaveLength(1);
     expect(saved[0].imageUrl).toBe('https://example.com/j.jpg');
   });

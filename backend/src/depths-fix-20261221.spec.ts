@@ -186,7 +186,7 @@ describe('presenters P2-2/P2-4 slimming', () => {
 });
 
 describe('people P1-2/P2-1 (commission debt + rounding)', () => {
-  const svc = Object.create(PeopleService.prototype) as PeopleService & {
+  const svc = Object.create(PeopleService.prototype) as {
     byModelBreakdown: (
       rows: unknown[],
     ) => Record<string, Record<string, number>>;

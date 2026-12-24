@@ -166,7 +166,7 @@ describe('Excel P1/P2', () => {
     expect(out.errors[0].errors.join(' ')).toMatch(/صيغة Excel/);
   });
   it('open stock garbage and unknown category warn, not silent (EX-P2-6)', () => {
-    const row = Array(14).fill('');
+    const row: string[] = Array<string>(14).fill('');
     row[0] = 'عصير';
     row[1] = '50';
     row[4] = 'مفتوحة';

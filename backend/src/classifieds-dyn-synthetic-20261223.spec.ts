@@ -373,7 +373,7 @@ describe('classifieds dynamic synthetic', () => {
     expect(ok).toHaveLength(1);
     expect(bad).toHaveLength(1);
     expect(w.ads).toHaveLength(1);
-    const reason = (bad[0]).reason as Row;
+    const reason = bad[0].reason as Row;
     expect(reason.code).not.toBe('25P02');
     expect(statusOf(reason)).toBe(403);
     // Loser's transaction was not poisoned: he can still post his own ad.
@@ -389,9 +389,7 @@ describe('classifieds dynamic synthetic', () => {
       w.svc().createAd(U('user-a'), estateDto({ idempotencyKey: 'dup-key-2' })),
     ]);
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
-    const ids = results.map(
-      (r) => ((r as PromiseFulfilledResult<Row>).value).id,
-    );
+    const ids = results.map((r) => (r as PromiseFulfilledResult<Row>).value.id);
     expect(ids[0]).toBe(ids[1]);
     expect(w.ads).toHaveLength(1);
   });
@@ -706,7 +704,7 @@ describe('classifieds dynamic synthetic', () => {
     expect(w.ads).toHaveLength(1);
     // The in-lock / in-tx / raced paths go through assertAdReplay:
     // pin that it has no admin exemption either.
-    const assertReplay = (
+    const assertReplayMethod = (
       s as unknown as {
         assertAdReplay: (
           prior: Row,
@@ -714,13 +712,14 @@ describe('classifieds dynamic synthetic', () => {
           dto: Row,
         ) => Promise<void>;
       }
-    ).assertAdReplay.bind(s);
+    ).assertAdReplay;
+    const assertReplay = (prior: Row, user: AuthedUser, dto: Row) =>
+      assertReplayMethod.call(s, prior, user, dto) as Promise<void>;
     await expect(
-      assertReplay(
-        mine,
-        { id: 'owner-1', role: 'admin' } as AuthedUser,
-        { titleAr: 'شقة للبيع في ديرب', kind: 'listing' },
-      ),
+      assertReplay(mine, { id: 'owner-1', role: 'admin' } as AuthedUser, {
+        titleAr: 'شقة للبيع في ديرب',
+        kind: 'listing',
+      }),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
       assertReplay(mine, U('user-a'), {
@@ -769,9 +768,7 @@ describe('classifieds dynamic synthetic', () => {
       w.svc().createAd(U('user-a'), paidDto({ idempotencyKey: 'paid-1' })),
     ]);
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true);
-    const ids = results.map(
-      (r) => ((r as PromiseFulfilledResult<Row>).value).id,
-    );
+    const ids = results.map((r) => (r as PromiseFulfilledResult<Row>).value.id);
     expect(ids[0]).toBe(ids[1]);
     expect(w.ads).toHaveLength(1);
     // Loser's claim was rolled back to the savepoint: exactly the
