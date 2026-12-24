@@ -558,6 +558,7 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
     expect(msgOf(over)).not.toContain('Refund amount must');
     const zero = await req('POST', `/orders/${o.body.id}/refund`, admin, {
       amount: 0,
+      reason: 'اختبار استرداد صفر',
     });
     expect(zero.status).toBe(400);
     expect(msgOf(zero)).toContain('مبلغ الاسترداد لازم يكون أكبر من صفر');
@@ -583,7 +584,7 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
       'POST',
       `/orders/${cod.body.id}/refund`,
       admin,
-      { amount: 10 },
+      { amount: 10, reason: 'اختبار COD غير محصّل' },
     );
     expect(codRefund.status).toBe(400);
     expect(msgOf(codRefund)).toContain('مفيهوش مبلغ محصّل يتسترد');

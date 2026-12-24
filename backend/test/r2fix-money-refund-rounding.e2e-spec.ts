@@ -300,11 +300,13 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
 
     const rf1 = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'R2FIX استرداد اختبار',
       idempotencyKey: `r2fix-b1-${order.id}`,
     });
     expect([200, 201]).toContain(rf1.status);
     const rf2 = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'R2FIX استرداد اختبار',
       idempotencyKey: `r2fix-b2-${order.id}`,
     });
     expect([200, 201]).toContain(rf2.status);
@@ -316,6 +318,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     // Replay of the second key: no second credit, no commission move.
     const replay = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'R2FIX استرداد اختبار',
       idempotencyKey: `r2fix-b2-${order.id}`,
     });
     expect([200, 201]).toContain(replay.status);
@@ -325,6 +328,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     // Over the remaining refundable total: rejected, nothing moves.
     const over = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 101,
+      reason: 'R2FIX فوق الباقي',
     });
     expect(over.status).toBeGreaterThanOrEqual(400);
     expect((await commissionDetail(admin, vendor.vendorId)).owed).toBe(10);
@@ -332,6 +336,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     // Final partial reaching the total = full refund: zeroes + cancels.
     const rf3 = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 100,
+      reason: 'R2FIX استرداد اختبار',
       idempotencyKey: `r2fix-b3-${order.id}`,
     });
     expect([200, 201]).toContain(rf3.status);
@@ -360,6 +365,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
 
     const rf = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'R2FIX استرداد اختبار',
       idempotencyKey: `r2fix-c1-${order.id}`,
     });
     expect([200, 201]).toContain(rf.status);
@@ -369,6 +375,7 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     expect(await walletBalance(customer.token)).toBe(50);
 
     const full = await req('POST', `/orders/${order.id}/refund`, admin, {
+      reason: 'R2FIX استرداد اختبار',
       idempotencyKey: `r2fix-c2-${order.id}`,
     });
     expect([200, 201]).toContain(full.status);

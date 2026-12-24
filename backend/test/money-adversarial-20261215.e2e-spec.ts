@@ -316,12 +316,14 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
     for (const bad of [200, 50.01, -5, 0, 10.005, 1e12]) {
       const r = await req('POST', `/orders/${order.id}/refund`, admin, {
         amount: bad,
+        reason: 'MADV حدود الاسترداد',
       });
       expect(r.status).toBe(400);
     }
     expect(m2(await wallet(cust.token))).toBe('0.00');
     const ok = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'MADV استرداد مباشر',
       idempotencyKey: `madv-${tag}-direct`,
     });
     if (![200, 201].includes(ok.status))
@@ -332,10 +334,12 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
     // Idempotent replay + a further 0.01: no second credit.
     await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 50,
+      reason: 'MADV استرداد مباشر',
       idempotencyKey: `madv-${tag}-direct`,
     });
     const extra = await req('POST', `/orders/${order.id}/refund`, admin, {
       amount: 0.01,
+      reason: 'MADV فوق السقف',
     });
     expect([400, 409]).toContain(extra.status);
     expect(m2(await wallet(cust.token))).toBe('50.00');
