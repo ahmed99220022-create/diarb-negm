@@ -1864,11 +1864,16 @@ s, del_bk = call("POST", "/bookings", customer, {
 })
 check("F6 scratch booking created for delete test", s in (200, 201) and del_bk.get("id"), del_bk)
 del_bid = del_bk.get("id")
-expect403("F6 customer cannot delete a booking", "DELETE", f"/bookings/{del_bid}", mail_token)
-s, b = call("DELETE", f"/bookings/{del_bid}", admin)
-check("F6 owner hard-deletes the booking", s == 200 and b.get("deleted") is True, b)
-s, b = call("GET", f"/bookings/{del_bid}", admin)
-check("F6 deleted booking is gone", s == 404, b)
+if del_bid:
+    expect403("F6 customer cannot delete a booking", "DELETE", f"/bookings/{del_bid}", mail_token)
+    s, b = call("DELETE", f"/bookings/{del_bid}", admin)
+    check("F6 owner hard-deletes the booking", s == 200 and b.get("deleted") is True, b)
+    s, b = call("GET", f"/bookings/{del_bid}", admin)
+    check("F6 deleted booking is gone", s == 404, b)
+else:  # scratch booking failed above: record FAILs, never crash
+    check("F6 customer cannot delete a booking", False, del_bk)
+    check("F6 owner hard-deletes the booking", False, del_bk)
+    check("F6 deleted booking is gone", False, del_bk)
 s, fav = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DATE2}")
 check("F6 deleted booking frees its slot", s == 200 and "16:00" not in (fav.get("bookedStartTimes") or []), fav.get("bookedStartTimes"))
 # user delete: fresh account, then owner deletes it; owner account itself is protected
