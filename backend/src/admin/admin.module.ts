@@ -14,6 +14,7 @@ import {
   Param,
   Body,
   Query,
+  Req,
   UseGuards,
   NotFoundException,
   ForbiddenException,
@@ -6865,22 +6866,33 @@ export class AdminController {
   }
   /** حذف كائن تخزين واحد (مالك فقط): المسار بعد `storage/` مثل
    *  `receipt/<userId>/<file>.jpg` — بادئة معروفة فقط، بلا `..`.
-   *  ملاحظة Nest 11 / Express 5: معامل البدل `*path` يصل مقاطعه
-   *  مفصولة بفواصل (مصفوفة تُحوَّل إلى «a,b,c») لا بشرطات — يُعاد
-   *  وصلها هنا (مسارات الدلو مولّدة بصيغة uuid فلا فاصلة فيها
-   *  أصلًا). */
+   *  ملاحظة Nest 11 / Express 5: معامل البدل `*path` يصل مصفوفة
+   *  مقاطع — تُوصَل بشرطات هنا؛ أي فاصلة داخل مقطع تُرفض لاحقًا
+   *  ولا تُحوَّل لفاصل (LEG-B2-49). */
   @RequirePermissions('admin.storage')
   @Delete('storage/*path')
   deleteStorageObject(
     @Param('path') path: unknown,
     @CurrentUser() u: AuthedUser,
+    @Req() req: { originalUrl?: string; url?: string },
   ) {
+    // LEG-B2-49: no comma-to-slash repair — a comma in a segment is
+    // rejected downstream, never reinterpreted as a separator.
+    // NOTE: `path` here is already decoded per segment by
+    // Express/Nest (`%2F` became `/` inside a segment, `%252F`
+    // became `%2F`), so the `%` evidence is gone from it; the raw
+    // originalUrl is passed for the pre-decode `%` check, which
+    // the service runs after the owner gate.
     const raw = Array.isArray(path)
       ? path.join('/')
       : typeof path === 'string'
-        ? path.split(',').join('/')
+        ? path
         : '';
-    return this.resetSvc.deleteStorageObject(raw, u);
+    return this.resetSvc.deleteStorageObject(
+      raw,
+      u,
+      req?.originalUrl ?? req?.url ?? '',
+    );
   }
   /** حذف مهمة شركة (D21-B7، D1 #9 — مالك فقط). */
   @RequirePermissions('company_tasks.delete')

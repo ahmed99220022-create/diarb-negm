@@ -549,7 +549,31 @@ function storageConfig(): { url: string; key: string } | null {
   const url = process.env.SUPABASE_URL?.trim().replace(/\/$/, '');
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !key) return null;
-  const cfg = { url: stripQuotes(url), key: stripQuotes(key) };
+  // LEG-B2-49: the base URL is part of the containment boundary —
+  // only a bare origin may prefix storage paths. A configured URL
+  // carrying userinfo, a path (incl. '..'), query or fragment could
+  // relocate every DELETE; refuse it (fail closed, unconfigured)
+  // instead of interpolating it. https only, except loopback http
+  // for local test doubles (prod-env already refuses non-https).
+  let origin: string;
+  try {
+    const u = new URL(stripQuotes(url));
+    const loopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    if (
+      (u.protocol !== 'https:' && !(loopback && u.protocol === 'http:')) ||
+      u.username ||
+      u.password ||
+      (u.pathname !== '/' && u.pathname !== '') ||
+      u.search ||
+      u.hash
+    ) {
+      return null;
+    }
+    origin = u.origin;
+  } catch {
+    return null;
+  }
+  const cfg = { url: origin, key: stripQuotes(key) };
   if (!warnedNonJwtKey && !JWT_SHAPE.test(cfg.key)) {
     warnedNonJwtKey = true;
     keyLogger.warn(
@@ -726,6 +750,73 @@ export const STORAGE_KIND_PREFIXES = [
   'avatar/',
   'document/',
 ] as const;
+
+/** LEG-B2-49-storage-traversal (High) — segment-exact containment
+ *  for a bucket-relative object path, checked BEFORE any network
+ *  call. The old guard rejected only a literal '..' substring and an
+ *  unknown string prefix, so `receipt/%2e%2e/backups/secret.enc`
+ *  (what a double-encoded endpoint path decodes to) passed and was
+ *  interpolated raw into the storage DELETE URL, where downstream
+ *  URL normalization could fold it outside the allowed kinds.
+ *  Reject — never silently normalize/repair — anything that is not
+ *  exactly `<known-kind>/<segment>[/<segment>...]` with plain
+ *  `[A-Za-z0-9._-]` segments: no percent-encoding at any depth, no
+ *  backslash, comma, empty/dot/dot-dot segments, absolute paths,
+ *  query or fragment smuggling, whitespace or control characters.
+ *  App-issued paths are `<kind>/<uuid>/<uuid>.<ext>`, so nothing
+ *  legitimate is refused; a legacy object whose name falls outside
+ *  this charset fails closed (400) instead of being deletable
+ *  through a guess. */
+export function isSafeStorageObjectPath(path: unknown): path is string {
+  if (typeof path !== 'string' || !path || path.length > 1024) return false;
+  const segments = path.split('/');
+  // Depth >= 3: app-issued objects are <kind>/<owner>/<file>;
+  // a shallower path is never a deletable object.
+  if (segments.length < 3) return false;
+  if (
+    !(STORAGE_KIND_PREFIXES as readonly string[]).includes(`${segments[0]}/`)
+  ) {
+    return false;
+  }
+  return segments.every(
+    (s) =>
+      /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s) &&
+      !s.includes('..') &&
+      !s.endsWith('.'),
+  );
+}
+
+/** LEG-B2-49 (%2F follow-up) — RAW wire check, before any decoding.
+ *  Express/Nest decode each `*path` segment once BEFORE the service
+ *  sees it, so `%2F`/`%2f` arrives as a literal `/` and `%252F` as
+ *  `%2F`: the decoded value can look like a valid contained path
+ *  (`receipt/u1/x/y.jpg`) and the `%` that proves encoding was used
+ *  is already gone. The only place the raw form survives is
+ *  `req.originalUrl` (undecoded path+query as received). Policy:
+ *  ANY `%` in the raw storage path is a 400 before any network
+ *  call — a legitimate app path (`<kind>/<uuid>/<uuid>.<ext>`)
+ *  never contains `%` (a `%` in a legacy name is already refused
+ *  by the charset policy above). Scope is exact, so legitimate
+ *  encodings elsewhere are untouched: only the pathname tail after
+ *  `/admin/storage/` is scanned, never the query string. Fail
+ *  closed: a missing/unparseable raw URL, a prefix mismatch, or an
+ *  empty tail all return false. Limits: this sees the URL as THIS
+ *  process received it — a proxy that decodes/re-encodes upstream
+ *  changes what "raw" means here (the decoded-path validator
+ *  above remains the second line); an encoded route prefix
+ *  (`/admin/storage%2F...`) never routes to this handler.
+ *  (Live shape has no storage-preview route, so delete only.) */
+export function rawStoragePathHasNoPercentEncoding(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 4096) {
+    return false;
+  }
+  const q = rawUrl.indexOf('?');
+  const pathname = q === -1 ? rawUrl : rawUrl.slice(0, q);
+  const prefix = '/admin/storage/';
+  if (!pathname.startsWith(prefix)) return false;
+  const tail = pathname.slice(prefix.length);
+  return tail.length > 0 && !tail.includes('%');
+}
 
 @Injectable()
 export class UploadsService {
@@ -1124,23 +1215,14 @@ export class UploadsService {
   async removeObject(
     path: string,
   ): Promise<{ deleted: boolean; path: string }> {
-    if (
-      !path ||
-      typeof path !== 'string' ||
-      path.includes('..') ||
-      path.startsWith('/')
-    ) {
+    // LEG-B2-49: choke point — every caller (catalog, commerce,
+    // reset, admin delete) re-validates here, segment-exactly,
+    // before any network call.
+    if (!isSafeStorageObjectPath(path)) {
       throw new BadRequestException({
         statusCode: 400,
         code: 'photo-bad-path',
         message: 'مسار التخزين غير صحيح',
-      });
-    }
-    if (!STORAGE_KIND_PREFIXES.some((p) => path.startsWith(p))) {
-      throw new BadRequestException({
-        statusCode: 400,
-        code: 'photo-bad-path',
-        message: 'مسار التخزين لازم يبدأ بنوع صورة معروف',
       });
     }
     const cfg = this.requireConfigured();
@@ -1148,10 +1230,17 @@ export class UploadsService {
     const buckets = isSensitivePhotoKind(kind)
       ? [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET]
       : [PHOTO_BUCKET];
+    // Defense in depth (LEG-B2-49): even a validated path is
+    // re-encoded segment-by-segment, so no segment can ever be
+    // reinterpreted as a separator or dot-segment downstream.
+    const encodedPath = path
+      .split('/')
+      .map((s) => encodeURIComponent(s))
+      .join('/');
     let res: Response | null = null;
     for (const bucket of buckets) {
       res = await this.storageFetch(
-        `${cfg.url}/storage/v1/object/${bucket}/${path}`,
+        `${cfg.url}/storage/v1/object/${bucket}/${encodedPath}`,
         { method: 'DELETE', headers: this.storageHeaders(cfg) },
       );
       if (res.ok) return { deleted: true, path };

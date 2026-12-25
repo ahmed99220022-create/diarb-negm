@@ -759,6 +759,54 @@ describe('UploadsService — R64 Path A storage delete', () => {
     expect(calls).toHaveLength(0);
   });
 
+  // LEG-B2-49-storage-traversal (High): the endpoint decodes the
+  // wildcard once, so a double-encoded %252e%252e arrives here as a
+  // literal %2e%2e segment. Every encoded/dot/backslash form must be
+  // REJECTED (never silently normalized) with 400 before any network
+  // call, so no DELETE can leave toward backups/ outside the kinds.
+  it('removeObject() rejects encoded traversal toward backups/ with 400 before any network call (LEG-B2-49)', async () => {
+    const { svc, calls } = serviceWithFakeDelete(200);
+    const attacks = [
+      'receipt/%2e%2e/backups/secret.enc', // double-encoded at endpoint
+      'receipt/%252e%252e/backups/secret.enc', // triple-encoded
+      'receipt/..%2fbackups/secret.enc',
+      'receipt/%2e%2e%2fbackups/secret.enc',
+      'receipt/%2E%2E/backups/secret.enc', // uppercase hex
+      'receipt/..\\backups\\secret.enc', // backslash
+      'receipt/./backups/secret.enc',
+      'receipt//backups/secret.enc', // empty segment
+      '/receipt/u1/x.jpg', // absolute
+      'receipt/u1/x.jpg?download=1', // query smuggling
+      'receipt/u1/x.jpg#frag',
+      'backups/secret.enc', // direct, unknown kind
+      'receipt-evil/u1/x.jpg', // prefix-boundary lookalike
+      'receipt,u1,x.jpg', // comma is not a separator (admin join removed)
+      'receipt/u1,x.jpg',
+      'receipt/x.jpg', // depth < 3 is never an app-issued object
+    ];
+    expect(attacks).toHaveLength(16);
+    for (const p of attacks) {
+      await expect(svc.removeObject(p)).rejects.toMatchObject({
+        status: 400,
+      });
+    }
+    expect(calls).toHaveLength(0);
+    // Positive control: a legitimate app-issued uuid path still
+    // deletes (private bucket 404 from the fake, then public 200).
+    await expect(
+      svc.removeObject(
+        'receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg',
+      ),
+    ).resolves.toEqual({
+      deleted: true,
+      path: 'receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg',
+    });
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls[calls.length - 1].url).toBe(
+      `${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg`,
+    );
+  });
+
   it('removeObject() maps a storage failure to 502', async () => {
     const { svc } = serviceWithFakeDelete(500);
     await expect(

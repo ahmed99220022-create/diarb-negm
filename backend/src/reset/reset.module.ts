@@ -98,6 +98,8 @@ import {
   UploadsModule,
   extractStoragePath,
   STORAGE_KIND_PREFIXES,
+  isSafeStorageObjectPath,
+  rawStoragePathHasNoPercentEncoding,
 } from '../uploads/uploads.module';
 import { AuthService, AuthModule } from '../auth/auth.module';
 import { HttpException, HttpStatus } from '@nestjs/common';
@@ -1799,10 +1801,20 @@ export class ResetService {
   }
 
   // ---------- حذف كائن تخزين واحد (D19) ----------
-  async deleteStorageObject(path: string, admin: AuthedUser) {
+  async deleteStorageObject(path: string, admin: AuthedUser, rawUrl?: string) {
     await this.assertOwner(admin, 'admin.storage');
-    const clean = (path ?? '').trim().replace(/^\/+/, '');
-    if (!clean || clean.includes('..')) {
+    // LEG-B2-49: reject (never trim/strip-repair) any path that is
+    // not segment-exactly inside a known kind — encoded traversal
+    // must die here, before any network call. The raw check sees
+    // the undecoded `*path` tail: Express already turned `%2F`
+    // into `/` inside the segment array, erasing the `%`.
+    // (rawUrl undefined = direct internal/test call; the decoded
+    // validator still applies. The controller always passes it.)
+    const clean = path ?? '';
+    if (
+      (rawUrl !== undefined && !rawStoragePathHasNoPercentEncoding(rawUrl)) ||
+      !isSafeStorageObjectPath(clean)
+    ) {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
     await this.uploads.removeObject(clean);
